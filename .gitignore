@@ -15,3 +15,7 @@ venv/
 research-output/
 demo-worker/
 .live-logs/
+
+# Bug hunt coordinator state
+.hunt/
+.claude/settings.local.json
