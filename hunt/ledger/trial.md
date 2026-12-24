@@ -2,8 +2,6 @@
 
 Trial of the setup on 2026-12-24, branch `hunt/trial-r1`. No bug hunt took place.
 
-## Result
-
 1. Start commit: passed. The session's checkout, the new branch and `origin/bug-hunt` were all at
    `462d9862e650182485a07d55e9a9631fa3b5b779`.
 2. Setup and tests: passed, on a machine with 4 cores.
@@ -24,6 +22,8 @@ Trial of the setup on 2026-12-24, branch `hunt/trial-r1`. No bug hunt took place
    ok   ownership
    logs: /tmp/hunt-test.B8YgRR
    ```
+
+   A second run with this ledger in place passed with the same counts, exit 0, 71.9 s.
 
 3. Simulated hook request: passed, exit 0, with `CLAUDE_CODE_REMOTE=true`. Output:
 
