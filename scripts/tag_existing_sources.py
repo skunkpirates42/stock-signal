@@ -47,6 +47,14 @@ def tag(db_path, mapping, dry_run=True):
                     f"UPDATE {table} SET {','.join(k + '=?' for k in changes)} WHERE id=?",
                     list(changes.values()) + [item["id"]],
                 )
+                if table == "trades":
+                    # Older journals closed trades only in full and had no remaining quantity.
+                    # Without one the broker cannot compare this position with the account.
+                    conn.execute(
+                        "UPDATE trades SET remaining_shares=shares "
+                        "WHERE id=? AND outcome='OPEN' AND remaining_shares IS NULL",
+                        (item["id"],),
+                    )
 
 
 def main():
