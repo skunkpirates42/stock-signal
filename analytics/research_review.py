@@ -485,6 +485,7 @@ def _decision(rows, protocol, min_sessions=60):
     risk_ok = True
     for row in holdout:
         marked = row["marked"]
+        trial = f"{row['window']}/{row['variant']}"
         for key, limit in (
             ("max_marked_drawdown", limits.get("max_drawdown") if limits else None),
             ("max_gross_exposure", limits.get("max_gross_exposure") if limits else None),
@@ -499,10 +500,10 @@ def _decision(rows, protocol, min_sessions=60):
                 else row
             )
             if limit is not None and evidence.get(key) is None:
-                reasons.append(f"{key} risk evidence is missing")
+                reasons.append(f"{trial}: {key} risk evidence is missing")
                 risk_ok = False
             elif limit is not None and evidence.get(key, float("inf")) > limit:
-                reasons.append(f"{key} exceeds registered risk limit")
+                reasons.append(f"{trial}: {key} exceeds registered risk limit")
                 risk_ok = False
     incomplete = any(
         "accounting" in reason

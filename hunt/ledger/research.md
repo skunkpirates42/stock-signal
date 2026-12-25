@@ -7,7 +7,7 @@
 - `research/shadow.py` hashes itself and six other modules into each run. Any edit to them, even a comment, makes a saved shadow run refuse to resume. No shipped command starts a shadow run; only Python callers and tests do.
 - Shadow fills are deliberately frozen at the next completed close (`docs/execution/issue-99-step-2.md`), unlike replay, which fills at the next open. This is not a parity bug.
 - Every comparison writes `registered_collection: false` and no accounting coverage, so a review of it can only end as inconclusive, whatever the numbers say.
-- A registered feed is compared with the dataset feed only without `--allow-synthetic`, because the shared fixture names another feed.
+- The registered feed is not compared with a synthetic or unknown dataset feed, because the shared fixture registration names another feed.
 
 ## For other areas
 
@@ -34,3 +34,5 @@
 - An interrupted comparison leaves a directory that a second run refuses: intended, and the message says why.
 
 ## Rounds
+
+- r1 2026-12-25: fixed 4, parked 0, handed over 1, dropped 3, two questions on shadow runs for the owner. Lens: user flows and error paths of comparison, registration, review, shadow and cost inventory. An independent review found one gap in the feed check, unnamed trials in the risk reasons and three weak tests; all are corrected. Not checked: real market data, a successful import of a real comparison, a shadow run on real events, the pages in a browser.

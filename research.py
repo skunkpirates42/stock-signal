@@ -227,9 +227,8 @@ def run_comparison(
     meta_path = dataset.with_suffix(".meta.json")
     meta = json.loads(meta_path.read_text()) if meta_path.exists() else {}
     feed = meta.get("feed", "saved:unknown provenance")
-    if not allow_synthetic and (
-        "synthetic" in feed.lower() or "unknown" in feed.lower() or feed == "fixture"
-    ):
+    unproven_feed = "synthetic" in feed.lower() or "unknown" in feed.lower() or feed == "fixture"
+    if not allow_synthetic and unproven_feed:
         raise ValueError(
             "Market-data feed provenance required; --allow-synthetic is for correctness checks only"
         )
@@ -249,8 +248,8 @@ def run_comparison(
     if registration is not None:
         if {s.strip() for s in registration["symbols"]} != set(bars):
             raise ValueError("T07 registered symbols must exactly match the dataset symbols")
-        # Synthetic checks reuse one registration; real evaluations must keep their feed.
-        if not allow_synthetic and registration["feed"].strip() != feed:
+        # Synthetic checks reuse one registration; market data must keep its registered feed.
+        if not unproven_feed and registration["feed"].strip() != feed:
             raise ValueError("T07 registered feed must match the dataset feed")
     coverage = {}
     for w in windows:
