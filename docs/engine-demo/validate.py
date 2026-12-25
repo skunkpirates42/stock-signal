@@ -7,7 +7,7 @@ Never writes source artifacts or computes financial performance.
 import argparse
 import hashlib
 import json
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from uuid import NAMESPACE_URL, uuid5
 
@@ -34,6 +34,18 @@ def recorded(source, key):
 def identifier(value):
     # Deterministic UUIDs only for reproducible contract examples. A2 owns public IDs.
     return str(uuid5(NAMESPACE_URL, "urn:stock-signal:contract-example:" + value))
+
+
+def utc_text(value):
+    """A saved time in the contract's UTC form; one that already has it keeps its text."""
+    if "T" in value and value.endswith(("Z", "+00:00")):
+        return value
+    parsed = datetime.fromisoformat(value)
+    # research.py reads a time without an offset as UTC.
+    parsed = (
+        parsed.astimezone(timezone.utc) if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+    )
+    return parsed.isoformat()
 
 
 def envelope(data):
@@ -65,8 +77,8 @@ def normalize(
     window = {
         "name": source_window["name"],
         "role": source_window["role"],
-        "start": source_window["start"],
-        "end_exclusive": source_window["end"],
+        "start": utc_text(source_window["start"]),
+        "end_exclusive": utc_text(source_window["end"]),
     }
     dataset_id = identifier(scenario + ":dataset")
     run_id = identifier(scenario + ":" + window["name"] + ":" + row["variant"])
@@ -89,8 +101,12 @@ def normalize(
         ],
     }
     accounting = {
-        "version": unavailable(
-            "unknown_legacy", "No accounting policy version in these saved sources."
+        "version": (
+            available(str(manifest["accounting_version"]))
+            if manifest.get("accounting_version") is not None
+            else unavailable(
+                "unknown_legacy", "No accounting policy version in these saved sources."
+            )
         ),
         "mode": "recorded_costs_only",
         "coverage": "incomplete",

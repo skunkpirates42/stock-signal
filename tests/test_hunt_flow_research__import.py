@@ -1,0 +1,97 @@
+"""What research.py writes must be importable and reach the /research API unchanged."""
+
+import json
+import shutil
+from pathlib import Path
+
+import pandas as pd
+import pytest
+
+import config
+from analytics.research_review import review
+from dashboard.app import create_app
+from demo.artifacts import ArtifactImportError, ArtifactIndex
+from research import run_comparison
+
+FIXTURES = Path(__file__).parent / "fixtures"
+
+
+@pytest.fixture(autouse=True)
+def declared_costs(monkeypatch):
+    monkeypatch.setattr(config, "SPREAD_BPS", 2)
+    monkeypatch.setattr(config, "SLIPPAGE_BPS", 1)
+
+
+def compare(output, windows=FIXTURES / "windows.json", dataset=FIXTURES / "bars.json"):
+    return run_comparison(
+        dataset,
+        windows,
+        output,
+        allow_synthetic=True,
+        experiment="regime",
+        registration_path=FIXTURES / "regime_registration.json",
+    )
+
+
+def saved_details(tmp_path, bundle):
+    """Every result of a bundle as the web pages receive it: list first, then detail."""
+    demo_db = tmp_path / "demo.db"
+    ArtifactIndex(demo_db).import_directory(bundle, synthetic=True)
+    client = create_app(str(tmp_path / "journal.db"), demo_db_path=str(demo_db)).test_client()
+    listed = client.get("/api/demo/v1/research?limit=50").get_json()["data"]["results"]
+    details = [
+        client.get(f"/api/demo/v1/results/{result['id']}").get_json()["data"] for result in listed
+    ]
+    return {(d["result"]["window"]["name"], d["result"]["variant"]): d for d in details}
+
+
+def test_reviewed_comparison_reaches_the_research_api(tmp_path):
+    summary = compare(tmp_path / "out")
+    trials = {(t["window"], t["variant"]): t for t in review(tmp_path / "out")["trials"]}
+    details = saved_details(tmp_path, tmp_path / "out")
+    assert len(details) == len(summary) == 4
+    for row in summary:
+        key = (row["window"]["name"], row["variant"])
+        result, run = details[key]["result"], details[key]["run"]
+        shown = {name: m["observation"]["value"] for name, m in result["metrics"].items()}
+        assert shown["realized_net_pnl"] == row["metrics"]["total_pnl"] != 0
+        assert shown["marked_net_pnl"] == trials[key]["marked"]["marked_net_pnl"] != 0
+        assert result["provenance"]["synthetic"] is True
+        manifest = json.loads((tmp_path / "out" / key[0] / key[1] / "manifest.json").read_text())
+        for record in (result, run):
+            assert record["accounting"]["version"]["value"] == str(manifest["accounting_version"])
+
+
+@pytest.mark.parametrize(
+    "development, holdout",
+    [
+        (("2026-06-09", "2026-06-10"), ("2026-06-10T13:30Z", "2026-06-10T20:00Z")),
+        (
+            ("2026-06-09T09:30:00-04:00", "2026-06-09T16:00:00-04:00"),
+            ("2026-06-10T09:30:00-04:00", "2026-06-10T16:00:00-04:00"),
+        ),
+    ],
+)
+def test_window_times_that_research_accepts_can_be_imported(
+    tmp_path, monkeypatch, development, holdout
+):
+    monkeypatch.setattr(config, "WARMUP_BARS", 10**6)  # times only; no signals needed
+    windows = [
+        {"name": name, "role": name, "start": start, "end": end}
+        for name, (start, end) in (("development", development), ("holdout", holdout))
+    ]
+    (tmp_path / "windows.json").write_text(json.dumps(windows))
+    compare(tmp_path / "out", tmp_path / "windows.json")
+    details = saved_details(tmp_path, tmp_path / "out")
+    for window in windows:
+        shown = details[(window["name"], "regime")]["result"]["window"]
+        for key, saved in (("start", window["start"]), ("end_exclusive", window["end"])):
+            assert pd.Timestamp(shown[key]) == pd.to_datetime(saved, utc=True)
+
+
+def test_data_of_unknown_origin_is_not_declared_synthetic(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "WARMUP_BARS", 10**6)  # label only; no signals needed
+    shutil.copy(FIXTURES / "bars.json", tmp_path / "bars.json")  # without its feed metadata
+    compare(tmp_path / "out", dataset=tmp_path / "bars.json")
+    with pytest.raises(ArtifactImportError, match="synthetic declaration"):
+        ArtifactIndex(tmp_path / "demo.db").import_directory(tmp_path / "out", synthetic=True)
