@@ -255,6 +255,12 @@ def log_signal(
         return _insert(conn, "signals", values)
 
 
+def set_skip_reason(signal_id: int, reason: str, db_path: DbPath | None = None) -> None:
+    """Say on a journaled signal why its entry was dropped after the decision."""
+    with _connect(db_path) as conn:
+        _update(conn, "signals", signal_id, {"skip_reason": reason})
+
+
 def trade_values(position: Mapping[str, Any], source: str = "live") -> dict[str, Any]:
     values = {k: position[k] for k in TRADES if k in position}
     values.update(source=source, outcome="OPEN", created_at=now())

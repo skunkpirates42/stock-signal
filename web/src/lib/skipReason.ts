@@ -1,0 +1,21 @@
+import { labelFromKey } from "@/lib/format";
+
+// The codes come from live/trader.py, which stores them in signals.skip_reason.
+const REASONS: Record<string, string> = {
+  position_or_order_open: "this ticker already had an open position or order",
+  exited_this_bar: "a position in this ticker closed on the same bar",
+  session_closed: "the session was over before an entry was possible",
+  session_closing: "the session was about to close",
+  execution_unresolved: "new entries were blocked until execution state was reconciled",
+  stale_decision: "the entry would have come too long after the decision",
+  quality_gate: "the research quality gate rejected it",
+  entry_not_accepted:
+    "the entry was refused, was smaller than one share, or its price lay outside the stop and target",
+};
+
+/** For a LONG or SHORT signal that has no linked trade. */
+export function describeMissingTrade(skipReason: string | null | undefined): string {
+  if (!skipReason)
+    return "No trade is linked to this signal, and no reason was recorded. A new entry may still be waiting to fill.";
+  return `Not traded: ${REASONS[skipReason] ?? labelFromKey(skipReason)}.`;
+}

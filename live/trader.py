@@ -27,6 +27,7 @@ from db.logger import (
     log_trade_open,
     realized_pnl,
     save_position,
+    set_skip_reason,
     set_status,
 )
 from signals.engine import generate_signal
@@ -412,6 +413,21 @@ class LiveTrader:
             return False
         return utc(self.wall_clock()) - decision_at > MAX_ENTRY_DELAY
 
+    def _drop_reason(self, pending, ts, executable):
+        """Why a pending local entry could not open at this bar, in the words of skip_reason."""
+        decided = utc(pending["decision_at"])
+        if decided.date() != ts.date() or ts - decided > MAX_ENTRY_DELAY:
+            return "stale_decision"
+        if not executable:
+            return "session_closed"
+        if self.broker.has_open(pending["ticker"]):
+            return "position_or_order_open"
+        if self.broker.blocked:
+            return "execution_unresolved"
+        if config.SESSION_POLICY == "flatten" and flatten_due(ts + pd.Timedelta(minutes=5)):
+            return "session_closing"
+        return "entry_not_accepted"
+
     def process_batch(self, bars):
         """All bars share a start time; local open entries precede intrabar exits."""
         bars = {
@@ -473,6 +489,13 @@ class LiveTrader:
                         self._emit("open", pos)
                         opened = True
             if pending and not opened:
+                # Replay keeps its journal as decided; saved comparisons count these reasons.
+                if self.source == "live":
+                    set_skip_reason(
+                        pending["signal_id"],
+                        self._drop_reason(pending, ts, executable),
+                        self.db_path,
+                    )
                 log_event(
                     logger,
                     "entry_dropped",
@@ -595,7 +618,11 @@ class LiveTrader:
             self._emit("signal", signal)
             if not reason:
                 if self.is_alpaca:
-                    pos = self.broker.open_position(signal, self.bar_count[s], sid)
+                    self.broker.open_position(signal, self.bar_count[s], sid)
+                    if not self.broker.has_open(s):
+                        blocked = self.broker.blocked
+                        reason = "execution_unresolved" if blocked else "entry_not_accepted"
+                        set_skip_reason(sid, reason, self.db_path)
                     self._broker_events()
                 else:
                     self.pending[s] = {**signal, "signal_id": sid}

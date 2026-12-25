@@ -45,7 +45,7 @@ export default function SignalRow({ signal, outcome, expanded, onToggle }: Signa
       </button>
       {expanded && (
         <div className="signal-row-detail">
-          <RationalePanel signal={signal} />
+          <RationalePanel signal={signal} outcome={outcome} />
         </div>
       )}
     </div>
