@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { createElement } from "react";
+import { createElement, StrictMode } from "react";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { ResponseShapeError } from "@/lib/parse";
@@ -62,4 +62,19 @@ it("gives way to the page of a new query, but not to a repeated render of the fa
   location.search = "ticker=PAGE&page=2";
   view.rerender(createElement(ErrorPage, { ...props }));
   expect(props.retry).toHaveBeenCalledTimes(2);
+});
+
+it("loads the page again when Back returns to an old failure, but not after a new one", () => {
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  const show = (error: Error) => {
+    const retry = vi.fn();
+    render(createElement(StrictMode, null, createElement(ErrorPage, { error, retry })));
+    return retry;
+  };
+  const failure = new Error("API down");
+  expect(show(failure)).not.toHaveBeenCalled();
+  cleanup();
+  expect(show(failure)).toHaveBeenCalledOnce();
+  cleanup();
+  expect(show(new Error("API still down"))).not.toHaveBeenCalled();
 });

@@ -47,9 +47,7 @@ for (const width of [1280, 320]) {
       (element) => getComputedStyle(element).gridTemplateColumns.split(" ").length,
     );
     expect(artifactColumns).toBe(width <= 700 ? 1 : 2);
-    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(
-      true,
-    );
+    expect(await page.evaluate(() => document.body.scrollWidth <= innerWidth)).toBe(true);
     const railAfterDisclosureScroll = await railViewportState(page);
     expect(railAfterDisclosureScroll.scrollY).toBeGreaterThan(0);
     expect(railAfterDisclosureScroll.position).toBe(railAtPageTop.position);
@@ -76,8 +74,6 @@ for (const width of [1280, 320]) {
     await expect(swatch).toHaveCSS("border-radius", "6px");
     await page.getByRole("link", { name: "Research", exact: true }).click();
     await expect(resultLink).toBeVisible();
-    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(
-      true,
-    );
+    expect(await page.evaluate(() => document.body.scrollWidth <= innerWidth)).toBe(true);
   });
 }

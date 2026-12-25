@@ -175,9 +175,7 @@ test("320px layout keeps navigation, long figures and table scrolling reachable"
       expect(box!.x).toBeGreaterThanOrEqual(0);
       expect(box!.x + box!.width).toBeLessThanOrEqual(321);
     }
-    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
-      320,
-    );
+    expect(await page.evaluate(() => document.body.scrollWidth)).toBeLessThanOrEqual(320);
     if (path === "/?source=all") {
       await page.locator(".hero-value").evaluate((element) => {
         element.textContent = "−$123,456,789,012.34";
