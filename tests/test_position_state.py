@@ -224,3 +224,16 @@ def test_observation_write_failure_preserves_execution_result(tmp_path, monkeypa
     client.orders[parent + "-limit"].status = "canceled"
     assert broker.reconcile() is True
     assert not broker.has_open("NVDA")
+
+
+@pytest.mark.parametrize("state", ["suspended", "done_for_day"])
+def test_order_that_still_blocks_the_engine_stays_visible(journal, state):
+    with _connect(journal) as conn:
+        conn.execute("DELETE FROM trades")
+        conn.execute("DELETE FROM orders WHERE purpose='exit'")
+        conn.execute(
+            "UPDATE orders SET trade_id=NULL,state=?,filled_qty=0 WHERE id='parent'", (state,)
+        )
+    assert [o["state"] for o in position_state(journal)["pending_entries"]] == [state]
+    status = create_app(journal).test_client().get("/api/status").json
+    assert [o["state"] for o in status["unresolved_orders"]] == [state]

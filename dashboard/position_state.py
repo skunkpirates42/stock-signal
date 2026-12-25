@@ -4,6 +4,7 @@ import json
 from datetime import datetime, timezone
 
 from db.logger import _connect
+from trades.alpaca_broker import TERMINAL_ORDER_STATES
 
 STALE_SECONDS = 30  # worker ticks five seconds after its previous tick completes
 TERMINAL = {"filled", "canceled", "rejected", "expired", "done_for_day", "suspended"}
@@ -105,7 +106,7 @@ def execution(position, orders, observation, at):
         for o in orders
         if o["trade_id"] == position["id"]
         and o["purpose"] == "exit"
-        and o["state"] not in TERMINAL
+        and o["state"] not in TERMINAL_ORDER_STATES
         and not payload(o).get("parent_id")
     ]
     pending = payload(parent).get("pending_exit") if parent else None
@@ -226,7 +227,9 @@ def position_state(db_path, at=None):
             ),
         }
         for o in orders
-        if o["purpose"] == "entry" and o["trade_id"] is None and o["state"] not in TERMINAL
+        if o["purpose"] == "entry"
+        and o["trade_id"] is None
+        and o["state"] not in TERMINAL_ORDER_STATES
     ]
     fills = [
         {**order_view(o), "account": o["account"], "reason": payload(o).get("exit_reason")}

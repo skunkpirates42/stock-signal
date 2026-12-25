@@ -10,8 +10,9 @@ Run:  python3 run_dashboard.py   (then open http://127.0.0.1:8000)
 
 import os
 import sqlite3
-from datetime import date
+from datetime import date, datetime, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from flask import Flask, Response, abort, jsonify, render_template, request
 
@@ -31,8 +32,16 @@ from demo.read_service import (
 )
 from demo.replay_catalog import ReplayRequestRejected, replay_catalog
 from signals.llm_synthesis import signal_from_row, synthesize
+from trades.alpaca_broker import TERMINAL_ORDER_STATES
 
 MAX_RUN_REQUEST_BYTES = 4096
+
+
+def _market_day_start() -> str:
+    midnight = datetime.now(ZoneInfo("America/New_York")).replace(
+        hour=0, minute=0, second=0, microsecond=0
+    )
+    return midnight.astimezone(timezone.utc).isoformat()
 
 
 def create_app(
@@ -253,17 +262,33 @@ def create_app(
                 dict(r)
                 for r in conn.execute("SELECT * FROM runtime_status WHERE scope LIKE 'live:%'")
             ]
+            terminal = sorted(TERMINAL_ORDER_STATES)
             orders = [
                 dict(r)
                 for r in conn.execute(
                     "SELECT id,ticker,purpose,state,requested_qty,filled_qty,last_error,account "
-                    "FROM orders WHERE state NOT IN ('filled','canceled','rejected','expired','done_for_day','suspended')"
+                    f"FROM orders WHERE state NOT IN ({','.join('?' for _ in terminal)})",
+                    terminal,
+                )
+            ]
+            # A refused order is finished, so it is not unresolved, but without it an account
+            # that refuses every entry looks healthy. MAX() picks the row SQLite returns.
+            refused = [
+                dict(r)
+                for r in conn.execute(
+                    "SELECT id,ticker,purpose,state,requested_qty,filled_qty,last_error,account,"
+                    "MAX(updated_at) AS updated_at,COUNT(*) AS times "
+                    "FROM orders WHERE state='rejected' AND updated_at>=? "
+                    "GROUP BY account,ticker,purpose ORDER BY updated_at DESC",
+                    (_market_day_start(),),
                 )
             ]
             latest = conn.execute(
                 "SELECT MAX(bar_timestamp) FROM signals WHERE source='live'"
             ).fetchone()[0]
-        return jsonify(runtime=runtime, unresolved_orders=orders, latest_bar=latest)
+        return jsonify(
+            runtime=runtime, unresolved_orders=orders, refused_orders=refused, latest_bar=latest
+        )
 
     def _demo_json(operation):
         try:
