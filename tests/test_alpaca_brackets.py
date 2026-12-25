@@ -5,7 +5,7 @@ from types import SimpleNamespace as NS
 import pytest
 
 from db.logger import _connect
-from tests.test_alpaca_broker import LONG, FakeClient
+from tests.test_alpaca_broker import LONG, FakeClient, api_error
 from trades.alpaca_broker import AlpacaBroker
 
 
@@ -350,3 +350,28 @@ def test_session_flatten_resolves_lost_entry_response_without_resubmitting(tmp_p
     trader.tick("2026-10-28T19:56:01Z")
     assert len(c.submitted) == 1 and c.submitted[0] in c.cancels
     assert not b.has_open("NVDA")
+
+
+
+def _flatten(c, b, monkeypatch, ticks=4):
+    import config
+    from live.trader import LiveTrader
+
+    monkeypatch.setattr(config, "SESSION_POLICY", "flatten")
+    trader = LiveTrader(["AAPL", "MSFT", "NVDA"], b.db_path, broker=b)
+    for second in range(ticks):
+        trader.tick(f"2026-10-28T19:56:{second * 5:02d}Z")
+
+
+
+
+def test_flatten_retries_an_exit_the_broker_refused(tmp_path, monkeypatch):
+    c, b = setup(tmp_path)
+    _flatten(c, b, monkeypatch, ticks=1)  # both legs canceled
+    c.fail = api_error(403, "insufficient qty available for order")
+    _flatten(c, b, monkeypatch, ticks=1)
+    assert b.open_positions["NVDA"]["remaining_shares"] == 100
+    c.fail = None
+    _flatten(c, b, monkeypatch, ticks=2)
+    assert not b.open_positions and not c.get_all_positions()
+    assert len(c.submitted) == 2

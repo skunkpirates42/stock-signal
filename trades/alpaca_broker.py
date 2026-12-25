@@ -32,6 +32,9 @@ logger = logging.getLogger(__name__)
 
 TERMINAL_ORDER_STATES = {"filled", "canceled", "rejected", "expired"}
 FAILED_ORDER_STATES = ("rejected", "expired", "suspended")
+# HTTP answers to a submission that prove Alpaca created no order. Timeouts (408), 5xx and
+# lost connections prove nothing: those orders may exist and stay unresolved.
+REFUSED_SUBMISSION_CODES = {400, 401, 403, 404, 422, 429}
 OrderRow = Mapping[str, Any] | sqlite3.Row
 
 
@@ -61,6 +64,11 @@ def _float_or_default(value: Any, default: float | None = None) -> float | None:
         return result if math.isfinite(result) else default
     except (TypeError, ValueError):
         return default
+
+
+def _error_text(exc: Exception) -> str:
+    """Never empty: an empty reason would read as "not blocked"."""
+    return str(exc) or type(exc).__name__
 
 
 def outcome(pnl: float) -> str:
@@ -199,6 +207,7 @@ class AlpacaBroker:
         return order_id
 
     def _submit(self, order_id: str) -> None:
+        from alpaca.common.exceptions import APIError
         from alpaca.trading.enums import OrderClass, OrderSide, TimeInForce
         from alpaca.trading.requests import MarketOrderRequest, StopLossRequest, TakeProfitRequest
 
@@ -243,8 +252,25 @@ class AlpacaBroker:
             self._apply_broker_order_state(order_id, order)
             if bracket:
                 self._discover_legs(order_id, order)
+        except APIError as exc:
+            if exc.status_code in REFUSED_SUBMISSION_CODES:
+                self._mark_refused(order_id, exc)
+            else:
+                self._mark_unresolved(order_id, exc)
         except Exception as exc:
             self._mark_unresolved(order_id, exc)
+
+    def _mark_refused(self, order_id: str, exc: Exception) -> None:
+        """Alpaca answered that it created no order, so there is no exposure to reconcile."""
+        reason = _error_text(exc)
+        log_event(logger, "order_refused", logging.WARNING, order_id=order_id, error=reason[:200])
+        with _connect(self.db_path) as conn:
+            _update(
+                conn,
+                "orders",
+                order_id,
+                {"state": "rejected", "last_error": reason, "updated_at": now()},
+            )
 
     def _mark_unresolved(self, order_id: str, exc: Exception) -> None:
         log_event(
@@ -254,13 +280,14 @@ class AlpacaBroker:
             order_id=order_id,
             error=f"{type(exc).__name__}: {exc}"[:200],
         )
-        self.blocked = str(exc)
+        reason = _error_text(exc)
+        self.blocked = reason
         with _connect(self.db_path) as conn:
             _update(
                 conn,
                 "orders",
                 order_id,
-                {"state": "unresolved", "last_error": str(exc), "updated_at": now()},
+                {"state": "unresolved", "last_error": reason, "updated_at": now()},
             )
 
     def _apply_broker_order_state(self, order_id: str, order: Any) -> None:
