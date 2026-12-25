@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import logging
 import os
 import shutil
 import signal
@@ -24,13 +25,15 @@ from typing import Any, Dict, List, Optional, Tuple
 from dotenv import dotenv_values
 
 import config
-from app_logging import configure_logging
+from app_logging import configure_logging, log_event
 
 from .artifacts import RUN_ARTIFACTS, ArtifactIndex
 from .availability import available, unavailable
 from .jobs import PHASES, ClaimedJob, JobStore, LeaseLost, PublishedArtifact, PublishedResult
 from .replay_catalog import COST_PROFILES, ROOT
 from .replay_child import CREDENTIAL_NAME_WORDS, EXIT_INPUT_UNAVAILABLE, EXIT_VALIDATION_FAILED
+
+logger = logging.getLogger(__name__)
 
 CHILD_COMMAND = (sys.executable, "-E", "-s", "-m", "demo.replay_child")
 # Credentials and everything else stay behind.
@@ -234,18 +237,25 @@ class DemoWorker:
             root / "logs",
             root / "results",
         )
-        for directory in (self.attempts_dir, self.logs_dir, self.results_dir):
-            directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self._make_directories()
         self.lease_seconds = lease_seconds
         self.heartbeat_seconds = heartbeat_seconds
         self.timeout_seconds = timeout_seconds
 
+    def _make_directories(self) -> None:
+        for directory in (self.attempts_dir, self.logs_dir, self.results_dir):
+            directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+
     def run_once(self) -> Optional[str]:
+        # A user may have cleared these while the worker was waiting. Before the claim, so that a
+        # root that is gone for good leaves the run in the queue.
+        self._make_directories()
         self.store.recover_expired_leases()
         job = self.store.claim_next(lease_seconds=self.lease_seconds)
         if job is None:
             return None
         attempt_dir = self.attempts_dir / job.lease_token
+        prepared = False
         try:
             attempt_dir.mkdir(mode=0o700)
             (attempt_dir / "job.json").write_text(
@@ -257,6 +267,7 @@ class DemoWorker:
                     }
                 )
             )
+            prepared = True
             return self._supervise(job, attempt_dir)
         except LeaseLost:
             return "lease_lost"
@@ -268,9 +279,29 @@ class DemoWorker:
             except (LeaseLost, sqlite3.Error):
                 pass  # Already settled, or left for lease recovery.
             raise
+        except Exception:
+            if not prepared:
+                # Nothing has run, and every other queued run would fail the same way. Stopping
+                # with the runs still queued is better than using them all up.
+                shutil.rmtree(attempt_dir, ignore_errors=True)
+                self.store.release(job.id, job.lease_token)
+                raise
+            # One broken attempt must not end the worker: its run would show as running and
+            # every later run would wait for a worker that is gone.
+            log_event(logger, "replay_attempt_broken", logging.ERROR, exc_info=True, run=job.id)
         finally:
-            self._keep_sanitized_log(job, attempt_dir)
+            try:
+                self._keep_sanitized_log(job, attempt_dir)
+            except OSError as exc:
+                log_event(
+                    logger, "replay_log_not_kept", logging.WARNING, run=job.id, error=str(exc)
+                )
             shutil.rmtree(attempt_dir, ignore_errors=True)
+        # Only now, because on a full disk the job store may need the space of the attempt.
+        try:
+            return self.store.abandon(job.id, job.lease_token)
+        except LeaseLost:
+            return "lease_lost"
 
     def _child_environment(self, job: ClaimedJob, attempt_dir: Path) -> Dict[str, str]:
         environment = {name: os.environ[name] for name in PASSED_ENVIRONMENT if name in os.environ}

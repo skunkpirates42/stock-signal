@@ -567,31 +567,45 @@ class JobStore:
                 (*ACTIVE_STATES, now),
             ).fetchall()
             for row in expired:
-                if row["state"] == "cancel_requested":
-                    conn.execute(
-                        """UPDATE demo_jobs SET state='cancelled', ended_at=?,
-                               lease_token=NULL, lease_expires_at=NULL WHERE id=?""",
-                        (recovered_at, row["id"]),
-                    )
-                    outcomes[row["id"]] = "cancelled"
-                elif row["attempt"] < MAX_ATTEMPTS:
-                    # A replay writes nothing public until complete() records its result, so
-                    # an unfinished attempt can safely run once more in a fresh directory.
-                    conn.execute(
-                        """UPDATE demo_jobs SET state='queued', phase=NULL, started_at=NULL, heartbeat_at=NULL,
-                               lease_token=NULL, lease_expires_at=NULL WHERE id=?""",
-                        (row["id"],),
-                    )
-                    outcomes[row["id"]] = "queued"
-                else:
-                    failure = self._failure("worker_lost", recovered_at, False)
-                    conn.execute(
-                        """UPDATE demo_jobs SET state='failed', ended_at=?, failure_json=?,
-                               lease_token=NULL, lease_expires_at=NULL WHERE id=?""",
-                        (recovered_at, json.dumps(failure), row["id"]),
-                    )
-                    outcomes[row["id"]] = "failed"
+                outcomes[row["id"]] = self._settle_lost_attempt(
+                    conn, row, recovered_at, "worker_lost"
+                )
         return outcomes
+
+    def abandon(self, job_id: str, lease_token: str) -> str:
+        """Settle an attempt that broke inside a living worker as if the worker had been lost."""
+        with self._transaction() as conn:
+            ended_at, _ = self._now()
+            # As in complete(), a matching token means recovery has not taken the job.
+            row = self._leased_row(conn, job_id, lease_token, None)
+            return self._settle_lost_attempt(conn, row, ended_at, "execution_failed")
+
+    def _settle_lost_attempt(
+        self, conn: sqlite3.Connection, row: sqlite3.Row, at: str, failure_code: str
+    ) -> str:
+        if row["state"] == "cancel_requested":
+            conn.execute(
+                """UPDATE demo_jobs SET state='cancelled', ended_at=?,
+                       lease_token=NULL, lease_expires_at=NULL WHERE id=?""",
+                (at, row["id"]),
+            )
+            return "cancelled"
+        if row["attempt"] < MAX_ATTEMPTS:
+            # A replay writes nothing public until complete() records its result, so
+            # an unfinished attempt can safely run once more in a fresh directory.
+            conn.execute(
+                """UPDATE demo_jobs SET state='queued', phase=NULL, started_at=NULL, heartbeat_at=NULL,
+                       lease_token=NULL, lease_expires_at=NULL WHERE id=?""",
+                (row["id"],),
+            )
+            return "queued"
+        failure = self._failure(failure_code, at, False)
+        conn.execute(
+            """UPDATE demo_jobs SET state='failed', ended_at=?, failure_json=?,
+                   lease_token=NULL, lease_expires_at=NULL WHERE id=?""",
+            (at, json.dumps(failure), row["id"]),
+        )
+        return "failed"
 
     @staticmethod
     def _failure(code: str, at: str, retryable: bool) -> Dict[str, Any]:

@@ -1,7 +1,9 @@
+import errno
 import hashlib
 import importlib.util
 import json
 import os
+import shutil
 import signal
 import sqlite3
 import subprocess
@@ -624,6 +626,108 @@ def test_worker_started_with_nohup_survives_the_closed_terminal(store, tmp_path)
         process.terminate()
         process.wait(timeout=20)
     assert store.job_detail("local", job_id)["data"]["status"]["state"] == "queued"
+
+
+@pytest.mark.parametrize("deleted", ["attempts", "logs", "results"])
+def test_worker_survives_a_deleted_working_folder(store, worker, tmp_path, deleted):
+    # The worker never sweeps leftovers itself, so a user may clear these folders while it waits.
+    job_id, _ = store.submit("local", run_request())
+    shutil.rmtree(tmp_path / "worker" / deleted)
+    assert worker.run_once() == "completed"
+    assert store.job_detail("local", job_id)["data"]["result"] is not None
+    assert (tmp_path / "worker" / "logs" / job_id / "attempt-1.log").is_file()
+    assert list((tmp_path / "worker" / "attempts").iterdir()) == []
+
+
+def test_full_disk_retries_the_run_once_and_keeps_the_worker(store, worker, tmp_path, monkeypatch):
+    pid_file = tmp_path / "pid"
+    fake_child(
+        monkeypatch,
+        tmp_path,
+        "Path(%r).write_text(str(os.getpid()))\ntime.sleep(60)\n" % str(pid_file),
+    )
+    job_id, _ = store.submit("local", run_request())
+    heartbeat, abandon = store.heartbeat, store.abandon
+
+    def attempt_files():
+        return list((tmp_path / "worker" / "attempts").iterdir())
+
+    def disk_full(*args, **kwargs):
+        wait_for(lambda: pid_file.exists() and pid_file.read_text())
+        raise sqlite3.OperationalError("database or disk is full")
+
+    def settling_needs_the_space_of_the_attempt(*args, **kwargs):
+        if attempt_files():
+            raise sqlite3.OperationalError("database or disk is full")
+        return abandon(*args, **kwargs)
+
+    monkeypatch.setattr(store, "heartbeat", disk_full)
+    monkeypatch.setattr(store, "abandon", settling_needs_the_space_of_the_attempt)
+    assert worker.run_once() == "queued"
+    assert process_is_gone(int(pid_file.read_text()))
+    assert worker.run_once() == "failed"
+    status = store.job_detail("local", job_id)["data"]["status"]
+    assert (status["state"], status["failure"]["code"]) == ("failed", "execution_failed")
+
+    monkeypatch.setattr(store, "heartbeat", heartbeat)
+    fake_child(monkeypatch, tmp_path, "sys.exit(1)\n")
+    next_id, _ = store.submit("local", run_request(idempotency_key="click-0002"))
+    assert worker.run_once() == "failed"
+    assert store.job_detail("local", next_id)["data"]["status"]["state"] == "failed"
+
+
+def test_result_that_could_not_be_recorded_is_replayed(store, worker, monkeypatch):
+    job_id, _ = store.submit("local", run_request())
+    complete = store.complete
+
+    def disk_full(*args, **kwargs):
+        raise sqlite3.OperationalError("database or disk is full")
+
+    monkeypatch.setattr(store, "complete", disk_full)
+    assert worker.run_once() == "queued"
+    monkeypatch.setattr(store, "complete", complete)
+    assert worker.run_once() == "completed"
+    assert store.job_detail("local", job_id)["data"]["result"] is not None
+
+
+def test_broken_attempt_with_a_pending_cancel_ends_cancelled(store, worker, tmp_path, monkeypatch):
+    fake_child(monkeypatch, tmp_path, "time.sleep(60)\n")
+    job_id, _ = store.submit("local", run_request())
+
+    def cancelled_on_a_full_disk(*args, **kwargs):
+        store.request_cancel("local", job_id)
+        raise sqlite3.OperationalError("database or disk is full")
+
+    monkeypatch.setattr(store, "heartbeat", cancelled_on_a_full_disk)
+    assert worker.run_once() == "cancelled"
+    assert store.job_detail("local", job_id)["data"]["status"]["state"] == "cancelled"
+
+
+def test_worker_that_cannot_prepare_an_attempt_leaves_the_queue_alone(store, worker, monkeypatch):
+    job_id, _ = store.submit("local", run_request())
+    write_text = Path.write_text
+
+    def disk_full(path, *args, **kwargs):
+        if path.name == "job.json":
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return write_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "write_text", disk_full)
+    with pytest.raises(OSError):
+        worker.run_once()
+    status = store.job_detail("local", job_id)["data"]["status"]
+    assert (status["state"], status["attempt"]["value"]) == ("queued", 0)
+
+
+def test_log_that_cannot_be_kept_does_not_end_the_worker(store, worker, tmp_path, monkeypatch):
+    fake_child(
+        monkeypatch,
+        tmp_path,
+        "import shutil\nshutil.rmtree(attempt.parents[1] / 'logs')\nsys.exit(1)\n",
+    )
+    store.submit("local", run_request())
+    assert worker.run_once() == "failed"
+    assert list((tmp_path / "worker" / "attempts").iterdir()) == []
 
 
 def test_result_published_after_recovery_took_the_job_is_removed(
