@@ -11,7 +11,7 @@
 
 ## For other areas
 
-- H1 -> saved-results: run `research.py --output X`, then `research.py --review X`, then import X. Expected: the marked values are imported. Actual: `ArtifactImportError: marked-review.json must be an array`, because the review writes an object with `schema_version: 2` and the rows under `trials`. The unreviewed directory does not hit this error. Accept both forms; `demo/artifacts.py` also needs the row pointer `/marked_review/trials/<i>/marked/...`, and `docs/engine-demo/validate.py` builds the pointer `/marked_review/<i>/marked/...` and reads the file as an array. No change is needed in research.
+- H1 -> saved-results: run `research.py --output X`, then `research.py --review X`, then import X. Expected: the marked values are imported. Actual: `ArtifactImportError: marked-review.json must be an array`, because the review writes an object with `schema_version: 2` and the rows under `trials`. The unreviewed directory does not hit this error. Accept both forms in `demo/artifacts.py`. For the new form the source pointer must be `/marked_review/trials/<i>/marked/...`; `normalize` in `docs/engine-demo/validate.py` builds it as `/marked_review/<i>/marked/...`, and `validate.py` also reads the file as an array. No change is needed in research.
 
 ## Decisions for the owner
 
