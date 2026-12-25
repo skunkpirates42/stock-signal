@@ -11,6 +11,7 @@
 ## For other areas
 
 - H1 -> live: reproduced with a stubbed stream and SIGTERM sent to `run_live.main()`. Input: Ctrl-C on `./start-live.sh`, which sends SIGTERM to `run_live.py`. Expected: the `finally` in `main` stops the worker, writes status `stopped` and logs `shutdown`. Actual: exit 143, the last status stays `running` and no `shutdown` is logged; `run_live.py` has no SIGTERM handler. By reading only: a batch can be cut off midway. SIGINT works.
+- H2 -> web-shell: `web/src/styles/fonts.ts` uses `next/font/google`, so every `pnpm build` downloads fonts. Input: `pnpm build` on unmodified `origin/bug-hunt` (462d986) while `fonts.gstatic.com` is unreachable. Expected: the build passes. Actual: exit 1, `Module not found: Can't resolve '@vercel/turbopack-next/internal/font/google/font'`, the same error that rejected this branch, which changes no web file. With the network open the same tree builds. Suggested fix: commit the font files and use `next/font/local`. Until then, rerun the build when only fonts fail.
 
 ## Decisions for the owner
 
@@ -35,3 +36,4 @@
 ## Rounds
 
 - r1 2026-12-25: fixed 1, parked 1, handed over 1, dropped 4. Limits: no real Alpaca connection, no macOS notifications, no browser tests.
+- r1 restart 2026-12-25: fixed 0, handed over 1 (H2, the failed merge build). No product code changed, so the earlier independent review was not repeated. Limit: why the coordinator's machine could not reach the font host is unknown.
