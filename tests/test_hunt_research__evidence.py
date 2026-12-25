@@ -160,7 +160,7 @@ def test_comparison_refuses_bars_the_engine_cannot_trade(tmp_path):
 def test_registered_run_uses_the_costs_it_registered(tmp_path, monkeypatch, name, spread, slippage):
     monkeypatch.setattr(config, "WARMUP_BARS", 10**6)  # identity only; no signals needed
     registration = {"cost_policy_version": f"{name}-modeled-v1"}
-    for costs in ((spread, 0, 0), (spread, slippage, 0.01), (7 - spread, 3 - slippage, 0)):
+    for costs in ((spread, 0, 0), (spread, slippage, 0.01), (7 - spread, slippage, 0)):
         for key, value in zip(("SPREAD_BPS", "SLIPPAGE_BPS", "FEE_PER_SHARE"), costs):
             monkeypatch.setattr(config, key, value)
         with pytest.raises(ValueError, match="registered cost policy"):
