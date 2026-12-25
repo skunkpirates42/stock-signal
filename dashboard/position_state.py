@@ -131,7 +131,6 @@ def execution(position, orders, observation, at):
 
 
 def position_state(db_path, at=None):
-    at = at or datetime.now(timezone.utc)
     with _connect(db_path) as conn:
         conn.execute("BEGIN")  # one consistent journal snapshot across the projection
         positions = [dict(r) for r in conn.execute("SELECT * FROM trades WHERE outcome='OPEN'")]
@@ -148,6 +147,9 @@ def position_state(db_path, at=None):
         closed = [
             dict(r)
             for r in conn.execute(
+        # The first read can wait for the worker and then see what it wrote. A time taken before
+        # the wait would be older than that evidence, which would then count as not fresh.
+        at = at or datetime.now(timezone.utc)
                 "SELECT * FROM trades WHERE outcome!='OPEN' ORDER BY id DESC LIMIT 50"
             )
         ]

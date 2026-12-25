@@ -1,6 +1,9 @@
 """Offline read-model fixtures; dashboard GETs never invoke execution."""
 
 import json
+import sqlite3
+import threading
+import time
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -237,3 +240,20 @@ def test_order_that_still_blocks_the_engine_stays_visible(journal, state):
     assert [o["state"] for o in position_state(journal)["pending_entries"]] == [state]
     status = create_app(journal).test_client().get("/api/status").json
     assert [o["state"] for o in status["unresolved_orders"]] == [state]
+
+
+def test_observation_written_while_the_read_waits_is_fresh(journal):
+    writer = sqlite3.connect(journal, isolation_level=None)
+    writer.execute("BEGIN EXCLUSIVE")
+    results = []
+    reader = threading.Thread(target=lambda: results.append(position_state(journal)))
+    reader.start()
+    time.sleep(0.3)
+    stamp = now()
+    writer.execute("UPDATE broker_observations SET observed_at=?", (stamp,))
+    writer.execute("UPDATE orders SET updated_at=?", (stamp,))
+    writer.execute("COMMIT")
+    writer.close()
+    reader.join(timeout=30)
+    assert results[0]["accounts"][0]["status"] == "observed"
+    assert results[0]["positions"][0]["execution"]["protection"] == "confirmed"
