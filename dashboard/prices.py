@@ -5,9 +5,13 @@ import os
 import re
 import threading
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import requests
+
+# The exchange stamps trades, so a computer clock that runs slow sees them in the future.
+# The web app allows the same difference before it calls a price stale.
+CLOCK_TOLERANCE = timedelta(seconds=5)
 
 
 class PositionPrices:
@@ -55,7 +59,7 @@ class PositionPrices:
                             stamp = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
                             if not math.isfinite(price) or price <= 0 or stamp.tzinfo is None:
                                 continue
-                            if stamp > datetime.now(timezone.utc):
+                            if stamp - datetime.now(timezone.utc) > CLOCK_TOLERANCE:
                                 continue
                             result["prices"][symbol] = {
                                 "price": price,
