@@ -87,12 +87,13 @@ ALERT_SOUND = "Ping"  # macOS notification sound name ("" to silence)
 # Synthesis is presentation-only and never affects the trading decision, so any
 # provider (or none) is safe. 'template' needs no network and no key.
 LLM_PROVIDER = os.environ.get("LLM_PROVIDER", "groq").lower()
-LLM_MODEL = os.environ.get("LLM_MODEL", "claude-haiku-4-5")
-GROQ_MODEL = os.environ.get("GROQ_MODEL", "qwen/qwen3.6-27b")
+LLM_MODEL = os.environ.get("LLM_MODEL") or "claude-haiku-4-5"
+GROQ_MODEL = os.environ.get("GROQ_MODEL") or "qwen/qwen3.6-27b"
 GROQ_BASE_URL = "https://api.groq.com/openai/v1"
 
 # Execution policies. Spread is round-trip basis points; slippage applies per fill.
-ACCOUNT_NAMESPACE = os.environ.get("ACCOUNT_NAMESPACE", "local")
+# Blank means unset: positions saved without an account would block entries after a restart.
+ACCOUNT_NAMESPACE = os.environ.get("ACCOUNT_NAMESPACE") or "local"
 SESSION_POLICY = os.environ.get("SESSION_POLICY", "overnight")
 SPREAD_BPS = float(os.environ.get("SPREAD_BPS", "0"))
 SLIPPAGE_BPS = float(os.environ.get("SLIPPAGE_BPS", "0"))
