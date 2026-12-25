@@ -32,7 +32,8 @@ def tag(db_path, mapping, dry_run=True):
                 raise ValueError("Invalid backend: use local or alpaca, or omit it")
             if item.get("account") is not None and (
                 not isinstance(item["account"], str)
-                or item["account"].strip() in ("", "all", "unknown")
+                or item["account"] != item["account"].strip()
+                or item["account"].lower() in ("", "all", "unknown")
             ):
                 raise ValueError("Invalid account: use the exact account, or omit it")
             row = conn.execute(f"SELECT * FROM {table} WHERE id=?", (item["id"],)).fetchone()

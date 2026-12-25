@@ -34,8 +34,8 @@ def mapping(trade_id, **scope):
     "scope",
     [
         {"backend": "paper", "account": "local"},
-        {"backend": "unknown", "account": "unknown"},
-        {"backend": "local", "account": "unknown"},
+        {"backend": "local", "account": "local "},
+        {"backend": "local", "account": "Unknown"},
         {"backend": "local", "account": ""},
     ],
 )
