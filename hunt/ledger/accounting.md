@@ -15,6 +15,7 @@
 
 ## Decisions for the owner
 
+- D4 Every account starts at $100,000 in the metrics, but an Alpaca paper account can hold any balance, and the broker sizes orders from the real one. Input: account equity 25,000, one closed trade of -500. `/api/metrics` returns ending capital 99,500 and drawdown 0.5%; true 24,500 and 2%. The journal does not store the balance. Options: keep and say so (`report.py` now does, the Overview does not); or journal the account's equity when the engine first sees it and use that as the start. Recommendation: the second, as one flow-pnl change (broker, journal, metrics, API, Overview); existing accounts stay "not recorded".
 
 ## Settled
 
@@ -23,6 +24,9 @@
 - D3 (owner's answer) the live Overview shows one account at a time, a82e0c5 and 5a837cb.
 - S1 Same-day exits from Alpaca and the local simulator were put in the wrong order, so Overview could show a wrong equity curve and max drawdown. 9f89814, `tests/test_metrics.py::test_same_day_exits_order_by_time_across_timestamp_formats`.
 - S2 A partly closed Alpaca position disappeared from the open count when a date filter excluded the day of its partial exit. 9f89814, `tests/test_metrics.py::test_date_window_keeps_open_position_with_partial_exit`.
+- S4 `report.py` showed a replay that was interrupted (118.41) instead of the finished one before it (732.78), settles replay/H1. It now shows the newest run with trades that is not marked unfinished, and names a newer run that it leaves out. `tests/test_hunt_accounting__report.py::test_interrupted_replay_does_not_replace_the_last_finished_one`, `test_newer_replay_without_trades_is_not_hidden`, `test_only_an_interrupted_replay_is_shown_as_unfinished`. Sibling of S3: the newest rows are not the newest result.
+- S5 `report.py` printed the P&L of a replay on synthetic bars without saying so, the same mistake as replay/S3; it now names the feed. `test_replay_of_synthetic_bars_names_its_feed`.
+- S6 `report.py` printed "Ending capital" and drawdown % of an Alpaca account as if it had started with $100,000; it now says that this is assumed. The figures wait for D4. `test_assumed_capital_is_named_only_for_a_broker_account`.
 - S3 `report.py` added live, replay and different accounts into one P&L, counted repeated replay runs again, and said "No closed trades yet" after a replay because it never read the replay database. 752a823, `tests/test_hunt_accounting__report.py`.
 
 ## Parked
@@ -31,8 +35,11 @@
 
 - R1 `cashflows.py`: a cancelled action, or a continuation window, with a qualified holding raises "rounded allocation cannot be reconciled"; reproduced, but no shipped feature reaches it. Fix before anything calls the module.
 - R2 `cashflows.py`: `calculate_borrow` with zero quantity drops an opening borrow payable (15 becomes 0); reproduced, not reachable, same condition as R1.
+- R4 `cashflows.py` is still reached only from tests, so R1 and R2 stand.
+- R5 Max drawdown takes trades that close at the same moment in ticker order, so it could count a fall that a gain of the same moment cancels. The definition takes closed trades one by one; on the fixture, overnight and flatten, any order and netting per moment gave the same 314.29 and 347.53.
 - R3 Console report prints profit factor "inf" when every closed trade is BREAKEVEN: not a realistic history.
 
 ## Rounds
 
 - r1 2026-12-25: fixed 3, parked 0, handed over 2, dropped 3. Not checked: a real journal, a live Alpaca fill, browser tests.
+- r2 2026-12-25: fixed 3, parked 0, handed over 0, dropped 2. One owner decision. Lens: siblings of S1 to S3 and of replay/S3. Checked and fine: time order, date windows, starting equity, partial exits, portfolio scopes in `analytics/metrics.py`. Not checked: a real journal, a real Alpaca account, the browser pages.

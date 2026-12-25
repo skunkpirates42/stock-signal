@@ -2,7 +2,7 @@
 
 import config
 import report
-from db.logger import close_trade, init_db, log_trade_open
+from db.logger import close_trade, init_db, log_trade_open, start_run
 
 
 def _closed(db, pnl, source, **scope):
@@ -62,3 +62,67 @@ def test_report_after_replays_shows_only_the_latest_run(tmp_path, monkeypatch, c
 def test_report_without_any_trades_says_so(tmp_path, monkeypatch, capsys):
     out = _report(monkeypatch, capsys, tmp_path / "journal.db", tmp_path / "none.db")
     assert "No closed trades yet." in out
+
+
+def _replay(db, pnl, status=None, **manifest):
+    manifest = {"source": "backtest", "backend": "local", "account": "local", **manifest}
+    run_id = start_run({**manifest, **({"replay_status": status} if status else {})}, db)
+    if pnl is not None:
+        _closed(db, pnl, "backtest", run_id=run_id)
+    return run_id
+
+
+def test_interrupted_replay_does_not_replace_the_last_finished_one(tmp_path, monkeypatch, capsys):
+    replays = str(tmp_path / "replays.db")
+    init_db(replays)
+    finished = _replay(replays, 700.0)
+    interrupted = _replay(replays, 118.0, "unfinished")
+
+    out = _report(monkeypatch, capsys, tmp_path / "journal.db", replays)
+
+    assert _totals(out) == ["+700.00"]
+    # The user must learn that the run they started last is not the one shown.
+    assert finished in out and f"{interrupted} is unfinished" in out
+
+
+def test_only_an_interrupted_replay_is_shown_as_unfinished(tmp_path, monkeypatch, capsys):
+    replays = str(tmp_path / "replays.db")
+    init_db(replays)
+    _replay(replays, 118.0, "unfinished")
+
+    out = _report(monkeypatch, capsys, tmp_path / "journal.db", replays)
+
+    assert _totals(out) == ["+118.00"]
+    assert "UNFINISHED" in out
+
+
+def test_newer_replay_without_trades_is_not_hidden(tmp_path, monkeypatch, capsys):
+    replays = str(tmp_path / "replays.db")
+    init_db(replays)
+    _replay(replays, 700.0)
+    empty = _replay(replays, None)
+
+    out = _report(monkeypatch, capsys, tmp_path / "journal.db", replays)
+
+    assert f"{empty} has no trades" in out
+
+
+def test_replay_of_synthetic_bars_names_its_feed(tmp_path, monkeypatch, capsys):
+    replays = str(tmp_path / "replays.db")
+    init_db(replays)
+    _replay(replays, 700.0, feed="synthetic (offline fallback)")
+
+    out = _report(monkeypatch, capsys, tmp_path / "journal.db", replays)
+
+    assert "synthetic (offline fallback)" in out
+
+
+def test_assumed_capital_is_named_only_for_a_broker_account(tmp_path, monkeypatch, capsys):
+    # An Alpaca account can start with any balance, and the journal does not record it.
+    journal = tmp_path / "journal.db"
+    init_db(str(journal))
+    _closed(str(journal), -500.0, "live")
+    assert "assume" not in _report(monkeypatch, capsys, journal, tmp_path / "none.db")
+
+    _closed(str(journal), -500.0, "live", backend="alpaca", account="paper-1")
+    assert "assume" in _report(monkeypatch, capsys, journal, tmp_path / "none.db")
