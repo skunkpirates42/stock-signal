@@ -174,6 +174,10 @@ def main():
             "'anthropic' or 'groq'; pass --provider explicitly" % args.provider
         )
 
+    # sqlite3.connect would create the file and then fail on the missing table.
+    if not os.path.isfile(args.db):
+        ap.error("no journal at %s; check --db or DB_PATH" % args.db)
+
     if args.resynthesize_template:
         rows = load_blank(args.db, args.limit, SELECT_TEMPLATE)
         print("%d live signals with template reasoning (will be OVERWRITTEN)" % len(rows))
