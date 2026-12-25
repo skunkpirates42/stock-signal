@@ -21,8 +21,9 @@ export const METRIC_DEFINITIONS = {
   maxDrawdown: {
     term: "Max drawdown",
     meaning:
-      "The largest fall in equity from a high point to a later low, taking closed trades in the order they closed. The percentage is measured from that high point.",
-    formula: "largest (running peak equity − equity)",
+      "The largest fall in equity from a high point to a later low, taking closed trades in the order they closed. The percentage is the largest fall relative to its own high point, so it can come from a different fall than the dollar amount.",
+    formula:
+      "$: largest (running peak equity − equity); %: largest ((running peak equity − equity) ÷ running peak equity)",
   },
   avgBarsHeld: {
     term: "Avg bars held",

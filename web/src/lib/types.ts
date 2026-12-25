@@ -128,7 +128,7 @@ export interface ExplainResult {
 }
 
 const readDirection = readLiteral<Direction>("LONG", "SHORT", "WAIT");
-const readSource = readNullable(readLiteral<Source>("live", "backtest", "poc"));
+export const readSource = readNullable(readLiteral<Source>("live", "backtest", "poc"));
 const readNullableNumber = readNullable(readNumber);
 const readNullableString = readNullable(readString);
 
