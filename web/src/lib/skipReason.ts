@@ -1,4 +1,5 @@
 import { labelFromKey } from "@/lib/format";
+import type { Signal } from "@/lib/types";
 
 // The codes come from live/trader.py, which stores them in signals.skip_reason.
 const REASONS: Record<string, string> = {
@@ -14,8 +15,11 @@ const REASONS: Record<string, string> = {
 };
 
 /** For a LONG or SHORT signal that has no linked trade. */
-export function describeMissingTrade(skipReason: string | null | undefined): string {
-  if (!skipReason)
-    return "No trade is linked to this signal, and no reason was recorded. A new entry may still be waiting to fill.";
+export function describeMissingTrade(signal: Pick<Signal, "skip_reason" | "source">): string {
+  const { skip_reason: skipReason, source } = signal;
+  if (!skipReason) {
+    const pending = source === "live" ? " A new entry may still be waiting to fill." : "";
+    return `No trade is linked to this signal, and no reason was recorded.${pending}`;
+  }
   return `Not traded: ${REASONS[skipReason] ?? labelFromKey(skipReason)}.`;
 }

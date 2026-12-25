@@ -81,7 +81,7 @@ export default function RationalePanel({ signal, outcome }: RationalePanelProps)
               />
             )}
           {signal.direction !== "WAIT" && outcome === null && (
-            <p className="rationale-wait-note">{describeMissingTrade(signal.skip_reason)}</p>
+            <p className="rationale-wait-note">{describeMissingTrade(signal)}</p>
           )}
           {signal.direction === "WAIT" ? (
             <p className="rationale-wait-note">{waitReason(uncomputed, rows.length > 0)}</p>

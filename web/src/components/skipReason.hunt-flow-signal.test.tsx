@@ -51,9 +51,8 @@ function expandedText(changes: Record<string, unknown>) {
     },
     "search",
   ).items;
-  return render(
-    <SignalRow signal={signal} outcome={signal.outcome} expanded onToggle={() => {}} />,
-  ).container.textContent;
+  return render(<SignalRow signal={signal} outcome={signal.outcome} expanded onToggle={() => {}} />)
+    .container.textContent;
 }
 
 describe("a LONG or SHORT signal without a trade", () => {
@@ -67,9 +66,13 @@ describe("a LONG or SHORT signal without a trade", () => {
   });
 
   it("does not claim a reason when the journal has none", () => {
-    const text = expandedText({ skip_reason: null });
-    expect(text).toMatch(/no trade is linked/i);
-    expect(text).not.toMatch(/not traded/i);
+    const live = expandedText({ skip_reason: null });
+    expect(live).toMatch(/no trade is linked.*may still be waiting/i);
+    expect(live).not.toMatch(/not traded/i);
+    // A finished replay has nothing left to wait for.
+    const replay = expandedText({ skip_reason: null, source: "backtest" });
+    expect(replay).toMatch(/no trade is linked/i);
+    expect(replay).not.toMatch(/waiting/i);
   });
 
   it("adds nothing when a trade is linked", () => {
