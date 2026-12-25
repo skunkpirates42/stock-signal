@@ -102,6 +102,20 @@ describe("describeStatus", () => {
     expect(summary.runtime.map((r) => r.replaced)).toEqual([true, false]);
   });
 
+  it("does not call a stopped engine replaced while its last heartbeat is fresh", () => {
+    const runtime = [
+      { ...row("live:local:local", "2026-06-10T13:59:45Z"), status: "stopped" },
+      row("live:alpaca:PA1", "2026-06-10T13:59:50Z"),
+    ];
+    const summary = describeStatus({
+      source: null,
+      status: status({ runtime }),
+      apiFailed: false,
+      checkedAt,
+    });
+    expect(summary.runtime.map((r) => r.replaced)).toEqual([false, false]);
+  });
+
   it("stays stale when no engine has replaced the silent one", () => {
     const runtime = [
       { ...row("live:local:local", "2026-06-10T13:55:00Z"), status: "stopped" },
@@ -148,15 +162,16 @@ describe("describeStatus", () => {
       times: 4,
     };
     const stuck = { ...order, state: "unresolved", last_error: "ReadTimeout" };
-    const body = { ...status({ unresolved_orders: [stuck] }), refused_orders: [refused] };
+    const body = { ...status({ unresolved_orders: [stuck, order] }), refused_orders: [refused] };
     const read = readOperationalStatus(structuredClone(body), "status");
     const summary = describeStatus({ source: null, status: read, apiFailed: false, checkedAt });
-    expect(summary.unresolvedOrders).toEqual([stuck]);
+    expect(summary.unresolvedOrders).toEqual([stuck, order]);
     expect(summary.refusedOrders).toEqual([refused]);
   });
 
   it("leaves refused orders unknown when the API does not report them", () => {
-    const summary = describeStatus({ source: null, status: status(), apiFailed: false, checkedAt });
+    const read = readOperationalStatus(status(), "status");
+    const summary = describeStatus({ source: null, status: read, apiFailed: false, checkedAt });
     expect(summary.refusedOrders).toBeNull();
   });
 });

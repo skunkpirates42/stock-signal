@@ -169,7 +169,18 @@ describe("account-position view", () => {
     const state = positionState();
     state.accounts[0].heartbeat_at = "2026-10-29T13:59:55Z";
     expect(derive(state).selectedAccount).toBe("paper-a");
-    expect(derive(state, "", true).selectedAccount).toBe("paper-a");
+    state.accounts[0].heartbeat_at = "2026-10-29T13:59:30Z";
+    expect(derive(state).selectedAccount).toBe("paper-a");
+    state.accounts[0].heartbeat_at = "2026-10-29T13:59:29Z";
+    expect(derive(state).selectedAccount).toBe("paper-b");
+  });
+
+  it("leaves an account at once when its worker was stopped and another one runs", () => {
+    const state = positionState();
+    state.accounts[0].worker_status = "stopped";
+    expect(derive(state).selectedAccount).toBe("paper-b");
+    state.accounts[1].heartbeat_at = null;
+    expect(derive(state).selectedAccount).toBe("paper-a");
   });
 
   it("falls back when an account disappears and preserves the requested account if it reappears", () => {
