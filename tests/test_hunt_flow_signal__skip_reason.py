@@ -78,6 +78,25 @@ def test_dropped_local_entry_leaves_its_reason_on_the_signal(
     assert (signal["outcome"], signal["skip_reason"]) == (None, reason)
 
 
+def test_flatten_policy_names_the_closing_session(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "SESSION_POLICY", "flatten")
+    db = str(tmp_path / "live.db")
+    trader = LiveTrader(["AAA"], db)
+    complete_bar(trader, "2026-06-10T19:40Z")
+    complete_bar(trader, "2026-06-10T19:50Z")
+    assert oldest_signal(db)["skip_reason"] == "session_closing"
+
+
+def test_replay_journal_keeps_a_dropped_entry_as_decided(tmp_path):
+    # Saved research comparisons count signals without a reason as eligible.
+    db = str(tmp_path / "replay.db")
+    trader = LiveTrader(["AAA"], db, source="backtest")
+    complete_bar(trader, "2026-06-10T19:50Z")
+    complete_bar(trader, "2026-06-10T19:55Z")
+    items = create_app(db_path=db).test_client().get("/api/signals/search?source=all").get_json()
+    assert items["items"][-1]["skip_reason"] is None
+
+
 def test_local_entry_dropped_by_a_block_says_so(tmp_path):
     db = str(tmp_path / "live.db")
     trader = LiveTrader(["AAA"], db)

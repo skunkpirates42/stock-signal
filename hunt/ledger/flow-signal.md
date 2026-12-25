@@ -5,7 +5,7 @@
 ## Worth knowing
 
 - `signals.skip_reason` is written when the signal is journaled and, for live signals only, again when its entry is dropped later. Replay signals whose entry was dropped keep an empty reason, because research reports count them as "eligible".
-- A paper order that Alpaca accepts first and rejects or expires later leaves its signal without a reason; the page then says that no trade is linked, and the status line lists today's refusals.
+- A paper order that Alpaca accepts first and rejects or expires later leaves its signal without a reason; the page then says that the entry has not filled or was dropped, and the status line lists today's refusals.
 - The codes of `skip_reason` come from `live/trader.py`; `web/src/lib/skipReason.ts` turns them into text and shows an unknown code as it is.
 
 ## For other areas
@@ -18,8 +18,8 @@
 
 ## Settled
 
-- web-data/G1 and web-views/G1: /signals showed a LONG or SHORT that was never traded without saying so. In a simulated live run of two sessions 802 of 890 trade signals were not traded, 742 because the ticker already had a position. COMMIT, `skipReason.hunt-flow-signal.test.tsx`.
-- A local entry that was dropped on the next bar, or a paper entry that placed no order, left its signal in the journal without any reason. COMMIT, `tests/test_hunt_flow_signal__skip_reason.py`.
+- web-data/G1 and web-views/G1: /signals showed a LONG or SHORT that was never traded without saying so. In a simulated live run of two sessions 802 of 890 trade signals were not traded, 742 because the ticker already had a position. e390d98, `skipReason.hunt-flow-signal.test.tsx`.
+- A local entry that was dropped on the next bar, or a paper entry that placed no order, left its signal in the journal without any reason. e390d98, `tests/test_hunt_flow_signal__skip_reason.py`.
 
 ## Parked
 
@@ -31,3 +31,4 @@
 
 ## Rounds
 
+- r1 2026-12-25: fixed 2, parked 0, handed over 1, dropped 3. Settled the open halves of web-data/G1 and web-views/G1. Checked in Chromium with the real API on a simulated live journal. Not checked: a real Alpaca stream or account, a real LLM provider, macOS notifications, Firefox.

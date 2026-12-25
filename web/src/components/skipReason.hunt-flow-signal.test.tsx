@@ -67,12 +67,12 @@ describe("a LONG or SHORT signal without a trade", () => {
 
   it("does not claim a reason when the journal has none", () => {
     const live = expandedText({ skip_reason: null });
-    expect(live).toMatch(/no trade is linked.*may still be waiting/i);
+    expect(live).toMatch(/no trade is linked.*either.*not filled yet, or it was dropped/i);
     expect(live).not.toMatch(/not traded/i);
-    // A finished replay has nothing left to wait for.
+    // A finished replay has no entry that could still fill.
     const replay = expandedText({ skip_reason: null, source: "backtest" });
     expect(replay).toMatch(/no trade is linked/i);
-    expect(replay).not.toMatch(/waiting/i);
+    expect(replay).not.toMatch(/not filled yet/i);
   });
 
   it("adds nothing when a trade is linked", () => {

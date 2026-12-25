@@ -420,8 +420,6 @@ class LiveTrader:
             return "stale_decision"
         if not executable:
             return "session_closed"
-        if self.broker.has_open(pending["ticker"]):
-            return "position_or_order_open"
         if self.broker.blocked:
             return "execution_unresolved"
         if config.SESSION_POLICY == "flatten" and flatten_due(ts + pd.Timedelta(minutes=5)):
@@ -620,9 +618,8 @@ class LiveTrader:
                 if self.is_alpaca:
                     self.broker.open_position(signal, self.bar_count[s], sid)
                     if not self.broker.has_open(s):
-                        blocked = self.broker.blocked
-                        reason = "execution_unresolved" if blocked else "entry_not_accepted"
-                        set_skip_reason(sid, reason, self.db_path)
+                        # Uncertain requests stay open; this one was refused or never sent.
+                        set_skip_reason(sid, "entry_not_accepted", self.db_path)
                     self._broker_events()
                 else:
                     self.pending[s] = {**signal, "signal_id": sid}

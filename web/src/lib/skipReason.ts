@@ -17,9 +17,9 @@ const REASONS: Record<string, string> = {
 /** For a LONG or SHORT signal that has no linked trade. */
 export function describeMissingTrade(signal: Pick<Signal, "skip_reason" | "source">): string {
   const { skip_reason: skipReason, source } = signal;
-  if (!skipReason) {
-    const pending = source === "live" ? " A new entry may still be waiting to fill." : "";
-    return `No trade is linked to this signal, and no reason was recorded.${pending}`;
-  }
+  if (!skipReason)
+    return source === "live"
+      ? "No trade is linked to this signal. Either its entry has not filled yet, or it was dropped without a recorded reason."
+      : "No trade is linked to this signal, and no reason was recorded.";
   return `Not traded: ${REASONS[skipReason] ?? labelFromKey(skipReason)}.`;
 }
