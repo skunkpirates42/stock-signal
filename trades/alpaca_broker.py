@@ -16,6 +16,7 @@ from typing import Any, overload
 
 import config
 from app_logging import log_event
+from data.sessions import utc
 from db.logger import (
     DbPath,
     _connect,
@@ -294,7 +295,9 @@ class AlpacaBroker:
 
     def _apply_broker_order_state(self, order_id: str, order: Any) -> None:
         state = _status(order)
-        fill_at = str(getattr(order, "filled_at", None) or now())
+        # Same text form as every other journal timestamp; they are ordered as text.
+        filled_at = getattr(order, "filled_at", None)
+        fill_at = utc(filled_at).isoformat() if filled_at else now()
         event: tuple[str, int] | None = None
         with _connect(self.db_path) as conn:
             row = dict(conn.execute("SELECT * FROM orders WHERE id=?", (order_id,)).fetchone())

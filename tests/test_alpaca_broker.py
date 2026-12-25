@@ -427,3 +427,16 @@ def test_submission_without_a_definite_answer_stays_unresolved(tmp_path, status)
     # The rest of the same bar batch runs before the next reconciliation.
     assert b.open_position({**LONG, "ticker": "MSFT"}, 0) is None
     assert c.submitted == []
+
+
+def test_fill_times_sort_with_local_and_replay_trades(tmp_path):
+    c = FakeClient()
+    b = broker(tmp_path, c)
+    b.open_position(LONG, 0)
+    b.close_position("NVDA", 104, "WIN", 2)
+    with _connect(b.db_path) as conn:
+        trade = conn.execute("SELECT entry_at, exit_at FROM trades").fetchone()
+        # The journal orders these as text; other backends write ISO 8601 UTC.
+        day = trade["exit_at"][:10]
+        earlier, later = f"{day}T00:00:00+00:00", f"{day}T23:59:59.999999+00:00"
+        assert earlier <= trade["entry_at"] <= trade["exit_at"] <= later
