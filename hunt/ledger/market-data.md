@@ -10,7 +10,6 @@
 
 ## For other areas
 
-- H1 -> live: reproduced with a stubbed stream and SIGTERM sent to `run_live.main()`. Input: Ctrl-C on `./start-live.sh`, which sends SIGTERM to `run_live.py`. Expected: the `finally` in `main` stops the worker, writes status `stopped` and logs `shutdown`. Actual: exit 143, the last status stays `running` and no `shutdown` is logged; `run_live.py` has no SIGTERM handler. By reading only: a batch can be cut off midway. SIGINT works.
 - H2 -> web-shell: `web/src/styles/fonts.ts` uses `next/font/google`, so every `pnpm build` downloads fonts. Input: `pnpm build` on unmodified `origin/bug-hunt` (462d986) while `fonts.gstatic.com` is unreachable. Expected: the build passes. Actual: exit 1, `Module not found: Can't resolve '@vercel/turbopack-next/internal/font/google/font'`, the same error that rejected this branch, which changes no web file. With the network open the same tree builds. Suggested fix: commit the font files and use `next/font/local`. A rerun is not enough: the coordinator's machine failed this way at both merges of this branch, while the same merge builds in a cloud session, also from a nested `.hunt/merge` worktree.
 
 ## Decisions for the owner
@@ -22,6 +21,7 @@
 ## Settled
 
 - During a network outage or a refused login the live stream retried about 4,500 times a second, used a full CPU core and overwrote the 30 MB event log within seconds; refused sockets stayed open. It now waits 1 to 15 seconds between attempts and closes them. Commit 0b8a0c0, `tests/test_hunt_market_data__stream_reconnect.py`.
+- H1 (was handed to live): stopping `./start-live.sh` killed the engine without a shutdown record. Fixed by live in f0ebfdb and 22f8cdb. Checked on the merged tree with a simulated outage: SIGTERM and SIGINT during the reconnect wait both end the process within 1 second with status `stopped`.
 
 ## Parked
 
@@ -36,4 +36,4 @@
 
 ## Rounds
 
-- r1 2026-12-25: fixed 1, parked 1, handed over 2, dropped 4. Limits: no real Alpaca connection, no macOS notifications, no browser tests. Restarted twice after a failed merge build (H2); no product code changed, so the independent review was not repeated. Why the coordinator's machine could not reach the font host is unknown.
+- r1 2026-12-25: fixed 1, parked 1, handed over 1, dropped 4. Limits: no real Alpaca connection, no macOS notifications, no browser tests. Restarted twice after a failed merge build (H2); no product code changed, so the independent review was not repeated. Why the coordinator's machine could not reach the font host is unknown. A third restart, after the merge of live, broker and accounting r1, re-read the area and found no new bug; the independent review was again not repeated.
