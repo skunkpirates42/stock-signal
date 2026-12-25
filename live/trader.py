@@ -303,8 +303,6 @@ class LiveTrader:
             if config.SESSION_POLICY == "flatten" and flatten_due(ts):
                 self.broker.request_session_flatten()
             self.broker.reconcile()
-            if self.legacy_blocked:
-                self.broker.blocked = self.legacy_blocked
             for s, pos in list(self.broker.open_positions.items()):
                 pending = pos.get("pending_exit")
                 if pending or (config.SESSION_POLICY == "flatten" and flatten_due(ts)):
@@ -312,6 +310,9 @@ class LiveTrader:
                     self.broker.close_position(
                         s, pos["entry"], reason, self.bar_count.get(s, 0), exit_reason=reason
                     )
+            # Every reconciliation above, close_position's included, resets the block.
+            if self.legacy_blocked:
+                self.broker.blocked = self.legacy_blocked
         if not self.is_alpaca and config.SESSION_POLICY == "flatten" and flatten_due(ts):
             for pos in self.broker.open_positions.values():
                 pos["pending_exit"] = {"reason": "session_close"}

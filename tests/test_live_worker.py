@@ -225,3 +225,17 @@ def test_missing_minutes_stay_visible_until_the_symbol_completes_a_bar(tmp_path)
         minute_bars(trader, "2026-06-10T14:05Z", 5, symbol)
     trader.tick("2026-06-10T14:10:36Z")
     assert status(trader)["status"] == "running"
+
+
+def test_pending_broker_exit_does_not_lift_the_legacy_block(tmp_path):
+    client = BracketClient()
+    client.cancel_mode = "pending"
+    broker = AlpacaBroker(client=client, db_path=str(tmp_path / "worker.db"))
+    broker.open_position(LONG, 0)
+    broker.close_position("NVDA", 100, "session_close", 1)
+    broker.blocked = "Legacy open positions have unknown execution scope; reconcile explicitly"
+    trader = LiveTrader(["NVDA"], broker.db_path, broker=broker)
+    trader.tick("2026-06-10T14:01Z")
+    assert broker.open_positions
+    assert status(trader)["status"] == "blocked"
+    assert "Legacy" in broker.blocked
