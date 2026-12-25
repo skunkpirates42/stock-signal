@@ -14,9 +14,12 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-function openPage(responses: Record<string, unknown>) {
+function openPage(responses: Record<string, unknown>, stored = new Map<string, string>()) {
   vi.useFakeTimers({ toFake: ["setInterval"] });
-  vi.stubGlobal("localStorage", { getItem: () => null, setItem: () => {} });
+  vi.stubGlobal("localStorage", {
+    getItem: (key: string) => stored.get(key) ?? null,
+    setItem: (key: string, value: string) => stored.set(key, value),
+  });
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url: string) => ({ json: async () => responses[url] ?? [] })),
@@ -50,4 +53,104 @@ it("shows the shares still held after a partial exit", async () => {
     (row) => row.lastElementChild!.textContent,
   );
   expect(held).toEqual(["4", "7"]);
+});
+
+// Browser storage, the notifications shown and one page visit at a time.
+function visitor() {
+  const responses: Record<string, unknown> = { "/api/metrics": { n_closed: 0 } };
+  const stored = new Map<string, string>();
+  const notified: string[] = [];
+  vi.stubGlobal(
+    "Notification",
+    class {
+      static permission = "granted";
+      static requestPermission = async () => "granted";
+      constructor(title: string) {
+        notified.push(title);
+      }
+    },
+  );
+  const label = () => document.querySelector("#updated")!;
+  const loaded = () => vi.waitFor(() => expect(label().textContent).toContain("updated"));
+  return {
+    notified,
+    async open(alerts: unknown[]) {
+      vi.clearAllTimers(); // the previous visit has ended
+      responses["/api/alerts"] = alerts;
+      openPage(responses, stored);
+      document.querySelector<HTMLButtonElement>("#notifyBtn")!.click();
+      await loaded();
+    },
+    async poll(alerts: unknown[]) {
+      responses["/api/alerts"] = alerts;
+      label().textContent = "";
+      vi.advanceTimersByTime(15000);
+      await loaded();
+    },
+  };
+}
+
+function signal(id: number, ticker: string) {
+  return {
+    key: `sig:${id}`,
+    kind: "signal",
+    ticker,
+    direction: "LONG",
+    confidence: 0.9,
+    order_ts: "2026-03-10T15:00:00+00:00",
+  };
+}
+
+it("notifies the first alert of a new journal", async () => {
+  const { notified, open, poll } = visitor();
+  await open([]);
+  await poll([signal(1, "SPY")]);
+  expect(notified).toEqual(["SPY LONG"]);
+});
+
+it("does not notify a backlog, also after a visit without alerts", async () => {
+  const { notified, open, poll } = visitor();
+  await open([]);
+  await open([signal(7, "OLD")]);
+  await poll([signal(8, "NEW"), signal(7, "OLD")]);
+  expect(notified).toEqual(["NEW LONG"]);
+});
+
+it("does not repeat an alert that stayed in the feed behind many others", async () => {
+  const { notified, open, poll } = visitor();
+  const old = signal(1, "OLD");
+  await open([old]);
+  await poll([...Array.from({ length: 900 }, (_, i) => signal(i + 2, "SPY")), old]);
+  notified.length = 0;
+  await open([old]);
+  expect(notified).toEqual([]);
+});
+
+it("does not present figures of a journal without closed trades", async () => {
+  openPage({
+    "/api/metrics": {
+      n_closed: 0,
+      n_wins: 0,
+      n_losses: 0,
+      win_rate: 0,
+      expectancy: 0,
+      profit_factor: null,
+      total_pnl: 0,
+      max_drawdown: 0,
+      max_drawdown_pct: 0,
+      avg_win: 0,
+      avg_loss: 0,
+      starting_capital: 100000,
+      ending_capital: 100000,
+    },
+  });
+  await vi.waitFor(() => expect(document.querySelectorAll(".card")).toHaveLength(8));
+  const card = (label: string) =>
+    [...document.querySelectorAll(".card")]
+      .find((c) => c.querySelector(".k")!.textContent === label)!
+      .querySelector(".v")!.textContent;
+  expect(card("Win rate")).toBe("—");
+  expect(card("Expectancy / trade")).toBe("—");
+  expect(card("Profit factor")).toBe("—");
+  expect(card("Avg win / loss")).toBe("— / —");
 });
