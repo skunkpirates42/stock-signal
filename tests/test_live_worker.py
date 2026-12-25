@@ -3,12 +3,16 @@
 import logging
 
 import pandas as pd
+import pytest
 
 import config
 from data.sessions import utc
 from db.logger import _connect
 from live.trader import LiveTrader
 from live.worker import TradingWorker
+from tests.test_alpaca_brackets import BracketClient
+from tests.test_alpaca_broker import LONG
+from trades.alpaca_broker import AlpacaBroker
 
 
 def bar(ts):
@@ -148,3 +152,28 @@ def test_heartbeat_waits_for_lateness_before_dropping_symbols_from_a_batch(tmp_p
     minute_bars(trader, "2026-06-10T14:05Z", 1, "BBB")
     trader.tick("2026-06-10T14:06:31Z")
     assert {s: len(w) for s, w in trader.windows.items()} == {"AAA": 1, "BBB": 1}
+
+
+@pytest.mark.parametrize("delay_minutes,orders", [(1, 1), (90, 0)])
+def test_alpaca_entry_is_not_sent_long_after_its_decision(
+    tmp_path, monkeypatch, delay_minutes, orders
+):
+    # A laptop that slept finishes the last bucket on wake.
+    monkeypatch.setattr(config, "WARMUP_BARS", 1)
+    monkeypatch.setattr("live.trader.compute_indicators", lambda df: {"close": 100.0})
+    monkeypatch.setattr(
+        "live.trader.generate_signal", lambda s, ind: {**LONG, "indicators_json": "{}"}
+    )
+    monkeypatch.setattr("live.trader.synthesize", lambda *args, **kwargs: None)
+    client = BracketClient()
+    broker = AlpacaBroker(client=client, db_path=str(tmp_path / "worker.db"))
+    trader = LiveTrader(["NVDA"], broker.db_path, broker=broker)
+    TradingWorker(trader)
+    minute_bars(trader, "2026-06-10T14:00Z", 5, "NVDA")
+    woke = utc("2026-06-10T14:05Z") + pd.Timedelta(minutes=delay_minutes)
+    trader.wall_clock = lambda: woke
+    trader.tick(woke)
+    assert len(client.submitted) == orders
+    with _connect(trader.db_path) as conn:
+        reason = conn.execute("SELECT skip_reason FROM signals").fetchone()[0]
+    assert reason == (None if orders else "stale_decision")

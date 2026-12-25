@@ -2,6 +2,7 @@
 
 import logging
 import time
+from datetime import datetime, timezone
 from queue import Empty, Queue
 from threading import Thread
 
@@ -14,6 +15,7 @@ logger = logging.getLogger(__name__)
 class TradingWorker:
     def __init__(self, trader):
         self.trader = trader
+        trader.wall_clock = lambda: datetime.now(timezone.utc)
         self.events = Queue()
         self.stopping = False
         self.thread = Thread(target=self._run, name="trading-worker", daemon=True)

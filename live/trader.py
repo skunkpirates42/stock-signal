@@ -38,6 +38,9 @@ from trades.tracker import check_exit
 
 logger = logging.getLogger(__name__)
 
+# An entry is executable only this long after the bar that decided it.
+MAX_ENTRY_DELAY = pd.Timedelta(minutes=5)
+
 
 def floor_5min(ts):
     return ts.replace(minute=ts.minute // 5 * 5, second=0, microsecond=0)
@@ -79,6 +82,8 @@ class LiveTrader:
         self._worker_recovery_required = False
         self._last_logged_execution_state = None
         self.on_event = None
+        # Set by the live worker only; replay has no wall clock.
+        self.wall_clock = None
         init_db(self.db_path)
         self.broker = broker or self._rebuild_broker()
         self.scope = f"{source}:{'alpaca' if self.is_alpaca else 'local'}:{self.broker.account}"
@@ -386,6 +391,12 @@ class LiveTrader:
             values[sym] = self._indicators(sym, window)
         return classify(values["SPY"], values["QQQ"])
 
+    def _decision_expired(self, decision_at):
+        # Local entries wait for the next bar, which applies the same limit.
+        if not self.is_alpaca or self.wall_clock is None:
+            return False
+        return utc(self.wall_clock()) - decision_at > MAX_ENTRY_DELAY
+
     def process_batch(self, bars):
         """All bars share a start time; local open entries precede intrabar exits."""
         bars = {
@@ -433,9 +444,7 @@ class LiveTrader:
                 same_session = utc(pending["decision_at"]).date() == ts.date()
                 if (
                     same_session
-                    and pd.Timedelta(0)
-                    <= ts - utc(pending["decision_at"])
-                    <= pd.Timedelta(minutes=5)
+                    and pd.Timedelta(0) <= ts - utc(pending["decision_at"]) <= MAX_ENTRY_DELAY
                     and not (
                         config.SESSION_POLICY == "flatten"
                         and decision_at >= session_bounds(ts)[1] - pd.Timedelta(minutes=5)
@@ -544,6 +553,8 @@ class LiveTrader:
                 1
             ] - pd.Timedelta(minutes=10):
                 reason = "session_closing"
+            if not reason and self._decision_expired(decision_at):
+                reason = "stale_decision"
             # Record gate context even when portfolio state prevents execution, so
             # rejection rates compare the same raw candidates across variants.
             if self.gate and signal["direction"] in ("LONG", "SHORT"):
