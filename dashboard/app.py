@@ -169,10 +169,13 @@ def create_app(
         start = config.STARTING_CAPITAL
         if closed_from:
             earlier = runs.only_shown(load_closed_trades(_db(), **scope))
+            # A trade without a close time is in every window, so it is not earlier than one.
             start += sum(
                 t["pnl"]
                 for t in earlier
-                if t["outcome"] in CLOSED and (t["exit_at"] or t["closed_at"])[:10] < closed_from
+                if t["outcome"] in CLOSED
+                and (closed_at := t["exit_at"] or t["closed_at"])
+                and closed_at[:10] < closed_from
             )
             start = round(start, 2)
         m = compute_metrics(trades, start)
