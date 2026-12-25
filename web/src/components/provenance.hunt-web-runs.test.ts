@@ -24,6 +24,7 @@ it.each([
 });
 
 it.each([
+  [0, 0, "0 trades. "],
   [28, 0, "28 trades, none of them live"],
   [28, 5, "28 trades, 5 of them live"],
   [5, 5, "5 trades, all of them live"],
