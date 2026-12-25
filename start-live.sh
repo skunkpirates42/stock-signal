@@ -45,7 +45,10 @@ names=()
 stop_all() {
   local status=$?
   trap - EXIT INT TERM
-  echo "Stopping services..."
+  # A closed terminal window makes every echo fail; the services must stop anyway.
+  trap '' HUP
+  set +e
+  echo "Stopping services..." 2>/dev/null
   for pid in "${pids[@]}"; do
     kill -TERM -- "-$pid" 2>/dev/null || true
   done
@@ -66,6 +69,7 @@ stop_all() {
   exit "$status"
 }
 trap stop_all EXIT
+trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
