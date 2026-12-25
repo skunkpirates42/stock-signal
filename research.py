@@ -227,7 +227,8 @@ def run_comparison(
     meta_path = dataset.with_suffix(".meta.json")
     meta = json.loads(meta_path.read_text()) if meta_path.exists() else {}
     feed = meta.get("feed", "saved:unknown provenance")
-    unproven_feed = "synthetic" in feed.lower() or "unknown" in feed.lower() or feed == "fixture"
+    synthetic_feed = "synthetic" in feed.lower() or feed == "fixture"
+    unproven_feed = synthetic_feed or "unknown" in feed.lower()
     if not allow_synthetic and unproven_feed:
         raise ValueError(
             "Market-data feed provenance required; --allow-synthetic is for correctness checks only"
@@ -329,6 +330,8 @@ def run_comparison(
         },
         "all_trials_retained": True,
         "promotion": "inconclusive; inspect censoring, marked exposure, sample adequacy and cost sensitivity before promotion",
+        # The saved-result import accepts and labels a synthetic bundle only by this record.
+        "synthetic": synthetic_feed,
         "allow_synthetic": allow_synthetic,
         "allow_zero_costs": allow_zero_costs,
     }
