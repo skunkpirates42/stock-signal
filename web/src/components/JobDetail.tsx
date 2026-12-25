@@ -105,7 +105,7 @@ function JobProgress({ status }: Pick<JobDetailRecord, "status">) {
           No worker heartbeat for more than 30 seconds, so the worker on this run may have stopped.
           The next time a worker looks for work, which can be after another run, it{" "}
           {status.state === "cancel_requested"
-            ? "marks this run cancelled."
+            ? "marks this run cancelled. To settle it now, cancel it again."
             : "starts this run again or marks it failed."}
         </p>
       )}
@@ -124,7 +124,7 @@ function JobProgress({ status }: Pick<JobDetailRecord, "status">) {
             : "The run failed without a recorded summary."}
         </p>
       )}
-      <JobActions status={status} />
+      <JobActions status={status} workerSilent={silent} />
     </Card>
   );
 }

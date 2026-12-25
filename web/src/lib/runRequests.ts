@@ -16,6 +16,10 @@ export type CancelOutcome = { ok: true } | { ok: false; message: string };
 
 export const RUN_REQUEST_TIMEOUT_MS = 35_000;
 
+// The proxy accepts runs and cancels only from a page opened at a localhost address.
+const FOREIGN_ADDRESS_TEXT =
+  "Runs can only be queued or cancelled at a localhost address. Open the dashboard at http://localhost, with the same port, on the computer that runs it.";
+
 const QUEUE_ERROR_TEXT: Record<string, string> = {
   dataset_changed:
     "The approved dataset changed on this host. Refresh the catalog before trying again.",
@@ -23,6 +27,7 @@ const QUEUE_ERROR_TEXT: Record<string, string> = {
   idempotency_conflict:
     "This submission key was already used for different choices. Choose again and retry.",
   job_store_busy: "The local job store is busy. Retry with the same choices.",
+  forbidden_origin: FOREIGN_ADDRESS_TEXT,
   demo_unavailable: "The local demo service is unavailable. Check the dashboard process and retry.",
 };
 
@@ -93,6 +98,7 @@ async function readCancelOutcome(response: Response, runId: string): Promise<Can
     return { ok: true };
   }
   const code = readMutationErrorCode(await response.json(), "cancellation");
+  if (code === "forbidden_origin") return { ok: false, message: FOREIGN_ADDRESS_TEXT };
   return {
     ok: false,
     message:

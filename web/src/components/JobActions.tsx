@@ -9,8 +9,19 @@ import type { JobStatus } from "@/lib/jobs/contracts";
 import { requestRunCancel } from "@/lib/runRequests";
 import Button from "@/components/Button";
 
-export default function JobActions({ status }: { status: JobStatus }) {
+export default function JobActions({
+  status,
+  workerSilent = false,
+}: {
+  status: JobStatus;
+  workerSilent?: boolean;
+}) {
   const active = ["queued", "running", "cancel_requested"].includes(status.state);
+  // Without a live worker the job store settles a repeated cancel itself.
+  const cancellable =
+    status.state === "queued" ||
+    status.state === "running" ||
+    (status.state === "cancel_requested" && workerSilent);
   const refresh = useRouteRefresh(active ? 3000 : null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -32,7 +43,7 @@ export default function JobActions({ status }: { status: JobStatus }) {
           Status refreshes every 3 seconds.
         </p>
       )}
-      {(status.state === "queued" || status.state === "running") && (
+      {cancellable && (
         <Button onClick={cancel} disabled={busy}>
           {busy ? "Cancelling…" : "Cancel run"}
         </Button>
