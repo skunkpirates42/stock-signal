@@ -30,16 +30,28 @@ class TradingWorker:
 
     def _run(self):
         next_tick = next_recovery = 0
+        state_loaded = True
         while not self.stopping or not self.events.empty():
+            if time.monotonic() >= next_recovery:
+                try:
+                    self.trader.recover_worker_error()
+                    state_loaded = True
+                except Exception as exc:
+                    self._report(exc, "recovery will be retried")
+                    state_loaded = False
+                if not state_loaded or self.trader.worker_recovery_required:
+                    next_recovery = time.monotonic() + RETRY_SECONDS
+            if not state_loaded:
+                # Bars stay queued: memory may not match the journal yet.
+                if self.stopping:
+                    break
+                time.sleep(0.2)
+                continue
             try:
                 args = self.events.get(timeout=0.2)
             except Empty:
                 args = None
             try:
-                if time.monotonic() >= next_recovery:
-                    self.trader.recover_worker_error()
-                    if self.trader.worker_recovery_required:
-                        next_recovery = time.monotonic() + RETRY_SECONDS
                 if args:
                     self.trader.on_minute_bar(*args)
                 # The clock closes buckets, so it must not overtake minutes still queued.
@@ -50,33 +62,36 @@ class TradingWorker:
                         next_tick = time.monotonic() + RETRY_SECONDS
             except Exception as exc:
                 next_recovery = 0  # a new failure must reload durable state first
-                log_event(
-                    logger,
-                    "worker_error",
-                    logging.ERROR,
-                    exc_info=True,
-                    scope=self.trader.scope,
-                    action="failed batch not retried",
-                )
-                self.trader.record_worker_error(exc)
-                try:
-                    set_status(
-                        self.trader.scope,
-                        "blocked",
-                        self.trader.worker_error_detail,
-                        db_path=self.trader.db_path,
-                    )
-                except Exception:
-                    log_event(
-                        logger,
-                        "worker_status_unpersisted",
-                        logging.ERROR,
-                        exc_info=True,
-                        scope=self.trader.scope,
-                    )
+                self._report(exc, "failed batch not retried")
             finally:
                 if args:
                     self.events.task_done()
+
+    def _report(self, exc, action):
+        log_event(
+            logger,
+            "worker_error",
+            logging.ERROR,
+            exc_info=True,
+            scope=self.trader.scope,
+            action=action,
+        )
+        self.trader.record_worker_error(exc)
+        try:
+            set_status(
+                self.trader.scope,
+                "blocked",
+                self.trader.worker_error_detail,
+                db_path=self.trader.db_path,
+            )
+        except Exception:
+            log_event(
+                logger,
+                "worker_status_unpersisted",
+                logging.ERROR,
+                exc_info=True,
+                scope=self.trader.scope,
+            )
 
     def stop(self):
         self.stopping = True

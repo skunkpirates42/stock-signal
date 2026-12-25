@@ -106,6 +106,13 @@ def main() -> None:
     print("Seeded. Subscribing to 1-min IEX bars, aggregating to 5-min. Ctrl-C to stop.\n")
 
     worker = TradingWorker(trader)
+
+    def stop_worker_on_terminate(*_):
+        # The SDK may need 10 seconds to close its stream; accept no work meanwhile.
+        worker.stopping = True
+        _stop_on_terminate()
+
+    signal.signal(signal.SIGTERM, stop_worker_on_terminate)
     worker.start()
     stream = BarStream(config.WATCHLIST, worker.on_minute_bar)
     try:

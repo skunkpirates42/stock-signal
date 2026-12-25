@@ -254,7 +254,14 @@ class Stream:
         try:
             asyncio.run(idle())
         except KeyboardInterrupt:
-            pass
+            thread = run_live.worker_under_test.thread
+            thread.join(5)  # the SDK is slow to close; the worker must stop meanwhile
+            print("worker alive:", thread.is_alive(), flush=True)
+Worker = run_live.TradingWorker
+def make_worker(trader):
+    run_live.worker_under_test = Worker(trader)
+    return run_live.worker_under_test
+run_live.TradingWorker = make_worker
 run_live.BarStream = Stream
 run_live.main()
 """
@@ -270,7 +277,8 @@ run_live.main()
     try:
         assert any("streaming" in line for line in process.stdout)
         process.send_signal(signal.SIGTERM)
-        process.communicate(timeout=20)
+        output, _ = process.communicate(timeout=20)
+        assert "worker alive: False" in output
     finally:
         process.kill()
     with sqlite3.connect(db) as conn:

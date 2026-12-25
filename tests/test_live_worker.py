@@ -2,6 +2,7 @@
 
 import logging
 import time
+from types import SimpleNamespace
 
 import pandas as pd
 import pytest
@@ -169,10 +170,10 @@ def test_alpaca_entry_is_not_sent_long_after_its_decision(
     client = BracketClient()
     broker = AlpacaBroker(client=client, db_path=str(tmp_path / "worker.db"))
     trader = LiveTrader(["NVDA"], broker.db_path, broker=broker)
+    woke = utc("2026-06-10T14:05Z") + pd.Timedelta(minutes=delay_minutes)
+    monkeypatch.setattr("live.worker.datetime", SimpleNamespace(now=lambda tz: woke))
     TradingWorker(trader)
     minute_bars(trader, "2026-06-10T14:00Z", 5, "NVDA")
-    woke = utc("2026-06-10T14:05Z") + pd.Timedelta(minutes=delay_minutes)
-    trader.wall_clock = lambda: woke
     trader.tick(woke)
     assert len(client.submitted) == orders
     with _connect(trader.db_path) as conn:
@@ -239,3 +240,57 @@ def test_pending_broker_exit_does_not_lift_the_legacy_block(tmp_path):
     assert broker.open_positions
     assert status(trader)["status"] == "blocked"
     assert "Legacy" in broker.blocked
+
+
+def test_new_failure_reloads_durable_state_before_the_next_bar(tmp_path):
+    client = BracketClient()
+    broker = AlpacaBroker(client=client, db_path=str(tmp_path / "worker.db"))
+    trader = LiveTrader(["NVDA"], broker.db_path, broker=broker)
+    trader.tick = lambda: None
+    steps = []
+    broker.reconcile = lambda: steps.append("recover") and False
+
+    def fail(*args):
+        steps.append("bar")
+        raise RuntimeError("database is locked")
+
+    trader.on_minute_bar = fail
+    trader.record_worker_error(RuntimeError("database is locked"))
+    worker = TradingWorker(trader)
+    minute_bars(worker, "2026-06-10T14:00Z", 2, "NVDA")
+    drain(worker)
+    assert steps == ["recover", "bar", "recover", "bar"]
+
+
+def test_raising_recovery_waits_and_keeps_queued_bars(tmp_path, monkeypatch):
+    monkeypatch.setattr("live.worker.RETRY_SECONDS", 0.5)
+    trader = LiveTrader(["AAA"], str(tmp_path / "worker.db"))
+    recover = trader.recover_worker_error
+    attempts = []
+
+    def locked_twice():
+        attempts.append(time.monotonic())
+        if len(attempts) <= 2:
+            raise RuntimeError("database is locked")
+        recover()
+
+    trader.recover_worker_error = locked_twice
+    trader.record_worker_error(RuntimeError("database is locked"))
+    worker = TradingWorker(trader)
+    minute_bars(worker, "2026-06-10T14:00Z", 5)
+    run_briefly(worker, 2)
+    assert attempts[1] - attempts[0] >= 0.5
+    assert [b["volume"] for b in trader.windows["AAA"]] == [50]
+
+
+def test_shutdown_ends_while_recovery_keeps_raising(tmp_path):
+    trader = LiveTrader(["AAA"], str(tmp_path / "worker.db"))
+
+    def fail():
+        raise RuntimeError("disk is full")
+
+    trader.recover_worker_error = fail
+    worker = TradingWorker(trader)
+    minute_bars(worker, "2026-06-10T14:00Z", 1)
+    run_briefly(worker, 0.3)
+    assert not worker.thread.is_alive()
