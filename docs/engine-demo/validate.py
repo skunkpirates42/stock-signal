@@ -7,10 +7,11 @@ Never writes source artifacts or computes financial performance.
 import argparse
 import hashlib
 import json
-from datetime import datetime, timezone
+from datetime import datetime
 from pathlib import Path
 from uuid import NAMESPACE_URL, uuid5
 
+import pandas as pd
 from jsonschema import Draft202012Validator, FormatChecker
 
 HERE = Path(__file__).resolve().parent
@@ -40,12 +41,8 @@ def utc_text(value):
     """A saved time in the contract's UTC form; one that already has it keeps its text."""
     if "T" in value and value.endswith(("Z", "+00:00")):
         return value
-    parsed = datetime.fromisoformat(value)
-    # research.py reads a time without an offset as UTC.
-    parsed = (
-        parsed.astimezone(timezone.utc) if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
-    )
-    return parsed.isoformat()
+    # Read it as research.py did: any form pandas knows, UTC when no offset is given.
+    return pd.to_datetime(value, utc=True).isoformat()
 
 
 def envelope(data):
