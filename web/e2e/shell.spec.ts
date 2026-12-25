@@ -14,17 +14,20 @@ for (const path of ["/no-such-page", "/runs?cursor=bad!"]) {
   });
 }
 
-test("the dashboard text uses the bundled fonts", async ({ page }) => {
+test("every weight of the dashboard fonts loads", async ({ page }) => {
   await page.goto("/system");
-  const loaded = await page.evaluate(async () => {
-    await document.fonts.ready;
-    return ["--font-display", "--font-sans", "--font-mono"].map((variable) => {
-      const family = getComputedStyle(document.documentElement).getPropertyValue(variable);
-      const name = family.split(",")[0].replaceAll(/["']/g, "").trim();
-      return [...document.fonts].some(
-        (face) => face.family.replaceAll(/["']/g, "") === name && face.status === "loaded",
-      );
+  const statuses = await page.evaluate(async () => {
+    const families = ["--font-display", "--font-sans", "--font-mono"].map((variable) => {
+      const value = getComputedStyle(document.documentElement).getPropertyValue(variable);
+      return value.split(",")[0].replaceAll(/["']/g, "").trim();
     });
+    const faces = [...document.fonts];
+    await Promise.allSettled(faces.map((face) => face.load()));
+    return families.map((family) =>
+      faces
+        .filter((face) => face.family.replaceAll(/["']/g, "") === family)
+        .map((face) => face.status),
+    );
   });
-  expect(loaded).toEqual([true, true, true]);
+  expect(statuses).toEqual([["loaded"], ["loaded"], ["loaded", "loaded", "loaded"]]);
 });

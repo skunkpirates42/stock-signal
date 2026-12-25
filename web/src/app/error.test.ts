@@ -59,4 +59,7 @@ it("gives way to the page of a new query, but not to a repeated render of the fa
   location.search = "ticker=PAGE";
   view.rerender(createElement(ErrorPage, { ...props }));
   expect(props.retry).toHaveBeenCalledOnce();
+  location.search = "ticker=PAGE&page=2";
+  view.rerender(createElement(ErrorPage, { ...props }));
+  expect(props.retry).toHaveBeenCalledTimes(2);
 });
