@@ -403,3 +403,14 @@ def test_flatten_retries_an_exit_the_broker_refused(tmp_path, monkeypatch):
     _flatten(c, b, monkeypatch, ticks=2)
     assert not b.open_positions and not c.get_all_positions()
     assert len(c.submitted) == 2
+
+
+def test_flatten_keeps_protection_when_positions_become_unreadable(tmp_path, monkeypatch):
+    c, b = setup(tmp_path)
+    assert b.reconcile()  # exposure was confirmed before the outage
+    c.fail = "positions"
+    _flatten(c, b, monkeypatch, ticks=2)
+    assert not c.cancels
+    c.fail = None
+    _flatten(c, b, monkeypatch)
+    assert not b.open_positions and len(c.submitted) == 2

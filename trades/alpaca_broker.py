@@ -256,7 +256,9 @@ class AlpacaBroker:
             if bracket:
                 self._discover_legs(order_id, order)
         except APIError as exc:
-            if exc.status_code in REFUSED_SUBMISSION_CODES:
+            # A duplicate client ID is also a 422, but it means the order does exist.
+            duplicate = "client_order_id" in str(exc)
+            if exc.status_code in REFUSED_SUBMISSION_CODES and not duplicate:
                 self._mark_refused(order_id, exc)
             else:
                 self._mark_unresolved(order_id, exc)

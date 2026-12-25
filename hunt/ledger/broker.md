@@ -7,11 +7,13 @@
 - Nothing here was run against Alpaca. HTTP status meanings and leg behavior come from the SDK source, the docs in `docs/execution/` and the fake clients in the tests.
 - `close_position` for a bracket needs three ticks: cancel legs, see them terminal, submit the exit. A refused exit is tried again every tick (5 s) with a new client ID, because the pending exit stays in the journal.
 - `safe_to_flatten` is now only an account-wide status for logs. The decision per ticker uses `confirmed_exposure` plus the unfinished orders of that ticker.
+- A bracket exit that Alpaca refuses for good adds one rejected order row per tick; the status stays blocked, and the reason is in `orders.last_error`.
 - Journal rows written before r1 keep their fill times with a space instead of `T`.
 
 ## For other areas
 
 - H1 -> live: five complete minute bars 14:00Z to 14:04Z arrive, the computer sleeps, the next `LiveTrader.tick` runs at 21:30Z with an Alpaca broker and a LONG signal. Expected: the old bar is journaled but sends no order. Actual: `_finish` runs the bar as current, because `executable` compares the bar only with its own session end, and a GTC market bracket is submitted 7 hours late, after the close. The broker cannot decide this: only `tick` knows the current time that tests and replay use.
+- H2 -> api: Alpaca refuses an entry (403 account restricted), then `GET /api/status`. Expected: the refused order and `orders.last_error` are visible. Actual: `unresolved_orders` is empty and the worker says `running`, because the query leaves out `rejected`; a restricted account looks healthy while no entry ever succeeds. Suggestion: also return the rejected orders of the current day.
 
 ## Decisions for the owner
 
@@ -34,7 +36,10 @@
 
 - Entry intent sent again after a restart (`pending_submission`): needs a kill in the milliseconds between two local commits; the immediate resend is documented and tested.
 - Legs left without a trade ID when the process dies between the entry fill and the leg link: same millisecond window; an ordinary exception there is retried.
+- A refused stop exit of a position from before brackets is not repeated until a later bar touches a level, and no longer shows as blocked: only leftover old positions, and an order rejected after acceptance always behaved this way.
 - P&L of an exit seen in several partial steps rounds each step: at most half a cent per step.
 - `apply_accounting_posting` can stop halfway through one posting: the error ends the replay, so no result uses the state.
 
 ## Rounds
+
+- r1 2026-12-25: fixed 4, parked 2, handed over 2, dropped 5. Two owner decisions. Offline only, never run against Alpaca.

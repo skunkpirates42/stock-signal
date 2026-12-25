@@ -401,10 +401,11 @@ def test_open_event_fires_only_for_the_first_entry_fill(tmp_path):
     assert [kind for kind, _ in b.events] == ["open"]
 
 
-def test_refused_entry_is_rejected_and_does_not_block_other_tickers(tmp_path):
+@pytest.mark.parametrize("status", [400, 401, 403, 404, 422, 429])
+def test_refused_entry_is_rejected_and_does_not_block_other_tickers(tmp_path, status):
     c = FakeClient()
     b = broker(tmp_path, c)
-    c.fail = api_error(422, "take_profit.limit_price must be > base_price")
+    c.fail = api_error(status, "take_profit.limit_price must be > base_price")
     assert b.open_position(LONG, 0) is None
     c.fail = None
     b = broker(tmp_path, c)
@@ -416,11 +417,14 @@ def test_refused_entry_is_rejected_and_does_not_block_other_tickers(tmp_path):
     assert b.open_position({**LONG, "ticker": "MSFT"}, 1)["shares"] == 100
 
 
-@pytest.mark.parametrize("status", [408, 500, 504])
-def test_submission_without_a_definite_answer_stays_unresolved(tmp_path, status):
+@pytest.mark.parametrize(
+    "status,message",
+    [(408, ""), (500, ""), (504, ""), (422, "client_order_id must be unique")],
+)
+def test_submission_without_a_definite_answer_stays_unresolved(tmp_path, status, message):
     c = FakeClient()
     b = broker(tmp_path, c)
-    c.fail = api_error(status)  # gateways often answer with an empty body
+    c.fail = api_error(status, message)  # gateways often answer with an empty body
     b.open_position(LONG, 0)
     c.fail = None
     assert b._orders()[0]["state"] == "unresolved" and b.has_open("NVDA")
