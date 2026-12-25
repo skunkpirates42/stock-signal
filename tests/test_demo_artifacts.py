@@ -345,3 +345,21 @@ def test_unknown_marked_review_version_is_rejected(tmp_path):
 
     with pytest.raises(ArtifactImportError, match="marked-review.json"):
         ArtifactIndex(tmp_path / "demo.db").import_directory(source, synthetic=True)
+
+
+def test_gross_and_cost_amounts_are_not_labelled_net_of_costs(tmp_path):
+    source = artifact_tree(tmp_path)
+    comparison = json.loads((source / "comparison.json").read_text())
+    # The basis analytics.metrics.compute_metrics saves with every research run.
+    comparison[0]["metrics"]["metric_basis"] = (
+        "net of recorded costs; legacy rows may have unmodeled costs"
+    )
+    _write_json(source / "comparison.json", comparison)
+    _write_json(source / "fixture/baseline/metrics.json", comparison[0]["metrics"])
+    db = tmp_path / "demo.db"
+    ArtifactIndex(db).import_directory(source, synthetic=True)
+
+    metrics = _projected_result(db)["metrics"]
+    assert "net of recorded costs" in metrics["realized_net_pnl"]["basis"]
+    assert "net of" not in metrics["gross_pnl"]["basis"]
+    assert "net of" not in metrics["recorded_costs"]["basis"]

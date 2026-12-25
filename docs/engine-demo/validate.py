@@ -172,17 +172,25 @@ def normalize(
     }
     metrics = row["metrics"]
     realized_basis = "Realized closed trades; " + metrics["metric_basis"]
+    # metric_basis describes the net figures; gross and cost amounts need their own.
+    gross_basis = (
+        "Realized closed trades; before recorded costs; "
+        "trades without a saved gross amount count at net P&L."
+    )
+    cost_basis = (
+        "Realized closed trades; costs recorded on fills; legacy rows may have unmodeled costs."
+    )
     prefix = "/comparison/" + str(row_index)
     values = {}
-    for name, source_name, unit in (
-        ("realized_net_pnl", "total_pnl", "USD"),
-        ("gross_pnl", "gross_pnl", "USD"),
-        ("recorded_costs", "costs", "USD"),
-        ("closed_trades", "n_closed", "count"),
-        ("realized_max_drawdown", "max_drawdown", "USD"),
+    for name, source_name, unit, basis in (
+        ("realized_net_pnl", "total_pnl", "USD", realized_basis),
+        ("gross_pnl", "gross_pnl", "USD", gross_basis),
+        ("recorded_costs", "costs", "USD", cost_basis),
+        ("closed_trades", "n_closed", "count", realized_basis),
+        ("realized_max_drawdown", "max_drawdown", "USD", realized_basis),
     ):
         values[name] = metric(
-            metrics.get(source_name), unit, realized_basis, prefix + "/metrics/" + source_name
+            metrics.get(source_name), unit, basis, prefix + "/metrics/" + source_name
         )
     values["censored_positions"] = metric(
         row.get("censored_positions"),
