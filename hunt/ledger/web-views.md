@@ -7,7 +7,6 @@
 - `/api/status` lists every order that is not finished, so also the stop and target of each healthy bracket position. `StatusLine` hides them by their ID prefix `leg-` while they are new, accepted, held or partially_filled; orders the engine sent itself start with `ss-` and always show.
 - The web app runs as a production build: the message of a failed server action reaches the page as internal React text. Never show it.
 - The pinned Playwright finds the browser of a cloud container only with `executablePath: "/opt/pw-browsers/chromium"`, set in a config outside the repository.
-
 - A field of a server-rendered form can differ from React's state on the first render: Back restores it, or the user is faster than the scripts. `SignalList` takes over what the fields show; the Overview form is uncontrolled. Both ask the browser not to restore them.
 - `/positions` lists the positions of one paper account plus local, replay and unknown ones. `OpenPositions` names what is left out: broker shares without an open journal position, and other paper accounts with open positions.
 
