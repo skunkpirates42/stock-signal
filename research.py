@@ -11,7 +11,7 @@ import pandas as pd
 import config
 from analytics.metrics import CLOSED, compute_metrics
 from analytics.research_review import review
-from backtest import export_result, normalize_bars, run_portfolio
+from backtest import check_replayable, export_result, normalize_bars, run_portfolio
 from data.sessions import calendar, session_bounds, utc
 from db.logger import _connect
 from signals.quality import POLICY, ResearchGate
@@ -22,6 +22,8 @@ __path__ = [str(Path(__file__).with_name("research"))]
 QUALITY_VARIANTS = ("baseline", "strength", "rvol", "both")
 REGIME_VARIANTS = ("baseline", "regime")
 REGIME_REGISTRATION_VERSION = "t07_regime_v1"
+# The frozen labels of docs/experiments/cost-evidence.md: spread, slippage per fill, fee per share.
+COST_POLICIES = {"base-modeled-v1": (2, 1, 0), "adverse-modeled-v1": (5, 2, 0)}
 
 
 def validate_regime_registration(registration, windows):
@@ -241,9 +243,9 @@ def run_comparison(
         )
     if output.exists() and any(output.iterdir()):
         raise ValueError("Output directory must be empty; preserve prior experiment records")
-    bars = {
-        s: normalize_bars(pd.DataFrame(rows)) for s, rows in json.loads(dataset.read_text()).items()
-    }
+    raw = {s: pd.DataFrame(rows) for s, rows in json.loads(dataset.read_text()).items()}
+    check_replayable(raw)
+    bars = {s: normalize_bars(df) for s, df in raw.items()}
     if "SPY" not in bars or not any(s != "SPY" for s in bars):
         raise ValueError("Comparison requires SPY and at least one other symbol")
     if registration is not None:
@@ -252,6 +254,14 @@ def run_comparison(
         # Synthetic checks reuse one registration; market data must keep its registered feed.
         if not unproven_feed and registration["feed"].strip() != feed:
             raise ValueError("T07 registered feed must match the dataset feed")
+        costs = (config.SPREAD_BPS, config.SLIPPAGE_BPS, config.FEE_PER_SHARE)
+        label = registration["cost_policy_version"].strip()
+        # Other labels have no recorded values here, so only the frozen ones can be compared.
+        if COST_POLICIES.get(label, costs) != costs:
+            raise ValueError(
+                f"T07 registered cost policy {label} means SPREAD_BPS, SLIPPAGE_BPS, "
+                f"FEE_PER_SHARE = {COST_POLICIES[label]}, but this run uses {costs}"
+            )
     coverage = {}
     for w in windows:
         start, end = utc(w["start"]), utc(w["end"])
