@@ -22,7 +22,6 @@
 
 - First start, or first start after an upgrade, could end with "duplicate column name" and all services stopped, because the API and engine migrated the same journal at once. dc835ea, `test_two_services_can_initialize_the_same_journal_at_once`.
 - A legacy mapping with backend "paper" or the literal "unknown" was accepted: the engine's block on unknown positions disappeared and no engine managed the open position. 3d239d7 and a7195e0, `test_mapping_to_a_scope_no_engine_restores_keeps_execution_blocked`.
-
 - G1: settled without restoring 3d3f6fc; the broker reads a missing remaining quantity as the original one (flow-order, 0d866c8).
 - signals/H4: an open position saved under a blank account blocked every entry, and the mapping was refused as a conflict. A blank value now counts as unknown. 6f9b95d, `test_position_saved_under_a_blank_account_can_be_mapped`.
 - An open position could still be mapped to an account that no engine restores: the documented "local" while `ACCOUNT_NAMESPACE` has another name, or an Alpaca account number, status text or misspelled ID. The block disappeared, nobody managed the position, and a second mapping was refused. 6f9b95d and 7129063, `test_mapping_to_a_scope_no_engine_restores_keeps_execution_blocked`.
