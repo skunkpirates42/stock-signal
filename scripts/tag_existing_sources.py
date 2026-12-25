@@ -26,6 +26,15 @@ def tag(db_path, mapping, dry_run=True):
                 raise ValueError("Each mapping needs a valid table and evidence")
             if item.get("source") not in ("live", "backtest", "poc"):
                 raise ValueError("Invalid source")
+            # Any other value would lift the engine's block on unknown positions while no
+            # engine restores the row. Omit what is unknown.
+            if item.get("backend") not in (None, "local", "alpaca"):
+                raise ValueError("Invalid backend: use local or alpaca, or omit it")
+            if item.get("account") is not None and (
+                not isinstance(item["account"], str)
+                or item["account"].strip() in ("", "all", "unknown")
+            ):
+                raise ValueError("Invalid account: use the exact account, or omit it")
             row = conn.execute(f"SELECT * FROM {table} WHERE id=?", (item["id"],)).fetchone()
             if row is None:
                 raise ValueError("Mapped row does not exist")
