@@ -6,14 +6,16 @@
 
 - The real January-August v2 bundles are not in the repository, so two contract tests skip here. Round 1 used bundles made by `research.py --allow-synthetic` with `synthetic: true` added to `protocol.json` by hand.
 - H1 was withdrawn before this round ended (see D3); do not reuse the number.
-- Import has no command; it is a Python call (`docs/ui-clarity-plan.md`). Only the two reviewed v2 protocol hashes, or a protocol that declares `synthetic: true`, can be imported. `research.py` writes neither for a new run (H3).
+- Import has no command; it is a Python call (`docs/ui-clarity-plan.md`). Only the two reviewed v2 protocol hashes, or a protocol that declares `synthetic: true`, can be imported. `research.py` declares it for a synthetic feed since flow-research r1; new market data still waits for flow-research/D1.
 - Rows already in an index keep the text and IDs of the import that made them. To get the corrected labels, delete `demo-artifacts.db` and import again; it holds nothing else.
 - The marked basis says dividends and borrow are excluded. That holds while `research.py` runs replays without cash flows; a review with a nonzero `accounting_equity_delta` would make it wrong.
+- `/research` with 50 results of current reviewed bundles is 346 KB; the response limit is 512 KB.
 
 ## For other areas
 
 - H2 -> web-runs: open an artifact link larger than 1 MiB from `/research/{id}`, for example the trades of a bundle with over about 1,200 trades. The proxy answers 413 with an empty body, so the user gets a blank error page. Expected the page to say that the file is too large to open; it already has `byte_size`.
 - H3 -> research: run `research.py --allow-synthetic` on the fixture and import the output with `synthetic=True`. Expected an import; actual "Synthetic import requires an explicit source synthetic declaration", because the protocol only records `allow_synthetic`. If the feed is synthetic, the protocol should also record `synthetic: true`.
+- H4 -> run-queue: call `build_replay_request` for the fixture where git cannot be run. `code.revision` is unavailable, as expected, but `code.working_diff_sha256` is available with `e3b0c442...`, the digest of empty output, which is also what a clean tree gives; `/runs/{id}` shows it as "Working diff SHA-256". Expected: unavailable, like the revision. The code is in `demo/replay_catalog.py`; saved results had the same bug, see Settled.
 
 ## Decisions for the owner
 
@@ -25,6 +27,9 @@
 
 - Importing a bundle after the current `research.py --review` failed with "marked-review.json must be an array"; both saved forms are read now. This is the first half: a new bundle still needs H3, or `synthetic: true` added by hand, before it can be imported at all. Commit "Import bundles reviewed by the current research review", test `test_marked_review_values_are_projected_from_both_saved_forms`.
 - A reviewed scenario's cost policy was named by a random import ID, on the detail page and in `/cost-profiles`. It now has the scenario name. Commit "Name a reviewed scenario's cost policy instead of a random ID", test `test_reviewed_scenario_names_its_cost_policy`.
+- The first item answers research/H1; its second half was closed by flow-research r1.
+- A comparison run without git (for example from a downloaded ZIP) showed revision "unknown" and the digest of an empty diff as recorded values, so its code read as a clean tree. Both are now not recorded; a bundle already in an index keeps the old values until the index is deleted and imported again. Commit "Do not show an unread git state as a known, clean one", test `test_code_state_is_only_known_when_git_was_read`.
+- A window written as `2026-06-09T9:30Z`, or a plain date as `requested_start` in the dataset metadata, passed `research.py` but failed its import (no shipped command writes those metadata dates; a user adds them by hand) with "Artifact projection fails the A1 schema". Commit "Import every UTC time that research.py accepts", tests `test_utc_window_times_without_leading_zeros_can_be_imported`, `test_requested_dataset_dates_do_not_block_an_import`.
 
 ## Parked
 
@@ -35,7 +40,11 @@
 - `/datasets?limit=N` stops at N without a warning. Needs an artificial limit; the default is 20 and no page calls it.
 - A duplicate comparison row raises a raw SQLite error. `research.py` cannot write one.
 - An index from before the `projection_sha256` column refuses a repeat import with a wrong reason. No commit in this history lacked that column.
+- `/datasets` says that requested bounds are not recorded although the protocol can hold them, and lists the same data once per import. No page calls it, and the README says it reads only the public projections.
+- The base and adverse results of one dataset show different dataset IDs. The IDs are opaque on purpose; the equal SHA-256 stands next to them.
+- A result with marked values still lists the limitation "not marked to market". The contract keeps saved limitations verbatim, and that line is about the realized values.
 
 ## Rounds
 
 - r1 2026-12-25: fixed 2, parked 0, handed over 2, dropped 5. A third fix (gross and cost labels) was reverted and became D3. The real v2 bundles were not available. The pages were read as code, not opened in a browser. The 1 MiB case is an estimate from the fixture's trade size.
+- r2 2026-12-25: fixed 2, parked 0, handed over 1, dropped 3. Lens: the assumptions behind the review, label, time and accounting-version fixes. Seven real `research.py` comparisons (quality, regime, zero cost, fee only, no trades, no git) went through review, import and the API; the artifacts of 12 results opened. An independent review broke no fix; one duplicate test case was removed. Not checked: the real v2 bundles, the pages in a browser, two imports at once.
