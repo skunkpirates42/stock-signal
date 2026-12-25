@@ -10,6 +10,8 @@
 - `PollingOwnership.test.tsx` (web-views) renders `error.tsx` with only `error` and `retry`; a new required prop breaks the type check.
 - Playwright of this project wants a newer browser than a cloud session has. A config that spreads the project's one and sets `launchOptions.executablePath` to `/opt/pw-browsers/chromium` works.
 - `web/scripts/check-position-state.mjs` is in no test command. It ran here with `puppeteer-core` and a production server; run it after a change to the `/positions` readers.
+- `hunt/test.sh` failed once because `responseValidation.test.ts` needed 6.6 s to load ESLint under load; the unit test timeout is now 20 s. A date test in `signals.spec.ts` failed once because it typed before hydration; it now waits.
+- The small performance budget for blocking time (200 ms) does not hold in a cloud session: `/?source=all` took 425 and 503 ms on this branch, 753 ms on the build before it. All other budgets passed.
 
 ## For other areas
 
