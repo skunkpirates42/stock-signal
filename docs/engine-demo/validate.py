@@ -49,7 +49,17 @@ def metric(value, unit, basis, pointer, missing=None):
     }
 
 
-def normalize(protocol, row, manifest, marked, scenario, synthetic, row_index=0, marked_index=0):
+def normalize(
+    protocol,
+    row,
+    manifest,
+    marked,
+    scenario,
+    synthetic,
+    row_index=0,
+    marked_index=0,
+    marked_pointer="/marked_review",
+):
     """Contract example projection; source omissions and saved numbers remain intact."""
     source_window = row["window"]
     window = {
@@ -195,7 +205,7 @@ def normalize(protocol, row, manifest, marked, scenario, synthetic, row_index=0,
             marked_values.get(source_name),
             unit,
             marked_basis,
-            "/marked_review/" + str(marked_index) + "/marked/" + source_name,
+            marked_pointer + "/" + str(marked_index) + "/marked/" + source_name,
             unavailable("missing_artifact", "No saved marked review value in this fixture."),
         )
     for name in ("borrow_cost", "dividend_cashflow", "spread_cost", "slippage_cost", "fees"):
