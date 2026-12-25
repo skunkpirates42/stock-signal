@@ -1,5 +1,5 @@
 import ServerDataRefresh from "@/components/ServerDataRefresh";
-import { getMetrics } from "@/lib/api";
+import { getMetrics, getPortfolios } from "@/lib/api";
 import { formatCurrency, formatPercent, formatPrice, formatRatio, toneForSign } from "@/lib/format";
 import { METRIC_DEFINITIONS } from "@/lib/metricDefinitions";
 import { observedOrNull } from "@/lib/metrics";
@@ -13,21 +13,26 @@ import BreakdownTable from "@/components/BreakdownTable";
 import EquityCurve from "@/components/EquityCurve";
 import DateRangeFilter from "@/components/DateRangeFilter";
 import { closedDateRange } from "@/lib/dateRange";
+import { portfolioFilter, selectPortfolio } from "@/lib/portfolio";
 import Page from "@/components/Page";
 
 export default async function OverviewPage({
   searchParams,
 }: {
-  searchParams: Promise<{ source?: string; from?: string; to?: string }>;
+  searchParams: Promise<{ source?: string; from?: string; to?: string; account?: string }>;
 }) {
-  const { source, from, to } = await searchParams;
+  const { source, from, to, account } = await searchParams;
   const scope = source === "all" ? undefined : "live";
   const bandSource = scope === undefined ? "all" : "live";
   const range = closedDateRange({ from, to });
 
+  const portfolios = await getPortfolios(scope);
+  const portfolio = selectPortfolio(portfolios, account, bandSource);
+  const filter = portfolio ? { ...range, ...portfolioFilter(portfolio) } : range;
+
   const [metrics, liveMetrics] = await Promise.all([
-    getMetrics(scope, range),
-    bandSource === "live" ? Promise.resolve(null) : getMetrics("live", range),
+    getMetrics(scope, filter),
+    bandSource === "live" ? Promise.resolve(null) : getMetrics("live", filter),
   ]);
   const nLiveClosed = liveMetrics === null ? metrics.n_closed : liveMetrics.n_closed;
   const winRate = observedOrNull(metrics.n_closed, metrics.win_rate);
@@ -54,7 +59,12 @@ export default async function OverviewPage({
         <ProvenanceBand source={bandSource} nClosed={metrics.n_closed} nLiveClosed={nLiveClosed} />
       </HeroStat>
 
-      <DateRangeFilter range={range} scope={bandSource} />
+      <DateRangeFilter
+        range={range}
+        scope={bandSource}
+        portfolios={portfolios}
+        portfolio={portfolio}
+      />
       <div className="grid-8-4">
         <EquityCurve points={metrics.equity} />
         <WinLossCard
