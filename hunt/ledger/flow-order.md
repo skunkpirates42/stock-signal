@@ -20,6 +20,7 @@
 - When the lookup of a partly filled entry failed while its target had already started to fill, the journal kept shares that the account no longer held, with a wrong P&L, and new entries stayed blocked for good. 6be95c5, `test_exit_seen_before_the_rest_of_its_entry_leaves_no_phantom_shares`.
 - journal/H1, and the cause of journal/G1: a mapped legacy Alpaca position could neither reconcile nor close, so execution stayed blocked. 0d866c8, `test_mapped_legacy_position_closes_through_the_broker`. 3d3f6fc does not need to be restored, because the broker now reads the missing quantity itself, also for rows mapped earlier.
 - /positions listed a partly filled exit with the current time all day, instead of the time it filled. b1982e9, `test_exit_fill_keeps_its_time_while_the_rest_of_the_order_works`, `exitFills.hunt-flow-order.test.ts`.
+- web-runs/H2: `hunt/test.sh` could fail on a 4-core machine because the first case of `responseValidation.test.ts` also loaded ESLint (5.3 of 5 seconds here). It now loads before the cases, with its own limit; every case keeps the limit of 5 seconds.
 
 ## Parked
 
