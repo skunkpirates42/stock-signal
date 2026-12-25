@@ -7,7 +7,7 @@ from db.logger import _connect
 from trades.alpaca_broker import TERMINAL_ORDER_STATES
 
 STALE_SECONDS = 30  # worker ticks five seconds after its previous tick completes
-TERMINAL = {"filled", "canceled", "rejected", "expired", "done_for_day", "suspended"}
+RECENT_PER_SCOPE = 50
 ACTIVE = {"new", "accepted", "partially_filled"}
 
 
@@ -147,6 +147,9 @@ def position_state(db_path, at=None):
     with _connect(db_path) as conn:
         conn.execute("BEGIN")  # one consistent journal snapshot across the projection
         positions = [dict(r) for r in conn.execute("SELECT * FROM trades WHERE outcome='OPEN'")]
+        # The first read can wait for the worker and then see what it wrote. A time taken before
+        # the wait would be older than that evidence, which would then count as not fresh.
+        at = at or datetime.now(timezone.utc)
         orders = [
             dict(r)
             for r in conn.execute(
@@ -160,10 +163,15 @@ def position_state(db_path, at=None):
         closed = [
             dict(r)
             for r in conn.execute(
-        # The first read can wait for the worker and then see what it wrote. A time taken before
-        # the wait would be older than that evidence, which would then count as not fresh.
-        at = at or datetime.now(timezone.utc)
-                "SELECT * FROM trades WHERE outcome!='OPEN' ORDER BY id DESC LIMIT 50"
+                """SELECT * FROM trades WHERE id IN (
+                    SELECT id FROM (
+                        SELECT id, ROW_NUMBER() OVER (
+                            PARTITION BY source, backend, account
+                            ORDER BY julianday(COALESCE(exit_at, closed_at)) DESC, id DESC
+                        ) AS recency FROM trades WHERE outcome!='OPEN'
+                    ) WHERE recency <= ?
+                ) ORDER BY julianday(COALESCE(exit_at, closed_at)) DESC, id DESC""",
+                (RECENT_PER_SCOPE,),
             )
         ]
     accounts = sorted(
@@ -248,9 +256,12 @@ def position_state(db_path, at=None):
     ]
     fills = [
         {**order_view(o), "account": o["account"], "reason": payload(o).get("exit_reason")}
-        for o in sorted(orders, key=lambda o: o["updated_at"] or "", reverse=True)
-        if o["filled_qty"] and o["purpose"] == "exit"
-    ][:50]
+        for o in latest_per_account(
+            o
+            for o in sorted(orders, key=lambda o: o["updated_at"] or "", reverse=True)
+            if o["filled_qty"] and o["purpose"] == "exit"
+        )
+    ]
     return {
         "fetched_at": at.isoformat(),
         "stale_seconds": STALE_SECONDS,

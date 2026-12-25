@@ -259,6 +259,68 @@ def test_observation_written_while_the_read_waits_is_fresh(journal):
     assert results[0]["positions"][0]["execution"]["protection"] == "confirmed"
 
 
+def test_other_scopes_do_not_push_out_an_accounts_closed_trades_and_fills(journal):
+    with _connect(journal) as conn:
+        conn.execute("UPDATE trades SET outcome='LOSS',remaining_shares=0,exit_at=?", (now(),))
+        conn.execute("UPDATE orders SET state='filled',filled_qty=10,fill_price=94 WHERE id='stop'")
+        for i in range(50):
+            for source, backend, account in [("backtest", "local", "x"), ("live", "alpaca", "b")]:
+                _insert(
+                    conn,
+                    "trades",
+                    dict(
+                        ticker="QQQ",
+                        outcome="WIN",
+                        source=source,
+                        backend=backend,
+                        account=account,
+                        exit_at="2026-01-02T15:00:00+00:00",
+                    ),
+                )
+            _insert(
+                conn,
+                "orders",
+                dict(
+                    id=f"b{i}",
+                    source="live",
+                    backend="alpaca",
+                    account="b",
+                    ticker="QQQ",
+                    purpose="exit",
+                    state="filled",
+                    filled_qty=1,
+                    payload_json="{}",
+                    updated_at="2099-01-01T00:00:00+00:00",
+                ),
+            )
+    data = position_state(journal)
+    assert [t["ticker"] for t in data["closed_trades"] if t["account"] == "a"] == ["SPY"]
+    assert [f["id"] for f in data["exit_fills"] if f["account"] == "a"] == ["stop"]
+
+
+def test_closed_trades_keep_the_latest_exits_not_the_latest_entries(journal):
+    with _connect(journal) as conn:
+        conn.execute(
+            "UPDATE trades SET outcome='LOSS',remaining_shares=0,exit_at='2026-03-10T14:00:00+00:00'"
+        )
+        for _ in range(50):
+            _insert(
+                conn,
+                "trades",
+                dict(
+                    ticker="QQQ",
+                    outcome="WIN",
+                    source="live",
+                    backend="alpaca",
+                    account="a",
+                    exit_at="2026-03-10 13:00:00+00:00",
+                ),
+            )
+    closed = position_state(journal)["closed_trades"]
+    assert len(closed) == 50
+    assert closed[0]["ticker"] == "SPY"
+
+
 def test_mapped_legacy_position_counts_its_original_shares(journal):
     with _connect(journal) as conn:
         conn.execute("UPDATE trades SET remaining_shares=NULL")
