@@ -411,6 +411,10 @@ def _subgroups(trades):
 
 def _decision(rows, protocol, min_sessions=60):
     limits = protocol.get("risk_limits") or protocol.get("acceptance", {}).get("risk_limits")
+    registration = protocol.get("regime_registration") or {}
+    if not limits and registration.get("risk_limits"):
+        limits = dict(registration["risk_limits"])
+        limits["max_drawdown"] = limits.pop("max_marked_drawdown", None)
     registered = protocol.get("acceptance", {})
     registered_min = registered.get("minimum_sessions", min_sessions)
     if min_sessions != registered_min:
@@ -637,7 +641,9 @@ def review(root, *, min_sessions=60):
                 },
                 "eligible_sessions": eligible_sessions,
                 "adverse_cost_loss": manifest.get("adverse_cost_loss"),
-                "stale_data_fraction": manifest.get("stale_data_fraction"),
+                "stale_data_fraction": manifest.get(
+                    "stale_data_fraction", row.get("diagnostics", {}).get("stale_data_fraction")
+                ),
                 "accounting_basis": basis,
                 "accounting_claim_allowed": accounting_allowed,
                 "absolute_profitability": {

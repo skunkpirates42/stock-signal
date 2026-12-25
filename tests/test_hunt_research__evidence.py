@@ -96,3 +96,17 @@ def test_quality_gate_rejections_are_not_reported_as_zero(tmp_path):
             assert loss["rejection_rate"] is None
         else:
             assert loss["rejection_rate"] == rejected / (rejected + checks.get("accepted", 0)) > 0
+
+
+def test_review_applies_the_registered_risk_limits(tmp_path):
+    limits = {**REGISTRATION["risk_limits"], "max_marked_drawdown": 1, "max_stale_fraction": 0}
+    run_regime(tmp_path, {"risk_limits": limits})
+    report = review(tmp_path / "out")
+    reasons = report["decision"]["reasons"]
+    assert "risk limits are unset" not in reasons
+    assert "max_marked_drawdown exceeds registered risk limit" in reasons
+    # The comparison measured staleness (none here) but no adverse-cost run was supplied.
+    assert {row["stale_data_fraction"] for row in report["trials"]} == {0}
+    assert not any(reason.startswith("stale_data_fraction") for reason in reasons)
+    assert "adverse_cost_loss risk evidence is missing" in reasons
+    assert report["status"] == "inconclusive"
