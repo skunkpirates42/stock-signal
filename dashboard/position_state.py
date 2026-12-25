@@ -52,9 +52,8 @@ def latest_per_account(rows):
 
 
 def filled_at(order):
-    """Time of the last fill; without one, only a finished order is no longer rewritten."""
-    known = payload(order).get("filled_at")
-    return known or (order["updated_at"] if order["state"] in TERMINAL_ORDER_STATES else None)
+    """Time of the last fill, unknown in older rows: updated_at only says when it was looked up."""
+    return payload(order).get("filled_at")
 
 
 def order_view(row):

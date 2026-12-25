@@ -100,3 +100,21 @@ def test_exit_fill_keeps_its_time_while_the_rest_of_the_order_works(tmp_path, mo
     b.reconcile()  # The stream was down when the rest filled; the broker knows the time.
     done = position_state(b.db_path)["exit_fills"][0]
     assert done["filled_at"] == "2026-03-10T14:30:00+00:00"
+
+
+def test_exit_fills_are_listed_by_fill_time_and_an_unrecorded_time_stays_unknown(tmp_path):
+    c, b = setup(tmp_path)
+    b.open_position({**LONG, "ticker": "MSFT"}, 0)
+    times = {"NVDA": 15, "MSFT": 14}  # NVDA fills last, but MSFT is looked up last.
+    for parent, hour in zip(c.submitted, times.values(), strict=True):
+        c.fill(parent + "-stop", 100, 98)
+        c.orders[parent + "-stop"].filled_at = datetime(2026, 3, 10, hour, tzinfo=timezone.utc)
+        c.orders[parent + "-limit"].status = "canceled"
+    b.reconcile()
+    fills = position_state(b.db_path)["exit_fills"]
+    assert [f["ticker"] for f in fills] == ["NVDA", "MSFT"]
+    assert fills[0]["updated_at"] < fills[1]["updated_at"]
+
+    with _connect(b.db_path) as conn:  # as written by an engine from before filled_at
+        conn.execute("UPDATE orders SET payload_json=json_remove(payload_json,'$.filled_at')")
+    assert [f["filled_at"] for f in position_state(b.db_path)["exit_fills"]] == [None, None]
