@@ -418,8 +418,11 @@ def _decision(rows, protocol, min_sessions=60):
     windows = {w["name"]: w for w in protocol.get("windows", [])}
     holdout_names = {name for name, w in windows.items() if w.get("role") == "holdout"}
     holdout = [r for r in rows if r["window"] in holdout_names]
-    eligible_sets = [set(r.get("eligible_sessions", [])) for r in holdout]
-    sessions = len(set.intersection(*eligible_sets)) if eligible_sets else 0
+    # Variants of one window share its sessions; separate windows add theirs.
+    by_window = {}
+    for r in holdout:
+        by_window.setdefault(r["window"], []).append(set(r.get("eligible_sessions", [])))
+    sessions = len(set().union(*(set.intersection(*sets) for sets in by_window.values())))
     reasons = []
     required_limits = (
         "max_drawdown",
