@@ -22,19 +22,22 @@ export default async function OverviewPage({
   searchParams: Promise<{ source?: string; from?: string; to?: string; account?: string }>;
 }) {
   const { source, from, to, account } = await searchParams;
-  const scope = source === "all" ? undefined : "live";
-  const bandSource = scope === undefined ? "all" : "live";
+  const view = source === "all" ? "all" : "live";
   const range = closedDateRange({ from, to });
 
-  const portfolios = await getPortfolios(scope);
-  const portfolio = selectPortfolio(portfolios, account, bandSource);
-  const filter = portfolio ? { ...range, ...portfolioFilter(portfolio) } : range;
+  const portfolios = await getPortfolios(view === "all" ? undefined : "live");
+  const portfolio = selectPortfolio(portfolios, account, view);
+  const chosen = portfolio && portfolioFilter(portfolio);
+  const scope = chosen ? chosen.source : view === "all" ? undefined : "live";
+  // An account's trades have one source, so its view is live or it is not.
+  const bandSource = scope === "live" ? "live" : "all";
+  const filter = { ...range, ...(chosen && { backend: chosen.backend, account: chosen.account }) };
 
   const [metrics, liveMetrics] = await Promise.all([
     getMetrics(scope, filter),
-    bandSource === "live" ? Promise.resolve(null) : getMetrics("live", filter),
+    scope === undefined ? getMetrics("live", range) : null,
   ]);
-  const nLiveClosed = liveMetrics === null ? metrics.n_closed : liveMetrics.n_closed;
+  const nLiveClosed = liveMetrics?.n_closed ?? (scope === "live" ? metrics.n_closed : 0);
   const winRate = observedOrNull(metrics.n_closed, metrics.win_rate);
   const expectancy = observedOrNull(metrics.n_closed, metrics.expectancy);
   const closedTradePnl = observedOrNull(metrics.n_closed, metrics.total_pnl);
@@ -59,12 +62,7 @@ export default async function OverviewPage({
         <ProvenanceBand source={bandSource} nClosed={metrics.n_closed} nLiveClosed={nLiveClosed} />
       </HeroStat>
 
-      <DateRangeFilter
-        range={range}
-        scope={bandSource}
-        portfolios={portfolios}
-        portfolio={portfolio}
-      />
+      <DateRangeFilter range={range} scope={view} portfolios={portfolios} portfolio={portfolio} />
       <div className="grid-8-4">
         <EquityCurve points={metrics.equity} />
         <WinLossCard

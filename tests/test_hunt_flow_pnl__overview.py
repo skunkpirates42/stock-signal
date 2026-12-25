@@ -64,16 +64,18 @@ def test_every_listed_portfolio_leads_to_its_own_figures(journal):
     add("2026-03-04 15:00:00+00:00", -40.0, backend="alpaca", account="PA1")
     add(None, None, backend="alpaca", account="PA1")
     add("2026-03-05T15:00:00+00:00", 5.0, backend=None, account=None)
-    add("2026-01-05T15:00:00+00:00", 700.0, "backtest", backend="local", account="replay")
+    add(None, None, backend="alpaca", account="NEW")
+    add("2026-01-05T15:00:00+00:00", 700.0, "backtest", backend="local", account="local")
     client = create_app(db_path=db).test_client()
 
     live = client.get("/api/portfolios?source=live").get_json()
 
-    # The most recently journaled portfolio comes first: the page opens on it.
+    # The page opens on the first one: the latest journaled that has a result to show.
     assert live == [
-        {"backend": None, "account": None, "n_closed": 1},
-        {"backend": "alpaca", "account": "PA1", "n_closed": 2},
-        {"backend": "local", "account": "local", "n_closed": 1},
+        {"source": "live", "backend": None, "account": None, "n_closed": 1},
+        {"source": "live", "backend": "alpaca", "account": "PA1", "n_closed": 2},
+        {"source": "live", "backend": "local", "account": "local", "n_closed": 1},
+        {"source": "live", "backend": "alpaca", "account": "NEW", "n_closed": 0},
     ]
     totals = [
         client.get(
@@ -86,5 +88,6 @@ def test_every_listed_portfolio_leads_to_its_own_figures(journal):
         ).get_json()["total_pnl"]
         for p in live
     ]
-    assert totals == [5.0, -70.0, 100.0]
-    assert len(client.get("/api/portfolios").get_json()) == 4
+    assert totals == [5.0, -70.0, 100.0, 0]
+    replay = {"source": "backtest", "backend": "local", "account": "local", "n_closed": 1}
+    assert client.get("/api/portfolios").get_json() == [replay, *live]

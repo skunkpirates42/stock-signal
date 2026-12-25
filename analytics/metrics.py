@@ -170,9 +170,10 @@ def starting_equity(
 
 
 def load_portfolios(db_path: str = None, source: str = None) -> list[dict]:
-    """The accounts that hold trades, the most recently journaled one first.
+    """The accounts that hold trades: with results first, then the latest journaled.
 
-    Each has its own capital, so their trades do not belong on one equity curve.
+    Each has its own capital, so their trades do not belong on one equity curve. Replays
+    share the backend and account names of the live simulator, so the source tells them apart.
     """
     from db.logger import scope_sql
 
@@ -180,10 +181,10 @@ def load_portfolios(db_path: str = None, source: str = None) -> list[dict]:
     conn = sqlite3.connect(db_path or config.DB_PATH)
     conn.row_factory = sqlite3.Row
     rows = conn.execute(
-        "SELECT backend, account, SUM(outcome IN "
+        "SELECT source, backend, account, SUM(outcome IN "
         f"({','.join('?' for _ in CLOSED)})) AS n_closed FROM trades"
         + (" WHERE " + " AND ".join(clauses) if clauses else "")
-        + " GROUP BY backend, account ORDER BY MAX(id) DESC",
+        + " GROUP BY source, backend, account ORDER BY n_closed = 0, MAX(id) DESC",
         [*CLOSED, *params],
     ).fetchall()
     conn.close()
