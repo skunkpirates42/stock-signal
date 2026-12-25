@@ -27,6 +27,9 @@ function closedTrade(id: number, ticker: string, exit_at: string | null): Trade 
   };
 }
 
+// A journal time without a zone is UTC, whatever the zone of the browser.
+process.env.TZ = "America/New_York";
+
 it("lists the newest exit first when local and Alpaca exits write their time differently", () => {
   const html = renderToStaticMarkup(
     createElement(FillsTable, {

@@ -66,10 +66,11 @@ describe("filters that were changed but not applied", () => {
   });
 
   it.each([
-    { change: "the dates are cleared", scope: "live" as const },
-    { change: "the scope changes too", scope: "all" as const },
-  ])("do not stay in the Overview date fields when $change", ({ scope }) => {
-    const { rerender } = render(<DateRangeFilter range={{ from: "2026-01-01" }} scope="live" />);
+    { change: "the start is cleared", before: { from: "2026-01-01" }, scope: "live" as const },
+    { change: "the end is cleared", before: { to: "2026-01-01" }, scope: "live" as const },
+    { change: "only the scope changes", before: {}, scope: "all" as const },
+  ])("do not stay in the Overview date fields when $change", ({ before, scope }) => {
+    const { rerender } = render(<DateRangeFilter range={before} scope="live" />);
     fireEvent.change(screen.getByLabelText("Closed from"), { target: { value: "2026-02-02" } });
     rerender(<DateRangeFilter range={{}} scope={scope} />);
     expect(screen.getByLabelText<HTMLInputElement>("Closed from").value).toBe("");

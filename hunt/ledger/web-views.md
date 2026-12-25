@@ -6,7 +6,7 @@
 
 ## Worth knowing
 
-- `/api/status` lists every order that is not finished, so also the stop and target of each healthy bracket position. `StatusLine` hides exits in state new, accepted, held or partially_filled for that reason. A plain exit that stays in such a state is therefore visible only as a "blocked" worker.
+- `/api/status` lists every order that is not finished, so also the stop and target of each healthy bracket position. `StatusLine` hides them by their ID prefix `leg-` while they are new, accepted, held or partially_filled; orders the engine sent itself start with `ss-` and always show.
 - The web app runs as a production build: the message of a failed server action reaches the page as internal React text. Never show it.
 - The pinned Playwright finds the browser of a cloud container only with `executablePath: "/opt/pw-browsers/chromium"`, set in a config outside the repository.
 
@@ -31,7 +31,8 @@
 
 - /positions hides an unconfirmed protection inside the closed account details: the engine blocks itself on incomplete protection, and the status line shows "blocked" on every page.
 - Typing a decimal extra cost on the Overview could snap back to 0: it works in Chromium.
+- A WAIT caused by zero ATR is explained as weak agreement: only 60 completely flat bars produce it.
 
 ## Rounds
 
-- r1 2026-12-25: fixed 6, parked 0, handed over 0, dropped 2. Stopped at the limit of 6, with G1 left. Checked in Chromium against the sample API. Not checked: Firefox, phone sizes, a real Alpaca account, a real LLM provider.
+- r1 2026-12-25: fixed 6, parked 0, handed over 0, dropped 3. Stopped at the limit of 6, with G1 left. Checked in Chromium against the sample API. Not checked: Firefox, phone sizes, a real Alpaca account, a real LLM provider.
