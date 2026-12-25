@@ -352,6 +352,11 @@ def test_session_flatten_resolves_lost_entry_response_without_resubmitting(tmp_p
     assert not b.has_open("NVDA")
 
 
+def _hold(c, b, *tickers):
+    for ticker in tickers:
+        b.open_position({**LONG, "ticker": ticker}, 0)
+    assert b.reconcile()
+
 
 def _flatten(c, b, monkeypatch, ticks=4):
     import config
@@ -363,6 +368,29 @@ def _flatten(c, b, monkeypatch, ticks=4):
         trader.tick(f"2026-10-28T19:56:{second * 5:02d}Z")
 
 
+def test_flatten_exits_a_position_while_another_order_is_unresolved(tmp_path, monkeypatch):
+    c = BracketClient()
+    b = AlpacaBroker(client=c, db_path=str(tmp_path / "flatten.db"))
+    _hold(c, b, "NVDA", "MSFT")
+    c.fail = "before"
+    b.open_position({**LONG, "ticker": "AAPL"}, 0)
+    c.fail = None
+    _flatten(c, b, monkeypatch)
+    assert not b.open_positions and not c.get_all_positions()
+    assert len(c.submitted) == 4  # two entries, one exit each
+    assert b.blocked  # the unknown AAPL order still stops new entries
+
+
+def test_flatten_keeps_protection_when_exposure_is_not_confirmed(tmp_path, monkeypatch):
+    c = BracketClient()
+    b = AlpacaBroker(client=c, db_path=str(tmp_path / "flatten.db"))
+    _hold(c, b, "NVDA", "MSFT")
+    c.positions["NVDA"] = 60  # 40 shares sold by hand
+    _flatten(c, b, monkeypatch)
+    assert set(b.open_positions) == {"NVDA"}
+    parent = c.submitted[0]
+    assert {c.orders[parent + leg].status for leg in ("-limit", "-stop")} == {"new"}
+    assert c.positions == {"NVDA": 60, "MSFT": 0}
 
 
 def test_flatten_retries_an_exit_the_broker_refused(tmp_path, monkeypatch):

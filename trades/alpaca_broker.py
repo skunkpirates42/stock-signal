@@ -103,7 +103,9 @@ class AlpacaBroker:
         self.events: list[tuple[str, dict[str, Any]]] = []
         self.open_positions: dict[str, dict[str, Any]] = {}
         self.blocked: str | None = None
+        # Account-wide status for logs. Flattening one ticker needs only its own exposure.
         self.safe_to_flatten = False
+        self.confirmed_exposure: set[str] = set()
         self._reload_open_positions()
 
     @staticmethod
@@ -560,6 +562,7 @@ class AlpacaBroker:
     def reconcile(self) -> bool:
         self.blocked = None
         self.safe_to_flatten = False
+        self.confirmed_exposure = set()
         observed: dict[str, float] | None = None
         observation_at: str | None = None
         orders = self._orders()
@@ -676,6 +679,9 @@ class AlpacaBroker:
         expected = {
             symbol: pos["remaining_shares"] * (1 if pos["direction"] == "LONG" else -1)
             for symbol, pos in self.open_positions.items()
+        }
+        self.confirmed_exposure = {
+            symbol for symbol, qty in expected.items() if broker_positions.get(symbol) == qty
         }
         if broker_positions != expected:
             self.blocked = (
@@ -808,6 +814,10 @@ class AlpacaBroker:
             if len(children) != 2:
                 self.blocked = "Bracket children unknown; flatten cannot safely proceed"
                 return None
+            # Other tickers' problems must not strand this one. Without a confirmed quantity
+            # no exit can follow, so leave the protective legs in place.
+            if ticker not in self.confirmed_exposure:
+                return None
             active = [
                 o
                 for o in self._orders(ticker)
@@ -833,8 +843,6 @@ class AlpacaBroker:
             if active:
                 # A successful DELETE acknowledges a request, not cancellation.
                 # Next heartbeat rechecks fills and confirmed terminal states.
-                return None
-            if not self.safe_to_flatten:
                 return None
         position = self.open_positions.get(ticker)
         if position is None:
