@@ -3,6 +3,7 @@ import ServerDataRefresh from "@/components/ServerDataRefresh";
 import { notFound } from "next/navigation";
 import { formatTimestamp, labelFromKey } from "@/lib/format";
 import { getJobs } from "@/lib/jobs/server";
+import { workerIsSilent } from "@/lib/jobs/presentation";
 import { isOpaqueDemoId } from "@/lib/demo/contracts";
 import PageHeader from "@/components/PageHeader";
 import ScopeNote from "@/components/ScopeNote";
@@ -41,6 +42,7 @@ export default async function RunsPage({
               <p className="micro">
                 {labelFromKey(status.state)} · attempt{" "}
                 {status.attempt.availability === "available" ? status.attempt.value : "unavailable"}
+                {workerIsSilent(status) && " · no recent worker heartbeat"}
               </p>
               <h2 className="num">{status.run_id}</h2>
             </div>

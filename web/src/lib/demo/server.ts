@@ -4,6 +4,7 @@ import { API_BASE, READ_TIMEOUT_MS } from "@/lib/backend";
 import type { Read } from "@/lib/parse";
 import {
   isOpaqueDemoId,
+  MAX_ARTIFACT_BYTES,
   readEnvelope,
   readResearchPage,
   readSavedResultDetail,
@@ -51,8 +52,6 @@ export async function savedResultExists(resultId: string): Promise<boolean> {
     throw error;
   }
 }
-
-const MAX_ARTIFACT_BYTES = 1024 * 1024;
 
 function countMap(value: unknown): Record<string, number> | null {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
