@@ -570,14 +570,18 @@ class AlpacaBroker:
 
     def _cancel_flatten_entries(self) -> None:
         orders = self._orders()
-        flatten_ids = {
-            o["id"] for o in orders if o["purpose"] == "entry" and _payload(o).get("pending_exit")
+        flatten = {
+            o["id"]: o
+            for o in orders
+            if o["purpose"] == "entry" and _payload(o).get("pending_exit")
         }
         for row in orders:
-            parent_id = _parent_order_id(row)
-            if row["state"] in TERMINAL_ORDER_STATES or not (
-                row["id"] in flatten_ids or parent_id in flatten_ids
-            ):
+            entry = flatten.get(_parent_order_id(row) or row["id"])
+            if row["state"] in TERMINAL_ORDER_STATES or entry is None:
+                continue
+            # The legs of a fill protect a position: close_position cancels them, once the
+            # account confirms the quantity to exit.
+            if self._is_bracket_leg(row) and entry["applied_qty"] > 0:
                 continue
             if not row["broker_id"]:
                 self.blocked = self.blocked or "Flatten entry identity awaiting reconciliation"
@@ -603,10 +607,7 @@ class AlpacaBroker:
         observed: dict[str, float] | None = None
         observation_at: str | None = None
         orders = self._orders()
-        known_leg_counts = self._count_known_legs_by_parent(orders)
-        # Parent first, then children, including fills received between bars.
-        for row in orders:
-            self._sync_order_with_broker(row, known_leg_counts.get(row["id"], 0))
+        self._sync_orders(orders, self._fetch_open_orders(orders))
         self._cancel_flatten_entries()
         try:
             observed = self._fetch_broker_positions()
@@ -622,6 +623,54 @@ class AlpacaBroker:
             self.blocked = f"Reconciliation unavailable: {exc}"
         self._record_broker_observation(observed, observation_at)
         return self.blocked is None
+
+    def _sync_orders(
+        self, orders: list[dict[str, Any]], open_orders: Mapping[str, Any] | None = None
+    ) -> None:
+        known_leg_counts = self._count_known_legs_by_parent(orders)
+        # Parent first, then children, including fills received between bars.
+        for row in orders:
+            listed = (open_orders or {}).get(row["broker_id"])
+            self._sync_order_with_broker(row, known_leg_counts.get(row["id"], 0), listed)
+
+    def _fetch_open_orders(self, orders: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
+        """One request instead of one per resting order; a full watchlist would exceed the
+        account's request limit. An order missing here proves nothing and is looked up by ID."""
+        from alpaca.trading.enums import QueryOrderStatus
+        from alpaca.trading.requests import GetOrdersRequest
+
+        resting = [o for o in orders if o["state"] not in TERMINAL_ORDER_STATES and o["broker_id"]]
+        if len(resting) < 2:
+            return {}
+        try:
+            listed = self._client.get_orders(
+                GetOrdersRequest(status=QueryOrderStatus.OPEN, limit=500, nested=False)
+            )
+            return {str(order.id): order for order in listed}
+        except Exception as exc:
+            log_event(
+                logger, "open_orders_unavailable", logging.WARNING, error=_error_text(exc)[:200]
+            )
+            return {}
+
+    def _confirm_exposure(self, ticker: str) -> bool:
+        """Settle one ticker before its exit, without the requests of a full reconciliation."""
+        self._sync_orders(self._orders(ticker))
+        self.confirmed_exposure.discard(ticker)
+        try:
+            held = self._fetch_broker_positions().get(ticker)
+        except Exception as exc:
+            self.blocked = f"Reconciliation unavailable: {exc}"
+            return False
+        position = self.open_positions.get(ticker)
+        if position is None or held != self._signed_shares(position):
+            return False
+        self.confirmed_exposure.add(ticker)
+        return True
+
+    @staticmethod
+    def _signed_shares(position: Mapping[str, Any]) -> int:
+        return position["remaining_shares"] * (1 if position["direction"] == "LONG" else -1)
 
     def _record_broker_observation(
         self, observed_positions: dict[str, float] | None, observed_at: str | None
@@ -659,14 +708,17 @@ class AlpacaBroker:
                 counts[parent_id] = counts.get(parent_id, 0) + 1
         return counts
 
-    def _sync_order_with_broker(self, row: Mapping[str, Any], known_leg_count: int) -> None:
+    def _sync_order_with_broker(
+        self, row: Mapping[str, Any], known_leg_count: int, listed: Any = None
+    ) -> None:
         if not self._needs_broker_sync(row, known_leg_count):
             return
         try:
             if row["state"] == "pending_submission":
                 self._resolve_pending_submission(row)
                 return
-            order = self._fetch_broker_order(row)
+            # An entry needs its own lookup, because only that one names the legs.
+            order = listed if listed and not _is_bracket(row) else self._fetch_broker_order(row)
             self._apply_broker_order_state(row["id"], order)
             if _is_bracket(row):
                 self._discover_legs(row["id"], order)
@@ -735,10 +787,7 @@ class AlpacaBroker:
         return signed_qty_by_symbol
 
     def _block_on_exposure_mismatch(self, broker_positions: dict[str, float]) -> None:
-        expected = {
-            symbol: pos["remaining_shares"] * (1 if pos["direction"] == "LONG" else -1)
-            for symbol, pos in self.open_positions.items()
-        }
+        expected = {s: self._signed_shares(pos) for s, pos in self.open_positions.items()}
         self.confirmed_exposure = {
             symbol for symbol, qty in expected.items() if broker_positions.get(symbol) == qty
         }
@@ -845,6 +894,39 @@ class AlpacaBroker:
             **fields,
         )
 
+    def _release_protection(self, ticker: str, position: Mapping[str, Any]) -> bool:
+        """Cancel what still works for this position. True once nothing does."""
+        orders = self._orders(ticker)
+        entry_id = position["entry_order_id"]
+        if sum(_parent_order_id(o) == entry_id for o in orders) != 2:
+            self.blocked = "Bracket children unknown; flatten cannot safely proceed"
+            return False
+        active = [
+            o
+            for o in orders
+            if o["state"] not in TERMINAL_ORDER_STATES
+            and (o["trade_id"] == position["db_id"] or o["id"] == entry_id)
+        ]
+        for row in active:
+            if not self._is_bracket_leg(row) and row["purpose"] == "exit":
+                return False
+            log_event(
+                logger,
+                "cancel_requested",
+                order_id=row["id"],
+                broker_id=row["broker_id"],
+                ticker=ticker,
+                reason=position["pending_exit"]["reason"],
+            )
+            try:
+                self._client.cancel_order_by_id(row["broker_id"])
+            except Exception as exc:
+                self._mark_unresolved(row["id"], exc)
+                return False
+        # A successful DELETE acknowledges a request, not cancellation.
+        # Next heartbeat rechecks fills and confirmed terminal states.
+        return not active
+
     def close_position(
         self,
         ticker: str,
@@ -854,58 +936,23 @@ class AlpacaBroker:
         bars_held: int | None = None,
         exit_reason: str | None = None,
     ) -> dict[str, Any] | None:
-        if self.has_bracket(ticker):
-            # OHLC is never an instruction to duplicate a resting protective leg.
-            triggered = (exit_reason or outcome.lower()) in ("stop", "target")
-            if triggered and not self._protection_ended(ticker):
-                return None
-            pos = self.open_positions[ticker]
-            pos["pending_exit"] = {"reason": exit_reason or outcome.lower(), "exit_bar": exit_bar}
-            save_position(pos, self.db_path)
-            self.reconcile()
-            if ticker not in self.open_positions:
-                return None
-            pos = self.open_positions[ticker]
-            children = [
-                o
-                for o in self._orders(ticker)
-                if self._is_bracket_leg(o) and _parent_order_id(o) == pos["entry_order_id"]
-            ]
-            if len(children) != 2:
-                self.blocked = "Bracket children unknown; flatten cannot safely proceed"
-                return None
-            # Other tickers' problems must not strand this one. Without a confirmed quantity
-            # no exit can follow, so leave the protective legs in place.
-            if ticker not in self.confirmed_exposure:
-                return None
-            active = [
-                o
-                for o in self._orders(ticker)
-                if o["state"] not in TERMINAL_ORDER_STATES
-                and (o["trade_id"] == pos["db_id"] or o["id"] == pos["entry_order_id"])
-            ]
-            for row in active:
-                if not self._is_bracket_leg(row) and row["purpose"] == "exit":
-                    return None
-                log_event(
-                    logger,
-                    "cancel_requested",
-                    order_id=row["id"],
-                    broker_id=row["broker_id"],
-                    ticker=ticker,
-                    reason=exit_reason or outcome.lower(),
-                )
-                try:
-                    self._client.cancel_order_by_id(row["broker_id"])
-                except Exception as exc:
-                    self._mark_unresolved(row["id"], exc)
-                    return None
-            if active:
-                # A successful DELETE acknowledges a request, not cancellation.
-                # Next heartbeat rechecks fills and confirmed terminal states.
-                return None
+        bracket = self.has_bracket(ticker)
+        # OHLC is never an instruction to duplicate a resting protective leg.
+        triggered = (exit_reason or outcome.lower()) in ("stop", "target")
+        if bracket and triggered and not self._protection_ended(ticker):
+            return None
         position = self.open_positions.get(ticker)
         if position is None:
+            return None
+        position["pending_exit"] = {"reason": exit_reason or outcome.lower(), "exit_bar": exit_bar}
+        save_position(position, self.db_path)
+        confirmed = self._confirm_exposure(ticker)
+        position = self.open_positions.get(ticker)
+        # A market order for shares the account does not hold would open the opposite position,
+        # and without an exit the protective legs must stay in place.
+        if position is None or not confirmed:
+            return None
+        if bracket and not self._release_protection(ticker, position):
             return None
         if any(o["state"] not in TERMINAL_ORDER_STATES for o in self._orders(ticker)):
             return None
