@@ -13,7 +13,7 @@
 
 - H1 -> web-views: a LONG with 4 of 6 votes and volume ratio 0.5 is stored with confidence 0.6167; expected the meter to show the vote threshold as cleared, actual `ConfidenceMeter` compares the volume-adjusted value with 0.62 and shows it as not cleared (70 of 177 actionable signals on synthetic bars).
 - H2 -> web-views: a WAIT row with `"votes": {}, "invalid": ["vwap"]` in `indicators_json`; expected the panel to say that no votes were cast, actual `RationalePanel` says "indicator agreement fell short of the threshold" and that confidence includes a volume modifier.
-- H3 -> web-shell: `pnpm build` while fonts.googleapis.com is unreachable; expected a build that does not need the network, actual exit 1 with module-not-found for `next/font/google` from `web/src/styles/fonts.ts`. Reproduced on a clean copy of origin/bug-hunt at 462d986 with the proxy pointed at a closed port; the same copy builds with the network. Next step: serve the three font families from local files.
+- H3 -> web-shell: `pnpm build` while fonts.gstatic.com does not answer; expected a build that does not depend on a font download, actual exit 1 with `module-not-found` for `next/font/google` from `web/src/styles/fonts.ts`. Reproduced on a clean copy of origin/bug-hunt at 462d986 with only that host refused (blocking fonts.googleapis.com also fails, with another message); the same copy builds with the network. Next step: serve the three font families from local files.
 
 ## Decisions for the owner
 
@@ -35,5 +35,4 @@
 
 ## Rounds
 
-- r1 2026-12-25: fixed 2, parked 0, handed over 2, dropped 3. Not checked: real provider responses, real market data, the pages in a browser.
-- r1 restart 2026-12-25: no code change needed for the failed merge; handed over 1 (H3). Not checked: the network of the machine that ran the merge.
+- r1 2026-12-25: fixed 2, parked 0, handed over 3, dropped 3. Restarted after a failed merge, which needed no code change (H3). Not checked: real provider responses, real market data, the pages in a browser, the network of the machine that ran the merge.
