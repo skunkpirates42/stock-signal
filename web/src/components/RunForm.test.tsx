@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { renderToString } from "react-dom/server";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ReplayCatalog } from "@/lib/jobs/contracts";
 import { RUN_REQUEST_TIMEOUT_MS, type ReplayChoices } from "@/lib/runRequests";
@@ -137,4 +138,38 @@ it("prevents submission when no approved local dataset is available", () => {
     screen.getByRole<HTMLButtonElement>("button", { name: "Queue historical replay" }).disabled,
   ).toBe(true);
   expect(fetchResponse).not.toHaveBeenCalled();
+});
+
+it("submits the choices on screen when they changed before the page became interactive", async () => {
+  const second = {
+    ...catalog.datasets[0],
+    id: "market",
+    label: "Market data",
+    windows: ["development", "holdout"].map((id) => ({
+      id,
+      start: "2026-03-01",
+      end_exclusive: "2026-07-01",
+    })),
+  };
+  const form = <RunForm catalog={{ ...catalog, datasets: [...catalog.datasets, second] }} />;
+  const container = document.body.appendChild(document.createElement("div"));
+  container.innerHTML = renderToString(form);
+  // A browser restoring the page on Back, or a user on a slow load, changes the plain HTML.
+  screen.getByLabelText<HTMLSelectElement>("Dataset").value = "market";
+  screen.getByLabelText<HTMLSelectElement>("Cost scenario").value = "adverse-v2";
+  fetchResponse.mockResolvedValueOnce(Response.json({ data: { status: { run_id: RUN_ID } } }));
+  render(form, { container, hydrate: true });
+
+  const shown = {
+    dataset_id: screen.getByLabelText<HTMLSelectElement>("Dataset").value,
+    window_id: screen.getByLabelText<HTMLSelectElement>("Window").value,
+    cost_profile_id: screen.getByLabelText<HTMLSelectElement>("Cost scenario").value,
+  };
+  await submit();
+  expect(submittedChoices(0)).toMatchObject(shown);
+  expect(shown).toEqual({
+    dataset_id: "market",
+    window_id: "development",
+    cost_profile_id: "adverse-v2",
+  });
 });
