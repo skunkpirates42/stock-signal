@@ -399,12 +399,16 @@ class JobStore:
 
     def request_cancel(self, owner_id: str, job_id: str) -> Dict[str, Any]:
         with self._transaction() as conn:
-            requested_at, _ = self._now()
+            requested_at, now = self._now()
             row = self._owned_row(conn, owner_id, job_id)
-            if row["state"] == "queued":
+            # Without a live lease no worker is left to confirm the cancel, so settle it here.
+            abandoned = row["state"] in ACTIVE_STATES and row["lease_expires_at"] < now
+            if row["state"] == "queued" or abandoned:
                 conn.execute(
-                    """UPDATE demo_jobs SET state='cancelled', ended_at=?, cancel_requested_at=?,
-                           cancel_requester_id=? WHERE id=?""",
+                    """UPDATE demo_jobs SET state='cancelled', ended_at=?,
+                           cancel_requested_at=COALESCE(cancel_requested_at, ?),
+                           cancel_requester_id=COALESCE(cancel_requester_id, ?),
+                           lease_token=NULL, lease_expires_at=NULL WHERE id=?""",
                     (requested_at, requested_at, requester_id_for(owner_id), row["id"]),
                 )
             elif row["state"] == "running":
