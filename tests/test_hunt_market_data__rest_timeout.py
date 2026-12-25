@@ -1,5 +1,6 @@
 """Alpaca REST calls run on the trading thread; a dead connection must not block it forever."""
 
+import importlib
 import socket
 import threading
 
@@ -38,7 +39,10 @@ def silent_server(monkeypatch):
     ids=["bars", "market-clock"],
 )
 def test_unanswered_request_raises_instead_of_hanging(monkeypatch, call):
-    # The shipped limits, fifty times faster: a missing or far too long limit fails here too.
+    # Loaded here so that a slow first import does not count against the wait below.
+    importlib.import_module("alpaca.data.historical")
+    importlib.import_module("alpaca.trading.client")
+    # The shipped limits, fifty times faster: a missing limit or minutes of silence fail here too.
     shipped = getattr(data, "REST_TIMEOUT", (3, 10))
     monkeypatch.setattr(data, "REST_TIMEOUT", tuple(t / 50 for t in shipped), raising=False)
     errors = []
