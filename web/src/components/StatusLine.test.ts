@@ -1,7 +1,7 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
-import { describeStatus } from "@/lib/health";
+import { describeStatus, type OperationalStatus } from "@/lib/health";
 import StatusLine from "./StatusLine";
 
 it.each(["blocked", "stopped", "unresolved", "incomplete"])(
@@ -56,3 +56,59 @@ it.each(["open", "closed", "unavailable"])(
     expect(html).toContain("extended hours are excluded");
   },
 );
+
+const order = {
+  id: "1",
+  ticker: "SPY",
+  purpose: "entry",
+  state: "unresolved",
+  filled_qty: 0,
+  requested_qty: 10,
+  last_error: "read timed out",
+  account: "paper-a",
+};
+
+function statusWithOrders(orders: Partial<OperationalStatus>): string {
+  const summary = describeStatus({
+    source: "live",
+    apiFailed: false,
+    checkedAt: "2026-06-10T14:00:00Z",
+    status: { latest_bar: null, runtime: [], unresolved_orders: [], ...orders },
+  });
+  const html = renderToStaticMarkup(createElement(StatusLine, { summary, error: null }));
+  // What is visible while the details stay closed.
+  return html.replace(/<details.*<\/details>/, "").replace(/<[^>]*>/g, " ");
+}
+
+it("says without opening the details which order is stuck or was refused, and why", () => {
+  const visible = statusWithOrders({
+    unresolved_orders: [order],
+    refused_orders: [
+      {
+        ...order,
+        id: "2",
+        ticker: "QQQ",
+        state: "rejected",
+        last_error: "insufficient buying power",
+        exit_reason: null,
+        updated_at: "2026-06-10T13:50:00Z",
+        times: 3,
+      },
+    ],
+  });
+  expect(visible).toMatch(/SPY entry: unresolved.*0\/10.*read timed out/);
+  expect(visible).toMatch(/QQQ entry: rejected.*3 times.*insufficient buying power/);
+});
+
+it("does not report the working stop and target orders of an open position as a problem", () => {
+  const leg = { ...order, purpose: "exit", last_error: null };
+  const visible = statusWithOrders({
+    unresolved_orders: [
+      { ...leg, id: "stop", state: "held" },
+      { ...leg, id: "target", state: "new" },
+      { ...leg, id: "stuck", ticker: "QQQ", state: "unresolved" },
+    ],
+  });
+  expect(visible).not.toContain("SPY");
+  expect(visible).toContain("QQQ exit: unresolved");
+});
