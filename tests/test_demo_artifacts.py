@@ -111,6 +111,8 @@ def test_synthetic_projection_uses_explicit_source_evidence(tmp_path):
         ).fetchone()
     assert json.loads(result_json)["provenance"]["label_evidence"] == ["protocol.synthetic=true"]
     assert json.loads(run_json)["provenance"]["label_evidence"] == ["protocol.synthetic=true"]
+    # An arbitrary local directory name must not reach a public record.
+    assert source.name not in result_json + run_json
 
 
 def test_tampered_source_fails_on_resolution_and_reimport(tmp_path):
@@ -293,3 +295,81 @@ def test_owner_scope_does_not_reuse_another_owners_index(tmp_path):
 
     with pytest.raises(ArtifactImportError, match="different owner"):
         index.import_directory(source, owner_id="owner-b", synthetic=True)
+
+
+def _projected_result(db):
+    with sqlite3.connect(db) as conn:
+        return json.loads(
+            conn.execute("SELECT result_json FROM demo_artifact_results").fetchone()[0]
+        )
+
+
+def _marked_trial(variant="baseline", net_pnl=-12.5):
+    return {
+        "window": "fixture",
+        "variant": variant,
+        "marked": {
+            "marked_net_pnl": net_pnl,
+            "max_marked_drawdown": 40.0,
+            "marked_net_per_session": -12.5,
+            "max_gross_exposure": 9000.0,
+            "valuation_policy": "Latest observed completed close.",
+            "limitations": ["Marks can be stale."],
+        },
+    }
+
+
+@pytest.mark.parametrize(
+    "review, pointer",
+    [
+        (
+            [_marked_trial("strength", 99.0), _marked_trial()],
+            "/marked_review/1/marked/marked_net_pnl",
+        ),
+        (
+            {
+                "schema_version": 2,
+                "status": "inconclusive",
+                "trials": [_marked_trial("strength", 99.0), _marked_trial()],
+            },
+            "/marked_review/trials/1/marked/marked_net_pnl",
+        ),
+    ],
+    ids=["saved v2 array", "current review report"],
+)
+def test_marked_review_values_are_projected_from_both_saved_forms(tmp_path, review, pointer):
+    source = artifact_tree(tmp_path)
+    _write_json(source / "marked-review.json", review)
+    db = tmp_path / "demo.db"
+    ArtifactIndex(db).import_directory(source, synthetic=True)
+
+    metric = _projected_result(db)["metrics"]["marked_net_pnl"]
+    assert metric["observation"]["value"] == -12.5
+    assert metric["source_pointer"] == pointer
+
+
+def test_unknown_marked_review_version_is_rejected(tmp_path):
+    source = artifact_tree(tmp_path)
+    _write_json(source / "marked-review.json", {"schema_version": 3, "trials": [_marked_trial()]})
+
+    with pytest.raises(ArtifactImportError, match="marked-review.json"):
+        ArtifactIndex(tmp_path / "demo.db").import_directory(source, synthetic=True)
+
+
+def test_reviewed_scenario_names_its_cost_policy(tmp_path, monkeypatch):
+    source = artifact_tree(tmp_path)
+    protocol = json.loads((source / "protocol.json").read_text())
+    del protocol["synthetic"]
+    _write_json(source / "protocol.json", protocol)
+    monkeypatch.setitem(
+        artifacts.REVIEWED_V2_PROTOCOLS,
+        source.name,
+        hashlib.sha256((source / "protocol.json").read_bytes()).hexdigest(),
+    )
+    db = tmp_path / "demo.db"
+    ArtifactIndex(db).import_directory(source)
+
+    with sqlite3.connect(db) as conn:
+        run = json.loads(conn.execute("SELECT run_json FROM demo_artifact_results").fetchone()[0])
+    assert run["provenance"]["evaluation"] == "retrospective"
+    assert run["cost_policy"]["id"] == source.name
