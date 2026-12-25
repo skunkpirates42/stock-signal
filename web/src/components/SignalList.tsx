@@ -25,7 +25,17 @@ export default function SignalList({ result, query }: SignalListProps) {
   const last = first ? first + result.items.length - 1 : 0;
   const pageHref = (page: number) =>
     signalSearchHref({ ...query, page, snapshotId: result.snapshot_id });
-  const resetHref = signalSearchHref({ source: query.source, page: 1, hideWait: true });
+  const resetQuery: SignalQuery = {
+    source: query.source,
+    page: 1,
+    ticker: undefined,
+    direction: undefined,
+    minConfidence: 0,
+    from: undefined,
+    to: undefined,
+    hideWait: true,
+  };
+  const resetHref = signalSearchHref(resetQuery);
   const tickers = Array.from(
     new Set([...result.tickers, ...(query.ticker ? [query.ticker] : [])]),
   ).sort();
@@ -52,7 +62,12 @@ export default function SignalList({ result, query }: SignalListProps) {
             <Button type="submit" disabled={invalidDateRange}>
               {isPending ? "Searching…" : "Apply filters"}
             </Button>
-            <Link href={resetHref} scroll={false}>
+            <Link
+              href={resetHref}
+              scroll={false}
+              // At the default address the link navigates nowhere, so clear unapplied changes here.
+              onNavigate={() => setCriteria(resetQuery)}
+            >
               Reset filters
             </Link>
           </div>
