@@ -15,6 +15,7 @@ export default function FilterBar({ criteria, tickers, onChange }: FilterBarProp
       <label className="filter-field">
         <span className="micro">Ticker</span>
         <select
+          name="ticker"
           value={criteria.ticker ?? ""}
           onChange={(e) => onChange({ ...criteria, ticker: e.target.value || undefined })}
         >
@@ -47,6 +48,8 @@ export default function FilterBar({ criteria, tickers, onChange }: FilterBarProp
         <span className="filter-toggle">
           <input
             type="checkbox"
+            name="include_wait"
+            value="true"
             checked={criteria.direction === "WAIT" || !criteria.hideWait}
             disabled={!!criteria.direction}
             onChange={(e) => onChange({ ...criteria, hideWait: !e.target.checked })}
@@ -59,6 +62,7 @@ export default function FilterBar({ criteria, tickers, onChange }: FilterBarProp
         <span className="micro">Min confidence: {formatRatio(criteria.minConfidence ?? 0)}</span>
         <input
           type="range"
+          name="min_confidence"
           min={0}
           max={1}
           step={0.01}
@@ -71,6 +75,7 @@ export default function FilterBar({ criteria, tickers, onChange }: FilterBarProp
         <span className="micro">From (UTC, inclusive)</span>
         <input
           type="date"
+          name="from"
           value={criteria.from ?? ""}
           onChange={(e) => onChange({ ...criteria, from: e.target.value || undefined })}
         />
@@ -80,6 +85,7 @@ export default function FilterBar({ criteria, tickers, onChange }: FilterBarProp
         <span className="micro">To (UTC, inclusive)</span>
         <input
           type="date"
+          name="to"
           value={criteria.to ?? ""}
           onChange={(e) => onChange({ ...criteria, to: e.target.value || undefined })}
         />

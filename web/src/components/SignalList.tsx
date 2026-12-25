@@ -2,9 +2,10 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useState, useTransition } from "react";
+import { useEffect, useRef, useState, useTransition } from "react";
 import type { SignalSearchResult } from "@/lib/types";
 import type { SignalCriteria } from "@/lib/filters";
+import { formatRatio } from "@/lib/format";
 import { signalSearchHref, type SignalQuery } from "@/lib/signalSearch";
 import FilterBar from "@/components/FilterBar";
 import SignalRow from "@/components/SignalRow";
@@ -15,11 +16,38 @@ export interface SignalListProps {
   query: SignalQuery;
 }
 
+function shownCriteria(form: HTMLFormElement, current: SignalCriteria): SignalCriteria {
+  const fields = new FormData(form);
+  const text = (name: string) => String(fields.get(name) ?? "") || undefined;
+  const minConfidence = Number(fields.get("min_confidence"));
+  return {
+    ...current,
+    ticker: text("ticker"),
+    from: text("from"),
+    to: text("to"),
+    // The slider rounds an exact value from the address, which is not a change.
+    minConfidence:
+      formatRatio(minConfidence) === formatRatio(current.minConfidence ?? 0)
+        ? current.minConfidence
+        : minConfidence,
+    // The checkbox is disabled, and so not in the form data, while a direction is chosen.
+    hideWait: current.direction ? current.hideWait : !fields.has("include_wait"),
+  };
+}
+
 export default function SignalList({ result, query }: SignalListProps) {
   const router = useRouter();
   const [criteria, setCriteria] = useState<SignalCriteria>(query);
   const [expandedId, setExpandedId] = useState<number | null>(null);
   const [isPending, startTransition] = useTransition();
+  const form = useRef<HTMLFormElement>(null);
+
+  // A quick user can change the plain HTML before React listens. React keeps what the fields
+  // show, so take it over; otherwise "Apply filters" searches for something else.
+  useEffect(() => {
+    if (form.current) setCriteria(shownCriteria(form.current, query));
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only the first render can differ
+  }, []);
   const invalidDateRange = !!(criteria.from && criteria.to && criteria.from > criteria.to);
   const first = result.total ? (result.page - 1) * result.page_size + 1 : 0;
   const last = first ? first + result.items.length - 1 : 0;
@@ -43,6 +71,8 @@ export default function SignalList({ result, query }: SignalListProps) {
   return (
     <div className="signal-list" aria-busy={isPending}>
       <form
+        ref={form}
+        autoComplete="off"
         onSubmit={(event) => {
           event.preventDefault();
           if (invalidDateRange) return;
@@ -54,6 +84,9 @@ export default function SignalList({ result, query }: SignalListProps) {
           );
         }}
       >
+        {/* Pressed before the page is interactive, the button sends the form as it stands. */}
+        {query.source === "all" && <input type="hidden" name="source" value="all" />}
+        {criteria.direction && <input type="hidden" name="direction" value={criteria.direction} />}
         <fieldset className="signal-filter-fields" disabled={isPending}>
           <legend className="sr-only">Signal filters</legend>
           <FilterBar criteria={criteria} tickers={tickers} onChange={setCriteria} />
