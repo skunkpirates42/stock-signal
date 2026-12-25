@@ -15,12 +15,12 @@
 
 ## Decisions for the owner
 
-- D1 With a "Closed from" date, should equity start at $100,000 or at $100,000 plus the P&L closed before that date? Today it is always $100,000, so the curve and the drawdown percentage ignore earlier results. Recommendation: include the earlier P&L; needs a change in `dashboard/app.py` too (flow-pnl). ANSWER: start equity at $100,000 plus the P&L closed before the date.
-- D2 The drawdown tile shows the largest dollar fall and the largest percentage fall, which can be two different falls, while its definition says the percentage is measured from that same high point. Options: change the wording, or the number. Recommendation: keep the numbers, change the wording in `web/src/lib/metricDefinitions.ts`. ANSWER: keep the numbers, change the wording in web/src/lib/metricDefinitions.ts.
-- D3 Overview adds local and Alpaca accounts into one curve on one $100,000 base; `report.py` now separates them. Options: keep, or separate by account. Recommendation: separate, or let the user pick the account. ANSWER: separate by account, or let the user pick the account.
 
 ## Settled
 
+- D1 (owner's answer) a date window starts from the P&L closed before it, a82e0c5.
+- D2 (owner's answer) the drawdown definition is reworded, 5a837cb.
+- D3 (owner's answer) the live Overview shows one account at a time, a82e0c5 and 5a837cb.
 - S1 Same-day exits from Alpaca and the local simulator were put in the wrong order, so Overview could show a wrong equity curve and max drawdown. 9f89814, `tests/test_metrics.py::test_same_day_exits_order_by_time_across_timestamp_formats`.
 - S2 A partly closed Alpaca position disappeared from the open count when a date filter excluded the day of its partial exit. 9f89814, `tests/test_metrics.py::test_date_window_keeps_open_position_with_partial_exit`.
 - S3 `report.py` added live, replay and different accounts into one P&L, counted repeated replay runs again, and said "No closed trades yet" after a replay because it never read the replay database. 752a823, `tests/test_hunt_accounting__report.py`.

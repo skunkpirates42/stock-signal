@@ -1,10 +1,10 @@
 # Bug hunt report
 
-62 bugs fixed across 17 merged card branches. The hunt was stopped early by the owner on 2026-12-25.
+62 bugs fixed across 17 merged card branches. The hunt was stopped early by the owner on 2026-12-25. After that, flow-pnl round 1 was merged and the seven answered decisions were implemented.
 
 ## Test result
 
-`sh hunt/setup.sh` and `sh hunt/test.sh` both passed on `bug-hunt`: 678 backend tests, 563 and 11 web tests, static checks, web build and ownership check. Browser tests were not part of this run; they run in CI on the pull request.
+`sh hunt/setup.sh` and `sh hunt/test.sh` both passed on `bug-hunt`: 693 backend tests, 569 and 11 web tests, static checks, web build and ownership check. Browser tests were not part of this run; they run in CI on the pull request.
 
 ## Before merging
 
@@ -94,15 +94,15 @@
 - **signals** `scripts/backfill_reasoning.py` ignored `DB_PATH`: with another database configured it created an empty papertrader.db in the current directory and crashed, or would have rewritten the wrong journal. Fixed in 1f736b4, test `test_default_database_follows_the_configured_path`.
 - **signals** A bar whose indicators could not be computed (a replay session that opens on a zero-volume bar has no VWAP) was explained as "indicators are split (0 / 0 / 6 neutral)", and the LLM was asked which votes disagreed. Fixed in 00c4a12, test `test_missing_vwap_is_not_explained_as_a_split_vote`.
 
-## Decisions answered but not implemented
+## Decisions answered and implemented
 
-- **live** D1 Local simulator: bars missed while the engine is down, or dropped as incomplete, are never checked against stop and target, so a position can stay open past its stop. Options: (a) keep, exposure is preserved when data is missing; (b) after a restart, check the REST bars since the last observed bar and close at the first touched level; (c) only show a warning on such positions. Recommendation: (b), with an exit reason that marks it as recovered. ANSWER: (b): after a restart, check the REST bars since the last observed bar, close at the first touched level, with an exit reason that marks it as recovered.
-- **live** D2 A restart in the middle of a session leaves a hole of one or two bars in every indicator window, because the seed skips the newest bar and the stream misses its first minutes. Options: (a) keep; (b) fetch the missing bars from REST after the first complete live bucket. Recommendation: (b), together with D1. ANSWER: (b): fetch the missing bars from REST after the first complete live bucket, together with D1.
-- **broker** D1 An entry or exit whose submission got no answer (timeout, lost connection, 5xx) and that Alpaca does not know on lookup stays unresolved for good, stops all new entries and stops exits of that ticker until someone edits the database. Options: keep it; or call it rejected once lookups by client ID have answered 404 for several minutes. `docs/correctness-implementation.md` asks for the current behavior. Recommendation: the second, with 5 minutes, and never resend. ANSWER: call it rejected once lookups by client ID have answered 404 for 5 minutes, and never resend.
-- **broker** D2 When both bracket legs end without a fill (canceled at Alpaca, expired after 90 days, or an entry canceled after a partial fill), the position stays open without a stop and new entries stop. Bars do not trigger an exit, because the bracket still counts as present. Options: keep it and wait for the owner; or let a bar that touches stop or target send a market exit once both legs are confirmed terminal. Recommendation: the second. ANSWER: let a bar that touches stop or target send a market exit once both bracket legs are confirmed terminal.
-- **accounting** D1 With a "Closed from" date, should equity start at $100,000 or at $100,000 plus the P&L closed before that date? Today it is always $100,000, so the curve and the drawdown percentage ignore earlier results. Recommendation: include the earlier P&L; needs a change in `dashboard/app.py` too (flow-pnl). ANSWER: start equity at $100,000 plus the P&L closed before the date.
-- **accounting** D2 The drawdown tile shows the largest dollar fall and the largest percentage fall, which can be two different falls, while its definition says the percentage is measured from that same high point. Options: change the wording, or the number. Recommendation: keep the numbers, change the wording in `web/src/lib/metricDefinitions.ts`. ANSWER: keep the numbers, change the wording in web/src/lib/metricDefinitions.ts.
-- **accounting** D3 Overview adds local and Alpaca accounts into one curve on one $100,000 base; `report.py` now separates them. Options: keep, or separate by account. Recommendation: separate, or let the user pick the account. ANSWER: separate by account, or let the user pick the account.
+- **live** D1: a restart now checks the missed bars and closes at the first level touched (exit reason recovered_stop or recovered_target), aa5e9d4.
+- **live** D2: the first live bar after a restart now fills the hole in the windows, 04a0cab.
+- **broker** D1: an order Alpaca has not known for 5 minutes is now recorded as rejected, 5354cd8.
+- **broker** D2: a touching bar now sends a market exit once both bracket legs have ended, 686073b.
+- **accounting** D1: a date window starts from the P&L closed before it, a82e0c5.
+- **accounting** D2: the drawdown definition is reworded, 5a837cb.
+- **accounting** D3: the live Overview shows one account at a time, a82e0c5 and 5a837cb.
 
 ## Decisions waiting for the owner
 
@@ -158,7 +158,6 @@ As the ledgers list them. Some may already be covered by a later fix; this was n
 
 ## Not finished or not checked
 
-- flow-pnl round 1 was still running when the hunt stopped. Its branch `hunt/flow-pnl-r1` is not included.
 - flow-freshness, flow-research and flow-run were never started.
 - No second round ran for any area.
 - Two items are held back for the owner and are not described here.

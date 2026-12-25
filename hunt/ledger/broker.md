@@ -17,11 +17,11 @@
 
 ## Decisions for the owner
 
-- D1 An entry or exit whose submission got no answer (timeout, lost connection, 5xx) and that Alpaca does not know on lookup stays unresolved for good, stops all new entries and stops exits of that ticker until someone edits the database. Options: keep it; or call it rejected once lookups by client ID have answered 404 for several minutes. `docs/correctness-implementation.md` asks for the current behavior. Recommendation: the second, with 5 minutes, and never resend. ANSWER: call it rejected once lookups by client ID have answered 404 for 5 minutes, and never resend.
-- D2 When both bracket legs end without a fill (canceled at Alpaca, expired after 90 days, or an entry canceled after a partial fill), the position stays open without a stop and new entries stop. Bars do not trigger an exit, because the bracket still counts as present. Options: keep it and wait for the owner; or let a bar that touches stop or target send a market exit once both legs are confirmed terminal. Recommendation: the second. ANSWER: let a bar that touches stop or target send a market exit once both bracket legs are confirmed terminal.
 
 ## Settled
 
+- D1 (owner's answer) an order Alpaca has not known for 5 minutes is now recorded as rejected, 5354cd8.
+- D2 (owner's answer) a touching bar now sends a market exit once both bracket legs have ended, 686073b.
 - One order that Alpaca refused (HTTP 4xx, for example a stop beyond the current price or no short available) stopped all new entries for good, and a refused exit at session close was never sent again after the stop was canceled. Now stored as rejected. 5a7b0f9, `test_refused_entry_is_rejected_and_does_not_block_other_tickers`, `test_flatten_retries_an_exit_the_broker_refused`.
 - An uncertain submission with an empty error text did not stop the next ticker's order in the same bar. 5a7b0f9, `test_submission_without_a_definite_answer_stays_unresolved`.
 - At session close, a problem with one ticker canceled the stop and target of every other position but withheld their exits, so they stayed open overnight without protection. 0a60777, `test_flatten_exits_a_position_while_another_order_is_unresolved`, `test_flatten_keeps_protection_when_exposure_is_not_confirmed`.

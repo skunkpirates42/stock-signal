@@ -14,11 +14,11 @@
 
 ## Decisions for the owner
 
-- D1 Local simulator: bars missed while the engine is down, or dropped as incomplete, are never checked against stop and target, so a position can stay open past its stop. Options: (a) keep, exposure is preserved when data is missing; (b) after a restart, check the REST bars since the last observed bar and close at the first touched level; (c) only show a warning on such positions. Recommendation: (b), with an exit reason that marks it as recovered. ANSWER: (b): after a restart, check the REST bars since the last observed bar, close at the first touched level, with an exit reason that marks it as recovered.
-- D2 A restart in the middle of a session leaves a hole of one or two bars in every indicator window, because the seed skips the newest bar and the stream misses its first minutes. Options: (a) keep; (b) fetch the missing bars from REST after the first complete live bucket. Recommendation: (b), together with D1. ANSWER: (b): fetch the missing bars from REST after the first complete live bucket, together with D1.
 
 ## Settled
 
+- D1 (owner's answer) a restart now checks the missed bars and closes at the first level touched (exit reason recovered_stop or recovered_target), aa5e9d4.
+- D2 (owner's answer) the first live bar after a restart now fills the hole in the windows, 04a0cab.
 - Stopping `start-live.sh` killed the engine without a shutdown, so the status line kept "running" and queued bars were lost. f0ebfdb, 22f8cdb, `test_terminate_signal_records_an_orderly_shutdown`.
 - After a slow broker call, or with a lateness above 60 seconds, complete bars were dropped, with their signals and local stop checks. 2e7c0f4, `test_heartbeat_does_not_close_a_bucket_whose_minutes_are_still_queued`, `test_heartbeat_waits_for_lateness_before_dropping_symbols_from_a_batch`.
 - After computer sleep or a slow broker, a paper entry went out long after its decision, with old levels. abf219c, `test_alpaca_entry_is_not_sent_long_after_its_decision`.
