@@ -1,4 +1,4 @@
-import type { Signal } from "@/lib/types";
+import type { Signal, Trade } from "@/lib/types";
 import {
   atrArithmetic,
   parseAtr,
@@ -6,6 +6,7 @@ import {
   parseVolumeRatio,
   voteTally,
 } from "@/lib/indicators";
+import { describeMissingTrade } from "@/lib/skipReason";
 import { formatMultiplier, formatPrice, formatRatio } from "@/lib/format";
 import LevelScale from "@/components/LevelScale";
 import SignalReasoning from "@/components/SignalReasoning";
@@ -13,6 +14,7 @@ import VoteTable from "@/components/VoteTable";
 
 export interface RationalePanelProps {
   signal: Signal;
+  outcome: Trade["outcome"] | null;
 }
 
 // The engine casts no votes when an indicator cannot be computed, and lists the culprits.
@@ -33,7 +35,7 @@ function waitReason(uncomputed: string[], hasVotes: boolean): string {
   return "The engine stood aside — indicator agreement fell short of the threshold, so no entry, stop, or target was set.";
 }
 
-export default function RationalePanel({ signal }: RationalePanelProps) {
+export default function RationalePanel({ signal, outcome }: RationalePanelProps) {
   const rows = parseIndicators(signal.indicators_json);
   const tally = voteTally(rows);
   const uncomputed = uncomputedIndicators(signal.indicators_json);
@@ -78,6 +80,9 @@ export default function RationalePanel({ signal }: RationalePanelProps) {
                 direction={signal.direction}
               />
             )}
+          {signal.direction !== "WAIT" && outcome === null && (
+            <p className="rationale-wait-note">{describeMissingTrade(signal)}</p>
+          )}
           {signal.direction === "WAIT" ? (
             <p className="rationale-wait-note">{waitReason(uncomputed, rows.length > 0)}</p>
           ) : (

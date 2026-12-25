@@ -31,6 +31,7 @@ export interface Signal {
   synthesis_source: string | null;
   reasoning: string | null;
   indicators_json: string | null;
+  skip_reason?: string | null;
 }
 
 export interface Trade {
@@ -149,6 +150,7 @@ export const readSignal: Read<Signal> = (value, path) => {
     synthesis_source: field("synthesis_source", readNullableString),
     reasoning: field("reasoning", readNullableString),
     indicators_json: field("indicators_json", readNullableString),
+    skip_reason: field("skip_reason", readOptional(readNullableString)),
   };
 };
 
