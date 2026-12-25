@@ -20,11 +20,11 @@ def _run(db, *pnls, unfinished=False, account="local"):
         account=account,
         run_id=run_id,
     )
-    for day, pnl in enumerate(pnls, start=10):
+    for index, pnl in enumerate(pnls):
         closed = {
             "pnl": pnl,
             "outcome": "WIN" if pnl > 0 else "LOSS",
-            "exit_at": f"2026-03-{day}T15:00:00+00:00",
+            "exit_at": f"2026-03-{10 + index % 20}T15:00:00+00:00",
         }
         close_trade(log_trade_open(trade, db, "backtest"), closed, db)
     log_trade_open({**trade, "ticker": "OPEN"}, db, "backtest")
@@ -65,7 +65,7 @@ def test_a_second_replay_does_not_double_the_figures(journal):
 
 def test_an_interrupted_replay_does_not_replace_a_finished_one(journal):
     finished = _run(journal, 100.0)
-    _run(journal, *[-1.0] * 15, unfinished=True)
+    _run(journal, *[-1.0] * 51, unfinished=True)
     client = create_app(journal).test_client()
 
     assert client.get("/api/metrics?source=backtest").json["total_pnl"] == 100.0

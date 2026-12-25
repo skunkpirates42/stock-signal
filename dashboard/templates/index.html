@@ -219,10 +219,11 @@ function processAlerts(list) {
   fresh.slice().reverse().forEach(a => {
     if (!firstVisit && passes(a))  // don't spam the whole backlog on first ever load
       fireNotification(a);
-    seen.add(a.key);
   });
+  // Only the last keys are stored, so the ones still in the feed go to the end.
+  list.forEach(a => { seen.delete(a.key); seen.add(a.key); });
   firstVisit = false;
-  saveSeen();
+  if (seen.size) saveSeen();     // a visit without any alert leaves the next one a first visit
   renderAlerts();
 }
 
