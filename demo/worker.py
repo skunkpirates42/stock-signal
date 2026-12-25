@@ -247,14 +247,15 @@ class DemoWorker:
             directory.mkdir(parents=True, exist_ok=True, mode=0o700)
 
     def run_once(self) -> Optional[str]:
+        # A user may have cleared these while the worker was waiting. Before the claim, so that a
+        # root that is gone for good leaves the run in the queue.
+        self._make_directories()
         self.store.recover_expired_leases()
         job = self.store.claim_next(lease_seconds=self.lease_seconds)
         if job is None:
             return None
         attempt_dir = self.attempts_dir / job.lease_token
         try:
-            # A user may have cleared them while the worker was waiting.
-            self._make_directories()
             attempt_dir.mkdir(mode=0o700)
             (attempt_dir / "job.json").write_text(
                 json.dumps(
