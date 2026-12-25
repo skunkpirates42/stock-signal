@@ -1,5 +1,15 @@
 import { observationFresh, type PositionState } from "./execution";
 
+// Accounts stay in the journal after the owner moves to a new one, so prefer an account whose
+// worker still beats. Heartbeats are compared with each other, not with the clock: the choice
+// must hold when polls fail, and between two running workers whose beats alternate.
+function defaultAccount({ accounts, stale_seconds }: PositionState): string | undefined {
+  const beats = accounts.map(({ heartbeat_at }) => Date.parse(heartbeat_at ?? ""));
+  const newest = Math.max(...beats.filter(Number.isFinite));
+  const running = accounts.find((_, index) => newest - beats[index] <= stale_seconds * 1000);
+  return (running ?? accounts[0])?.account;
+}
+
 export function deriveAccountPositionView({
   positionState,
   requestedAccount,
@@ -15,7 +25,7 @@ export function deriveAccountPositionView({
     (observation) => observation.account === requestedAccount,
   )
     ? requestedAccount
-    : positionState.accounts[0]?.account;
+    : defaultAccount(positionState);
   const accountObservation = positionState.accounts.find(
     (observation) => observation.account === selectedAccount,
   );
