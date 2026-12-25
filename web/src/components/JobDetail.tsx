@@ -6,7 +6,7 @@ import ArtifactEntry from "@/lib/demo/ArtifactEntry";
 import type { Availability } from "@/lib/demo/contracts";
 import { availabilityText } from "@/lib/demo/presentation";
 import type { JobDetail as JobDetailRecord } from "@/lib/jobs/contracts";
-import { phaseLabel } from "@/lib/jobs/presentation";
+import { phaseLabel, workerIsSilent } from "@/lib/jobs/presentation";
 import { formatTimestamp, labelFromKey } from "@/lib/format";
 import { describeObservation } from "@/lib/observation";
 import PageHeader from "@/components/PageHeader";
@@ -60,6 +60,7 @@ export default function JobDetail({
 }
 
 function JobProgress({ status }: Pick<JobDetailRecord, "status">) {
+  const silent = workerIsSilent(status);
   return (
     <Card title="Progress">
       <dl className={researchStyles["config-grid"]}>
@@ -99,7 +100,15 @@ function JobProgress({ status }: Pick<JobDetailRecord, "status">) {
       {status.state === "queued" && (
         <p className="card-note">Waiting for the separate local worker to claim this run.</p>
       )}
-      {status.state === "cancel_requested" && (
+      {silent && (
+        <p className={researchStyles["research-warning"]}>
+          No worker heartbeat for more than 30 seconds, so the worker may have stopped. The run{" "}
+          {status.state === "cancel_requested"
+            ? "is cancelled once a worker runs again."
+            : "stays in this state until a worker runs again."}
+        </p>
+      )}
+      {status.state === "cancel_requested" && !silent && (
         <p className="card-note">
           Cancellation requested. The worker is stopping the current attempt.
         </p>
