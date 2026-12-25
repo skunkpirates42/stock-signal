@@ -11,6 +11,8 @@ export default function DateRangeFilter({ range, scope }: DateRangeFilterProps) 
   const clearHref = scope === "all" ? "/?source=all" : "/";
   return (
     <form
+      // The fields are uncontrolled: a new address must also drop dates typed but not applied.
+      key={`${scope}|${range.from}|${range.to}`}
       className="filter-bar date-range-filter"
       method="get"
       aria-label="Closed-trade date range"
