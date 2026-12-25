@@ -2,19 +2,21 @@
 
 ## Remaining gaps
 
-- G1 Waits for web-data/G1: a LONG or SHORT with `skip_reason` (for example `execution_unresolved` or `stale_decision`) shows no reason why nothing was traded, because `readSignal` drops the field. Next step: once `Signal` carries it, show the reason in `RationalePanel.tsx`. The WAIT half is fixed through `invalid` in `indicators_json`.
-
 ## Worth knowing
 
 - `/api/status` lists every order that is not finished, so also the stop and target of each healthy bracket position. `StatusLine` hides them by their ID prefix `leg-` while they are new, accepted, held or partially_filled; orders the engine sent itself start with `ss-` and always show.
 - The web app runs as a production build: the message of a failed server action reaches the page as internal React text. Never show it.
 - The pinned Playwright finds the browser of a cloud container only with `executablePath: "/opt/pw-browsers/chromium"`, set in a config outside the repository.
 
+- A field of a server-rendered form can differ from React's state on the first render: Back restores it, or the user is faster than the scripts. `SignalList` takes over what the fields show; the Overview form is uncontrolled. Both ask the browser not to restore them.
+- `/positions` lists the positions of one paper account plus local, replay and unknown ones. `OpenPositions` names what is left out: broker shares without an open journal position, and other paper accounts with open positions.
+
 ## For other areas
 
 ## Decisions for the owner
 
 - D1 Commit 28c391a removed the unresolved orders from the status line. They are back, together with refused orders and the reason, but without the routine stop and target orders. Options: keep; show them only inside the details. Recommendation: keep, because an account that refuses every entry otherwise looks healthy.
+- D2 /signals does not say to which source or account a signal belongs. With "All" it mixes live, replay and unknown-source rows, and the live view mixes the local simulator with Alpaca; only a note above the list says so for the sources. Options: keep; or label each row as /positions does, which needs `backend` and `account` in `readSignal` (web-data). Recommendation: label them.
 
 ## Settled
 
@@ -24,6 +26,10 @@
 - signals/H2: a bar without VWAP was explained as weak agreement with "0 bull / 0 bear / 0 neutral"; a signal without recorded votes got the same invented reason. 3e4f801, `rationale.hunt-web-views.test.tsx`.
 - "Explain with AI": the paid text was gone when the row was closed and reopened before the next refresh; with `LLM_PROVIDER=template` the button did nothing visible; a failure showed "Minified React error #441". 167d5fd, `explanation.hunt-web-views.test.tsx`.
 - "Reset filters" on /signals did nothing when changes were not applied yet, and "Clear dates" on the Overview left a typed date above unfiltered figures. 88a9e4d, `unappliedFilters.hunt-web-views.test.tsx`.
+- flow-run/H1: after Back the Overview showed another account and date than its figures belong to. 66b9d78, `are not brought back by the browser above the results of another address`; the behavior itself was checked in Chromium.
+- Sibling: /signals showed restored filters, or filters changed before the page was interactive, and "Apply filters" ignored them. 66b9d78, `are applied when they were made before the page became interactive`, `reach the search even when the form is sent before the page is interactive`.
+- /positions said "No open positions." while the broker reported shares that the journal does not know, after a failed update, and while another paper account had open positions. 1cef40b, `does not report an empty account while the broker holds shares or cannot be asked`.
+- G1 (a LONG or SHORT without a trade gave no reason): done by flow-signal, e390d98.
 
 ## Parked
 
@@ -32,7 +38,12 @@
 - /positions hides an unconfirmed protection inside the closed account details: the engine blocks itself on incomplete protection, and the status line shows "blocked" on every page.
 - Typing a decimal extra cost on the Overview could snap back to 0: it works in Chromium.
 - A WAIT caused by zero ATR is explained as weak agreement: only 60 completely flat bars produce it.
+- The cost card on the Overview could show a restored cost beside other figures: Chromium does not restore it.
+- A WAIT whose confidence reaches the threshold: volume lifts at most 3 of 6 votes to 0.55.
+- Dates typed on the Overview could be lost at the refresh every 15 seconds: they stay.
+- "Closed from" after "Closed to" shows no trades instead of an error: the page shows both dates and no figures.
 
 ## Rounds
 
 - r1 2026-12-25: fixed 6, parked 0, handed over 0, dropped 3. Stopped at the limit of 6, with G1 left. Checked in Chromium against the sample API. Not checked: Firefox, phone sizes, a real Alpaca account, a real LLM provider.
+- r2 2026-12-25: fixed 3, parked 0, handed over 0, dropped 4. One owner decision. Settled flow-run/H1 and G1. Checked in Chromium with the real API on an invented journal, also at 390 pixels width. Not checked: Firefox and Safari, a real Alpaca account, live prices, a real LLM provider.
