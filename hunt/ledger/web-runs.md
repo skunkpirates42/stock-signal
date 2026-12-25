@@ -10,7 +10,8 @@
 
 ## For other areas
 
-- H1 -> web-data: `sampleWarning("all", 12, 12)` in `web/src/lib/provenance.ts`, reached by "Include backtest rows" on the Overview when the journal has no backtest trades. Expected: no claim about backtest rows, or the live warning; actual: "Only 12 of these 12 closed trades are live; the other 0 are backtest replay of a different period. These blended figures are not a live track record". Read in the code, not seen in a browser.
+- H1 -> web-data: `sampleWarning("all", 12, 12)` in `web/src/lib/provenance.ts`, reached by "Include backtest rows" on the Overview when the journal has no backtest trades. Expected: no claim about backtest rows, or the live warning; actual: "Only 12 of these 12 closed trades are live; the other 0 are backtest replay of a different period. These blended figures are not a live track record". Seen by calling the function, not in a browser.
+- H2 -> web-data: `sh hunt/test.sh` on a 4-core machine. Expected: green; actual: twice red, because the first case of `web/src/lib/responseValidation.test.ts` took 6.4 seconds to load ESLint and its limit is 5. Unchanged `bug-hunt` fails the same way under that load (7.8 seconds); `pnpm test` alone passes. Loading ESLint once before the cases, with its own time limit, would fix it.
 
 ## Decisions for the owner
 
@@ -32,4 +33,4 @@
 
 ## Rounds
 
-- r1 2026-12-25: fixed 3, parked 0, handed over 1, dropped 5. The pages ran against a real API and worker with the synthetic fixture only. Not checked: the real January-August bundles, a real artifact over 1 MiB, browsers other than Chromium, the Playwright suite.
+- r1 2026-12-25: fixed 3, parked 0, handed over 2, dropped 5. The pages ran against a real API and worker with the synthetic fixture only. `sh hunt/test.sh` was red for the reason in H2; its other checks, and each part of the red one on its own, passed. Not checked: the real January-August bundles, a real artifact over 1 MiB (its recorded size was raised by hand), browsers other than Chromium, the Playwright suite.
