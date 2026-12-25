@@ -55,18 +55,40 @@ def normalize_bars(df):
     return df[df.timestamp.map(in_regular_hours)].reset_index(drop=True)
 
 
+def check_replayable(bars):
+    """Refuse a dataset the five-minute engine would replay to an empty, plausible result."""
+    step = pd.Timedelta(minutes=5)
+    if not bars:
+        raise ValueError("Dataset has no symbols")
+    for symbol, df in sorted(bars.items()):
+        times = normalize_bars(df).timestamp
+        if times.empty:
+            first = pd.to_datetime(df["timestamp"], utc=True).min()
+            raise ValueError(
+                f"{symbol} has no regular-hours bars (earliest timestamp read as {first}); "
+                "timestamps must be ISO 8601"
+            )
+        if (times != times.dt.floor("5min")).any() or (
+            len(times) > 1 and times.diff().min() != step
+        ):
+            raise ValueError(f"{symbol} does not hold five-minute bars")
+
+
 def manifest_for(bars, feed, gate="baseline"):
     canonical = {
         s: [{**r, "timestamp": utc(r["timestamp"]).isoformat()} for r in df.to_dict("records")]
         for s, df in sorted(bars.items())
     }
     serialized = json.dumps(canonical, sort_keys=True, separators=(",", ":"))
+    root = Path(__file__).resolve().parent
     try:
-        revision = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
-        diff = subprocess.check_output(["git", "diff", "--binary"])
+        # The code's repository, not the caller's working directory; staged edits count.
+        revision = subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], cwd=root, text=True
+        ).strip()
+        diff = subprocess.check_output(["git", "diff", "--binary", "HEAD"], cwd=root)
     except (OSError, subprocess.CalledProcessError):
         revision, diff = "unknown", b""
-    root = Path(__file__).resolve().parent
     code_files = sorted(
         [
             p
@@ -302,7 +324,9 @@ def run_portfolio(
     manifest.update(metadata or {})
     manifest["evaluation_start"] = str(evaluation_start) if evaluation_start else None
     init_db(db_path)
-    run_id = start_run(manifest, db_path)
+    # Completed days are committed as the replay goes. The marker is cleared only by the
+    # commit that ends the run, so rows left by an interrupted run stay recognizable.
+    run_id = start_run({**manifest, "replay_status": "unfinished"}, db_path)
     broker = PaperBroker()
     # A fixed-trade restatement needs a full accounting book for reconciliation while
     # retaining every pre-existing execution decision, quantity and fill.  Its overlay
@@ -374,6 +398,10 @@ def run_portfolio(
             )
         # Post-window events are deliberately retained as pending, not forced into the
         # window or converted into assumed settlement cash.
+        conn.execute(
+            "UPDATE runs SET manifest_json=? WHERE id=?",
+            (json.dumps(manifest, sort_keys=True), run_id),
+        )
     with _connect(db_path) as conn:
         trades = [
             dict(r)
@@ -407,12 +435,32 @@ def run_portfolio(
     }
 
 
-def export_result(result, directory):
+RESULT_FILES = (
+    "manifest.json",
+    "bars.json",
+    "bars.meta.json",
+    "metrics.json",
+    "trades.json",
+    "cashflows.json",
+    "accounting.json",
+    "report.txt",
+)
+
+
+def check_output_directory(directory):
+    """Raise before any work is done if an export would replace existing files."""
     path = Path(directory)
-    if (path / "manifest.json").exists():
+    if path.exists() and not path.is_dir():
+        raise ValueError(f"Output is not a directory: {path}")
+    if any((path / name).exists() for name in RESULT_FILES):
         raise ValueError(
             "Refusing to overwrite a saved result directory; choose a new output directory"
         )
+
+
+def export_result(result, directory):
+    check_output_directory(directory)
+    path = Path(directory)
     path.mkdir(parents=True, exist_ok=True)
     (path / "bars.json").write_text(
         json.dumps(result["dataset"], sort_keys=True, separators=(",", ":")) + "\n"
@@ -495,10 +543,18 @@ def main():
     parser.add_argument("--output", default="research-output")
     parser.add_argument("--db", default=config.BACKTEST_DB_PATH)
     args = parser.parse_args()
+    try:
+        check_output_directory(args.output)
+    except ValueError as exc:
+        parser.error(str(exc))
     if args.dataset:
         bars = {
             s: pd.DataFrame(rows) for s, rows in json.loads(Path(args.dataset).read_text()).items()
         }
+        try:
+            check_replayable(bars)
+        except ValueError as exc:
+            parser.error(f"--dataset: {exc}")
         meta = Path(args.dataset).with_suffix(".meta.json")
         feed = json.loads(meta.read_text())["feed"] if meta.exists() else "saved:unknown provenance"
     else:
@@ -512,6 +568,7 @@ def main():
     )
     export_result(result, args.output)
     print(format_report(result["metrics"]))
+    print(f"Feed: {feed}")
     print(f"Artifacts: {args.output}; run: {result['run_id']}")
 
 
