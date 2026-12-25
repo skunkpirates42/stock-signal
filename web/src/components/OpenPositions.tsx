@@ -15,7 +15,7 @@ export interface OpenPositionsProps {
   isCurrent?: boolean;
   /** Shares the broker reported for tickers without an open position in the journal. */
   unlistedHoldings?: { account: string; observedAt: string | null; shares: [string, number][] };
-  /** Paper accounts with open positions that the selected account leaves out. */
+  /** Other paper accounts with holdings, by the journal or the broker, that the selected account leaves out. */
   otherAccounts?: string[];
 }
 
@@ -50,13 +50,13 @@ export default function OpenPositions({
           Paper account {unlistedHoldings.account} also held{" "}
           {unlistedHoldings.shares.map(([ticker, shares]) => `${shares} ${ticker}`).join(", ")} at
           the last broker observation ({formatTimestamp(unlistedHoldings.observedAt)}). The journal
-          has no open position for this.
+          links no open position to this account for them.
         </p>
       )}
       {otherAccounts.length > 0 && (
         <p className="positions-note">
-          The journal also has open positions of paper account {otherAccounts.join(", ")}. Select it
-          in the account details above.
+          Not shown: recorded holdings of paper account {otherAccounts.join(", ")}. Select it in the
+          account details above.
         </p>
       )}
       {positions.length === 0 ? (

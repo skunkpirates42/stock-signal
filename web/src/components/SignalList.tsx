@@ -5,7 +5,6 @@ import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, useTransition } from "react";
 import type { SignalSearchResult } from "@/lib/types";
 import type { SignalCriteria } from "@/lib/filters";
-import { formatRatio } from "@/lib/format";
 import { signalSearchHref, type SignalQuery } from "@/lib/signalSearch";
 import FilterBar from "@/components/FilterBar";
 import SignalRow from "@/components/SignalRow";
@@ -25,9 +24,9 @@ function shownCriteria(form: HTMLFormElement, current: SignalCriteria): SignalCr
     ticker: text("ticker"),
     from: text("from"),
     to: text("to"),
-    // The slider rounds an exact value from the address, which is not a change.
+    // The slider rounds an exact value from the address to its step of 0.01, which is no change.
     minConfidence:
-      formatRatio(minConfidence) === formatRatio(current.minConfidence ?? 0)
+      Math.abs(minConfidence - (current.minConfidence ?? 0)) < 0.006
         ? current.minConfidence
         : minConfidence,
     // The checkbox is disabled, and so not in the form data, while a direction is chosen.

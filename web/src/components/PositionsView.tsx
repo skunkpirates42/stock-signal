@@ -36,13 +36,15 @@ export default function PositionsView() {
       <OpenPositions
         positions={view.positions}
         now={now}
-        otherAccounts={[
-          ...new Set(
-            positionState.positions
-              .filter((position) => !view.positions.includes(position))
-              .map((position) => position.account ?? "unknown"),
-          ),
-        ]}
+        otherAccounts={view.accounts
+          .filter(
+            ({ account, broker_positions, journal_positions }) =>
+              account !== view.selectedAccount &&
+              [broker_positions, journal_positions].some((held) =>
+                Object.values(held ?? {}).some((shares) => shares !== 0),
+              ),
+          )
+          .map(({ account }) => account)}
         isCurrent={view.isPositionStateCurrent}
         unlistedHoldings={
           observed && {

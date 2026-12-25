@@ -100,14 +100,17 @@ describe("filters that were changed but not applied", () => {
     );
   });
 
-  it("are not invented for an address that the fields cannot show exactly", () => {
-    hydrate({ ...query, direction: "LONG", minConfidence: 0.625, hideWait: false }, () => {
+  it.each([
+    { exact: 0.625, slider: "0.63" },
+    { exact: 0.145, slider: "0.15" },
+  ])("are not invented when the slider shows $exact as $slider", ({ exact, slider }) => {
+    hydrate({ ...query, direction: "LONG", minConfidence: exact, hideWait: false }, () => {
       // A real slider rounds to its step, which jsdom does not do.
-      screen.getByLabelText<HTMLInputElement>(/^Min confidence/).value = "0.63";
+      screen.getByLabelText<HTMLInputElement>(/^Min confidence/).value = slider;
     });
     fireEvent.submit(document.querySelector("form")!);
     expect(push.mock.lastCall?.[0]).toBe(
-      "/signals?direction=LONG&min_confidence=0.625&include_wait=true",
+      `/signals?direction=LONG&min_confidence=${exact}&include_wait=true`,
     );
   });
 

@@ -19,7 +19,7 @@ function observedAccount(account: string): ExecutionAccount {
     heartbeat_at: new Date().toISOString(),
     worker_status: "running",
     broker_positions: {},
-    journal_positions: {},
+    journal_positions: { "paper-a": { SPY: 10 }, "paper-b": { QQQ: 10 } }[account] ?? {},
   };
 }
 
@@ -171,7 +171,7 @@ it("recovers from an initial failure and filters holdings when the selected acco
   fireEvent.change(screen.getByLabelText("Selected account"), { target: { value: "paper-b" } });
   expect(screen.getByText("QQQ")).toBeDefined();
   expect(screen.queryByText("SPY")).toBeNull();
-  expect(screen.getByText(/also has open positions of paper account paper-a\./)).toBeDefined();
+  expect(screen.getByText(/recorded holdings of paper account paper-a\./)).toBeDefined();
 
   fetchResponse.mockImplementation(async (url) =>
     url === "/api/position-state"
@@ -285,7 +285,7 @@ it("does not report an empty account while the broker holds shares or cannot be 
   state.accounts[0] = {
     ...state.accounts[0],
     mismatch: true,
-    broker_positions: { SPY: 25, QQQ: -3 },
+    broker_positions: { SPY: 25, QQQ: -3, IWM: 0 },
     journal_positions: {},
   };
   fetchResponse.mockImplementation(async () =>
@@ -294,7 +294,16 @@ it("does not report an empty account while the broker holds shares or cannot be 
   render(<PositionsView />);
   await advanceTime(0);
   const section = document.querySelector<HTMLElement>(".open-positions")!;
-  expect(section.textContent).toContain("paper-a also held 25 SPY, -3 QQQ");
+  expect(section.textContent).toContain("paper-a also held 25 SPY, -3 QQQ at");
+
+  // The broker alone knows what another account holds.
+  state.accounts.push({
+    ...observedAccount("paper-c"),
+    heartbeat_at: null,
+    broker_positions: { DIA: 5 },
+  });
+  await advanceTime(5000);
+  expect(section.textContent).toContain("recorded holdings of paper account paper-c.");
 
   // A holding that the journal knows, though with another quantity, has its own card.
   state.accounts[0].broker_positions = { SPY: 25 };
