@@ -16,10 +16,10 @@ describe("isProvisional", () => {
 });
 
 describe("sampleWarning", () => {
-  it("says no live trades have closed instead of counting zero", () => {
+  it("claims only that this view has no closed live trades, which a date filter can cause", () => {
     const warning = sampleWarning("live", 0, 0);
     expect(warning).toBe(
-      "No live trades have closed yet. The project's evaluation floor is 50 closed trades.",
+      "No closed live trades in this view. The project's evaluation floor is 50 closed trades.",
     );
     expect(warning).not.toMatch(/\b0\b/);
   });
@@ -38,17 +38,22 @@ describe("sampleWarning", () => {
     expect(sampleWarning("live", PROVISIONAL_FLOOR, PROVISIONAL_FLOOR)).toBeNull();
   });
 
-  it("says none of a blended view is live instead of counting zero", () => {
+  it("does not call trades of unknown source replay when none are live", () => {
     const warning = sampleWarning("all", 5221, 0);
     expect(warning).toBe(
-      "None of these 5221 closed trades are live. They are all backtest replay of a different period, not a live track record.",
+      "None of these 5221 closed trades are live. They are backtest replay of a different period or trades of unknown source, not a live track record.",
     );
   });
 
-  it("splits a blended view into live and backtest counts", () => {
+  it("splits a blended view into live trades and the rest", () => {
     expect(sampleWarning("all", 60, 15)).toBe(
-      "Only 15 of these 60 closed trades are live; the other 45 are backtest replay of a different period. These blended figures are not a live track record — switch to the live-only view above for the real sample.",
+      "Only 15 of these 60 closed trades are live; the other 45 are backtest replay of a different period or trades of unknown source. These blended figures are not a live track record — switch to the live-only view above for the real sample.",
     );
+  });
+
+  it("treats a blended view of live trades only like the live view", () => {
+    expect(sampleWarning("all", 12, 12)).toBe(sampleWarning("live", 12, 12));
+    expect(sampleWarning("all", PROVISIONAL_FLOOR, PROVISIONAL_FLOOR)).toBeNull();
   });
 
   it("has no warning for an empty blended view", () => {
