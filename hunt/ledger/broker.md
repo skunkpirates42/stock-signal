@@ -17,8 +17,8 @@
 
 ## Decisions for the owner
 
-- D1 An entry or exit whose submission got no answer (timeout, lost connection, 5xx) and that Alpaca does not know on lookup stays unresolved for good, stops all new entries and stops exits of that ticker until someone edits the database. Options: keep it; or call it rejected once lookups by client ID have answered 404 for several minutes. `docs/correctness-implementation.md` asks for the current behavior. Recommendation: the second, with 5 minutes, and never resend.
-- D2 When both bracket legs end without a fill (canceled at Alpaca, expired after 90 days, or an entry canceled after a partial fill), the position stays open without a stop and new entries stop. Bars do not trigger an exit, because the bracket still counts as present. Options: keep it and wait for the owner; or let a bar that touches stop or target send a market exit once both legs are confirmed terminal. Recommendation: the second.
+- D1 An entry or exit whose submission got no answer (timeout, lost connection, 5xx) and that Alpaca does not know on lookup stays unresolved for good, stops all new entries and stops exits of that ticker until someone edits the database. Options: keep it; or call it rejected once lookups by client ID have answered 404 for several minutes. `docs/correctness-implementation.md` asks for the current behavior. Recommendation: the second, with 5 minutes, and never resend. ANSWER: call it rejected once lookups by client ID have answered 404 for 5 minutes, and never resend.
+- D2 When both bracket legs end without a fill (canceled at Alpaca, expired after 90 days, or an entry canceled after a partial fill), the position stays open without a stop and new entries stop. Bars do not trigger an exit, because the bracket still counts as present. Options: keep it and wait for the owner; or let a bar that touches stop or target send a market exit once both legs are confirmed terminal. Recommendation: the second. ANSWER: let a bar that touches stop or target send a market exit once both bracket legs are confirmed terminal.
 
 ## Settled
 

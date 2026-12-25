@@ -15,9 +15,9 @@
 
 ## Decisions for the owner
 
-- D1 With a "Closed from" date, should equity start at $100,000 or at $100,000 plus the P&L closed before that date? Today it is always $100,000, so the curve and the drawdown percentage ignore earlier results. Recommendation: include the earlier P&L; needs a change in `dashboard/app.py` too (flow-pnl).
-- D2 The drawdown tile shows the largest dollar fall and the largest percentage fall, which can be two different falls, while its definition says the percentage is measured from that same high point. Options: change the wording, or the number. Recommendation: keep the numbers, change the wording in `web/src/lib/metricDefinitions.ts`.
-- D3 Overview adds local and Alpaca accounts into one curve on one $100,000 base; `report.py` now separates them. Options: keep, or separate by account. Recommendation: separate, or let the user pick the account.
+- D1 With a "Closed from" date, should equity start at $100,000 or at $100,000 plus the P&L closed before that date? Today it is always $100,000, so the curve and the drawdown percentage ignore earlier results. Recommendation: include the earlier P&L; needs a change in `dashboard/app.py` too (flow-pnl). ANSWER: start equity at $100,000 plus the P&L closed before the date.
+- D2 The drawdown tile shows the largest dollar fall and the largest percentage fall, which can be two different falls, while its definition says the percentage is measured from that same high point. Options: change the wording, or the number. Recommendation: keep the numbers, change the wording in `web/src/lib/metricDefinitions.ts`. ANSWER: keep the numbers, change the wording in web/src/lib/metricDefinitions.ts.
+- D3 Overview adds local and Alpaca accounts into one curve on one $100,000 base; `report.py` now separates them. Options: keep, or separate by account. Recommendation: separate, or let the user pick the account. ANSWER: separate by account, or let the user pick the account.
 
 ## Settled
 
