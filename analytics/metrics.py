@@ -167,17 +167,23 @@ def load_closed_trades(
     from db.logger import scope_sql
 
     clauses, params = scope_sql(source, backend, account, "t.")
-    close_day = "substr(COALESCE(t.exit_at,t.closed_at),1,10)"
-    # Open trades have no close date and stay in every window as current state.
+    closed = "COALESCE(t.exit_at,t.closed_at)"
+    close_day = f"substr({closed},1,10)"
+    # Open trades are current state and stay in every window. A partial broker exit gives
+    # one an exit_at, so the outcome decides, not the missing date.
+    still_open = f"t.outcome='OPEN' OR {closed} IS NULL"
     if closed_from:
-        clauses.append(f"(COALESCE(t.exit_at,t.closed_at) IS NULL OR {close_day} >= ?)")
+        clauses.append(f"({still_open} OR {close_day} >= ?)")
         params.append(closed_from)
     if closed_to:
-        clauses.append(f"(COALESCE(t.exit_at,t.closed_at) IS NULL OR {close_day} <= ?)")
+        clauses.append(f"({still_open} OR {close_day} <= ?)")
         params.append(closed_to)
     if clauses:
         sql += " WHERE " + " AND ".join(clauses)
-    sql += " ORDER BY COALESCE(t.exit_at,t.closed_at) IS NULL, COALESCE(t.exit_at,t.closed_at), t.ticker, t.id"
+    # Local fills are journaled as "...T14:00", Alpaca fills as "... 14:00". As text every
+    # Alpaca exit would sort before every local exit of the same day.
+    at = f"julianday({closed})"
+    sql += f" ORDER BY {at} IS NULL, {at}, {closed}, t.ticker, t.id"
     rows = conn.execute(sql, params).fetchall()
     conn.close()
     return [dict(r) for r in rows]
