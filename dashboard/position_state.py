@@ -38,6 +38,19 @@ def provenance(row):
     return "Unknown provenance"
 
 
+def remaining_shares(position):
+    """A mapped legacy trade has no remaining quantity; it still holds its original shares."""
+    remaining = position.get("remaining_shares")
+    return remaining if remaining is not None else position.get("shares") or 0
+
+
+def latest_per_account(rows):
+    kept = {}
+    for row in rows:
+        kept.setdefault(row["account"], []).append(row)
+    return [row for group in kept.values() for row in group[:RECENT_PER_SCOPE]]
+
+
 def order_view(row):
     if not row:
         return None
@@ -166,7 +179,7 @@ def position_state(db_path, at=None):
         ]
         expected = {}
         for p in scoped:
-            expected[p["ticker"]] = expected.get(p["ticker"], 0) + (p["remaining_shares"] or 0) * (
+            expected[p["ticker"]] = expected.get(p["ticker"], 0) + remaining_shares(p) * (
                 1 if p["direction"] == "LONG" else -1
             )
         actual = (

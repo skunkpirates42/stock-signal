@@ -257,3 +257,11 @@ def test_observation_written_while_the_read_waits_is_fresh(journal):
     reader.join(timeout=30)
     assert results[0]["accounts"][0]["status"] == "observed"
     assert results[0]["positions"][0]["execution"]["protection"] == "confirmed"
+
+
+def test_mapped_legacy_position_counts_its_original_shares(journal):
+    with _connect(journal) as conn:
+        conn.execute("UPDATE trades SET remaining_shares=NULL")
+    account = position_state(journal)["accounts"][0]
+    assert account["journal_positions"] == {"SPY": 10}
+    assert account["mismatch"] is False
