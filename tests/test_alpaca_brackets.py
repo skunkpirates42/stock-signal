@@ -5,7 +5,7 @@ from types import SimpleNamespace as NS
 import pytest
 
 from db.logger import _connect
-from tests.test_alpaca_broker import LONG, FakeClient
+from tests.test_alpaca_broker import LONG, FakeClient, api_error
 from trades.alpaca_broker import AlpacaBroker
 
 
@@ -350,3 +350,67 @@ def test_session_flatten_resolves_lost_entry_response_without_resubmitting(tmp_p
     trader.tick("2026-10-28T19:56:01Z")
     assert len(c.submitted) == 1 and c.submitted[0] in c.cancels
     assert not b.has_open("NVDA")
+
+
+def _hold(c, b, *tickers):
+    for ticker in tickers:
+        b.open_position({**LONG, "ticker": ticker}, 0)
+    assert b.reconcile()
+
+
+def _flatten(c, b, monkeypatch, ticks=4):
+    import config
+    from live.trader import LiveTrader
+
+    monkeypatch.setattr(config, "SESSION_POLICY", "flatten")
+    trader = LiveTrader(["AAPL", "MSFT", "NVDA"], b.db_path, broker=b)
+    for second in range(ticks):
+        trader.tick(f"2026-10-28T19:56:{second * 5:02d}Z")
+
+
+def test_flatten_exits_a_position_while_another_order_is_unresolved(tmp_path, monkeypatch):
+    c = BracketClient()
+    b = AlpacaBroker(client=c, db_path=str(tmp_path / "flatten.db"))
+    _hold(c, b, "NVDA", "MSFT")
+    c.fail = "before"
+    b.open_position({**LONG, "ticker": "AAPL"}, 0)
+    c.fail = None
+    _flatten(c, b, monkeypatch)
+    assert not b.open_positions and not c.get_all_positions()
+    assert len(c.submitted) == 4  # two entries, one exit each
+    assert b.blocked  # the unknown AAPL order still stops new entries
+
+
+def test_flatten_keeps_protection_when_exposure_is_not_confirmed(tmp_path, monkeypatch):
+    c = BracketClient()
+    b = AlpacaBroker(client=c, db_path=str(tmp_path / "flatten.db"))
+    _hold(c, b, "NVDA", "MSFT")
+    c.positions["NVDA"] = 60  # 40 shares sold by hand
+    _flatten(c, b, monkeypatch)
+    assert set(b.open_positions) == {"NVDA"}
+    parent = c.submitted[0]
+    assert {c.orders[parent + leg].status for leg in ("-limit", "-stop")} == {"new"}
+    assert c.positions == {"NVDA": 60, "MSFT": 0}
+
+
+def test_flatten_retries_an_exit_the_broker_refused(tmp_path, monkeypatch):
+    c, b = setup(tmp_path)
+    _flatten(c, b, monkeypatch, ticks=1)  # both legs canceled
+    c.fail = api_error(403, "insufficient qty available for order")
+    _flatten(c, b, monkeypatch, ticks=1)
+    assert b.open_positions["NVDA"]["remaining_shares"] == 100
+    c.fail = None
+    _flatten(c, b, monkeypatch, ticks=2)
+    assert not b.open_positions and not c.get_all_positions()
+    assert len(c.submitted) == 2
+
+
+def test_flatten_keeps_protection_when_positions_become_unreadable(tmp_path, monkeypatch):
+    c, b = setup(tmp_path)
+    assert b.reconcile()  # exposure was confirmed before the outage
+    c.fail = "positions"
+    _flatten(c, b, monkeypatch, ticks=2)
+    assert not c.cancels
+    c.fail = None
+    _flatten(c, b, monkeypatch)
+    assert not b.open_positions and len(c.submitted) == 2
