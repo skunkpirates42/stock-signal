@@ -33,9 +33,11 @@ from .replay_catalog import COST_PROFILES, ROOT
 from .replay_child import CREDENTIAL_NAME_WORDS, EXIT_INPUT_UNAVAILABLE, EXIT_VALIDATION_FAILED
 
 CHILD_COMMAND = (sys.executable, "-E", "-s", "-m", "demo.replay_child")
-# These shape the strategy fingerprint, so the child must see the server's values to
-# rebuild the same strategy_version. Credentials and everything else stay behind.
-PASSED_ENVIRONMENT = ("PATH", "LANG", "SESSION_POLICY", "BAR_LATENESS_SECONDS", "ACCOUNT_NAMESPACE")
+# Credentials and everything else stay behind.
+PASSED_ENVIRONMENT = ("PATH", "LANG")
+# These shape the strategy fingerprint. The worker runs in its own terminal and can hold other
+# values than the server that queued the run, so the child gets the ones recorded with it.
+STRATEGY_ENVIRONMENT = ("SESSION_POLICY", "BAR_LATENESS_SECONDS", "ACCOUNT_NAMESPACE")
 PUBLISHED_FILES = (
     "manifest.json",
     "metrics.json",
@@ -272,6 +274,8 @@ class DemoWorker:
 
     def _child_environment(self, job: ClaimedJob, attempt_dir: Path) -> Dict[str, str]:
         environment = {name: os.environ[name] for name in PASSED_ENVIRONMENT if name in os.environ}
+        queued_settings = job.strategy_configuration["configuration"]
+        environment.update({name: str(queued_settings[name]) for name in STRATEGY_ENVIRONMENT})
         environment.update(COST_PROFILES[job.request["cost_profile_id"]].child_environment())
         environment.update(
             BROKER="local",

@@ -3,7 +3,7 @@
 import researchStyles from "@/styles/research.module.css";
 import runsStyles from "@/styles/runs.module.css";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import type { ReplayCatalog } from "@/lib/jobs/contracts";
 import { queueReplayRun } from "@/lib/runRequests";
@@ -19,6 +19,26 @@ export default function RunForm({ catalog }: { catalog: ReplayCatalog }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const key = useRef<string | null>(null);
+  const datasetSelect = useRef<HTMLSelectElement>(null);
+  const windowSelect = useRef<HTMLSelectElement>(null);
+  const costSelect = useRef<HTMLSelectElement>(null);
+
+  // A browser restoring the page, or a quick user, can change the lists before React listens.
+  // React keeps what they show, so take it over; otherwise another replay than shown is queued.
+  useEffect(() => {
+    const shown = datasets.find((item) => item.id === datasetSelect.current?.value);
+    if (!shown) return;
+    const shownWindow = windowSelect.current?.value;
+    const shownCost = costSelect.current?.value;
+    setDatasetId(shown.id);
+    setWindowId(
+      (shown.windows.find((item) => item.id === shownWindow) ?? shown.windows[0])?.id ?? "",
+    );
+    setCostId(
+      shown.cost_profile_ids.find((id) => id === shownCost) ?? shown.cost_profile_ids[0] ?? "",
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only the first render can differ
+  }, []);
 
   function resetKey() {
     key.current = null;
@@ -48,7 +68,7 @@ export default function RunForm({ catalog }: { catalog: ReplayCatalog }) {
   }
 
   return (
-    <form className={`card ${runsStyles["run-form"]}`} onSubmit={submit}>
+    <form className={`card ${runsStyles["run-form"]}`} autoComplete="off" onSubmit={submit}>
       <h2>Approved historical replay</h2>
       <p className="card-note">
         The strategy is fixed. Choices below come from the local approved catalog. A worker must be
@@ -63,6 +83,7 @@ export default function RunForm({ catalog }: { catalog: ReplayCatalog }) {
           <label htmlFor="dataset">Dataset</label>
           <select
             id="dataset"
+            ref={datasetSelect}
             value={datasetId}
             disabled={!datasets.length || busy}
             onChange={(event) => {
@@ -84,6 +105,7 @@ export default function RunForm({ catalog }: { catalog: ReplayCatalog }) {
           <label htmlFor="window">Window</label>
           <select
             id="window"
+            ref={windowSelect}
             value={windowId}
             disabled={!dataset || busy}
             onChange={(event) => {
@@ -102,6 +124,7 @@ export default function RunForm({ catalog }: { catalog: ReplayCatalog }) {
           <label htmlFor="cost">Cost scenario</label>
           <select
             id="cost"
+            ref={costSelect}
             value={costId}
             disabled={!dataset || busy}
             onChange={(event) => {
