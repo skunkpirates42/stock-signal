@@ -18,7 +18,13 @@ from flask import Flask, Response, abort, jsonify, render_template, request
 
 import config
 from alerts.feed import build_alert_events
-from analytics.metrics import compute_metrics, equity_curve, load_closed_trades
+from analytics.metrics import (
+    compute_metrics,
+    equity_curve,
+    load_closed_trades,
+    load_portfolios,
+    starting_equity,
+)
 from dashboard.position_state import position_state
 from dashboard.prices import MarketStatus, PositionPrices
 from dashboard.signal_search import SignalSearch, search_signals
@@ -140,17 +146,19 @@ def create_app(
 
     @app.route("/api/metrics")
     def api_metrics():
+        scope = {name: request.args.get(name) for name in ("source", "backend", "account")}
+        closed_from = _date_param("from")
         trades = load_closed_trades(
-            _db(),
-            source=request.args.get("source"),
-            backend=request.args.get("backend"),
-            account=request.args.get("account"),
-            closed_from=_date_param("from"),
-            closed_to=_date_param("to"),
+            _db(), **scope, closed_from=closed_from, closed_to=_date_param("to")
         )
-        m = compute_metrics(trades)
-        m["equity"] = equity_curve(trades)
+        start = starting_equity(_db(), **scope, closed_from=closed_from)
+        m = compute_metrics(trades, start)
+        m["equity"] = equity_curve(trades, start)
         return jsonify(m)
+
+    @app.route("/api/portfolios")
+    def api_portfolios():
+        return jsonify(load_portfolios(_db(), request.args.get("source")))
 
     @app.route("/api/trades")
     def api_trades():
