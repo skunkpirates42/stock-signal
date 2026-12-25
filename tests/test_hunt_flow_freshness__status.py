@@ -1,0 +1,76 @@
+"""What the status line is told while the engine beats but its market data does not arrive."""
+
+import pandas as pd
+import pytest
+
+from dashboard.app import create_app
+from data.sessions import utc
+from live.trader import LiveTrader
+
+
+@pytest.fixture
+def trader(tmp_path):
+    return LiveTrader(["AAA", "BBB"], str(tmp_path / "journal.db"))
+
+
+def reported(trader):
+    """The engine's row as the web app reads it."""
+    (row,) = create_app(trader.db_path).test_client().get("/api/status").json["runtime"]
+    return row
+
+
+def minutes(trader, start, count, symbols=("AAA", "BBB")):
+    for i in range(count):
+        for symbol in symbols:
+            ts = utc(start) + pd.Timedelta(minutes=i)
+            trader.on_minute_bar(symbol, ts, 100, 101, 99, 100, 10)
+
+
+def test_silent_stream_is_reported_until_bars_return(trader):
+    trader.tick("2026-06-10T13:00Z")
+    minutes(trader, "2026-06-10T13:30Z", 5)
+    trader.tick("2026-06-10T13:35:36Z")
+    assert reported(trader)["status"] == "running"
+    trader.tick("2026-06-10T14:35Z")
+    row = reported(trader)
+    assert row["status"] == "no data"
+    assert "2026-06-10 13:35 UTC" in row["detail"]
+    minutes(trader, "2026-06-10T14:35Z", 5)
+    trader.tick("2026-06-10T14:40:36Z")
+    assert reported(trader)["status"] == "running"
+
+
+def test_stream_that_never_delivers_is_reported(trader):
+    trader.tick("2026-06-10T14:00Z")
+    assert reported(trader)["status"] == "running"
+    trader.tick("2026-06-10T14:10Z")
+    assert reported(trader)["status"] == "no data"
+
+
+def test_silence_counts_only_during_the_session(trader):
+    minutes(trader, "2026-06-10T19:55Z", 5)
+    for quiet in (
+        "2026-06-10T20:00:36Z",
+        "2026-06-10T23:00Z",  # evening
+        "2026-06-11T13:29Z",  # before the open
+        "2026-06-11T13:32Z",  # the first bars are still on their way
+        "2026-06-13T15:00Z",  # Saturday
+    ):
+        trader.tick(quiet)
+        assert reported(trader)["status"] == "running", quiet
+
+
+def test_stream_lost_before_the_close_is_still_reported_in_the_evening(trader):
+    minutes(trader, "2026-06-10T18:00Z", 5)
+    trader.tick("2026-06-10T18:05:36Z")
+    trader.tick("2026-06-10T23:00Z")
+    assert reported(trader)["status"] == "no data"
+
+
+def test_missing_minutes_do_not_hide_a_blocked_engine(trader):
+    trader.broker.blocked = "Legacy open positions have unknown execution scope"
+    minutes(trader, "2026-06-10T14:00Z", 4)
+    minutes(trader, "2026-06-10T14:05Z", 1)  # closes the incomplete bucket before a heartbeat
+    row = reported(trader)
+    assert row["status"] == "blocked"
+    assert "Legacy" in row["detail"]

@@ -79,6 +79,7 @@ class LiveTrader:
         self.pending = {}
         self.ready = {}
         self.incomplete = set()  # symbols whose latest bucket was dropped or absent
+        self.first_tick = None
         self.processed = {}
         self.unfilled_restart_gaps = set()
         self.watermark = None
@@ -324,7 +325,7 @@ class LiveTrader:
                 minutes=len(b["minutes"]),
             )
             self.incomplete.add(symbol)
-            detail = self.worker_error_detail
+            detail = self.worker_error_detail or self.broker.blocked
             set_status(
                 self.scope,
                 "blocked" if detail else self._data_status,
@@ -435,12 +436,32 @@ class LiveTrader:
             return
         detail = self.worker_error_detail or self.broker.blocked
         self._log_execution_state_change("blocked" if detail else "running", detail)
+        silent_since = self._silent_since(ts)
+        silence = silent_since and f"No market data since {silent_since:%Y-%m-%d %H:%M} UTC"
         set_status(
             self.scope,
-            "blocked" if detail else self._data_status,
-            detail or self._incomplete_detail or "Worker heartbeat; data freshness is separate",
+            "blocked" if detail else "no data" if silence else self._data_status,
+            detail
+            or silence
+            or self._incomplete_detail
+            or "Worker heartbeat; data freshness is separate",
             db_path=self.db_path,
         )
+
+    def _silent_since(self, at):
+        """Start of a silence, over all symbols, in which a five-minute bar should have arrived.
+
+        Session time only; a silence that lasts until the close stays reported after it.
+        """
+        self.first_tick = self.first_tick or at
+        session = session_bounds(at)
+        if not session:
+            return None
+        opened, closed = session
+        since = max(opened, self.first_tick)
+        if self.last_minute:
+            since = max(since, max(self.last_minute.values()) + pd.Timedelta(minutes=1))
+        return since if self._bucket_overdue(since, min(at, closed)) else None
 
     @property
     def _data_status(self):
