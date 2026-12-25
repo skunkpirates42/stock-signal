@@ -27,7 +27,8 @@ export function getMetrics(source?: string, filter: MetricsFilter = {}) {
   const params = dateRangeQuery(filter);
   if (source) params.set("source", source);
   if (filter.backend) params.set("backend", filter.backend);
-  if (filter.account) params.set("account", filter.account);
+  // A blank account name is an account too; without the parameter Flask adds all accounts up.
+  if (filter.account !== undefined) params.set("account", filter.account);
   const query = params.size ? `?${params}` : "";
   return get(`/api/metrics${query}`, readMetrics);
 }

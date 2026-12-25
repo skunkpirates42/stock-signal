@@ -38,7 +38,8 @@ export function portfolioLabel({ source, backend, account, n_closed }: Portfolio
         ? "Local simulator"
         : (backend ?? "Unknown engine");
   const origin = source === "live" ? "" : source === "backtest" ? "Replay · " : "Unknown source · ";
-  return `${origin}${engine} · ${account ?? "unknown account"} (${n_closed} closed)`;
+  const owner = account === "" ? "blank account" : (account ?? "unknown account");
+  return `${origin}${engine} · ${owner} (${n_closed} closed)`;
 }
 
 // Every account has its own capital, so the live view always shows one of them: the requested

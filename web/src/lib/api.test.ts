@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { getMetrics } from "./api";
 import { READ_TIMEOUT_MS } from "./backend";
+import { portfolioFilter, portfolioLabel, type Portfolio } from "./portfolio";
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -25,4 +26,18 @@ it("rejects instead of hanging when Flask never responds", async () => {
 
   await expect(metrics).rejects.toMatchObject({ name: "TimeoutError" });
   expect(timeoutSpy).toHaveBeenCalledWith(READ_TIMEOUT_MS);
+});
+
+// Trades saved under a blank ACCOUNT_NAMESPACE stay in the journal with an empty account name.
+it("asks for the trades of a blank account only, not for those of every account", async () => {
+  const requested = vi.fn<(url: string) => Promise<Response>>(async () => Response.json({}));
+  vi.stubGlobal("fetch", requested);
+  const blank: Portfolio = { source: "live", backend: "local", account: "", n_closed: 1 };
+
+  const { source, ...filter } = portfolioFilter(blank);
+  await expect(getMetrics(source, filter)).rejects.toThrow("expected");
+
+  const query = new URL(requested.mock.calls[0][0]).searchParams;
+  expect(query.get("account")).toBe("");
+  expect(portfolioLabel(blank)).toBe("Local simulator · blank account (1 closed)");
 });
