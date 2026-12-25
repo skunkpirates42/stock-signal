@@ -34,7 +34,8 @@ PHASES = ("validating", "replaying", "exporting", "verifying")
 # Summaries are fixed per code so no worker text (paths, tracebacks, credentials) can
 # reach the API. Details belong in a private, sanitized log artifact.
 FAILURE_SUMMARIES = {
-    "validation_failed": "The run request no longer passes validation.",
+    "validation_failed": "The code, settings or dataset no longer match the queued run. "
+    "Restart the dashboard and the worker, then queue it again.",
     "input_unavailable": "The approved dataset could not be read.",
     "timeout": "The replay exceeded its time limit.",
     "worker_lost": "The worker stopped reporting before the run finished.",
