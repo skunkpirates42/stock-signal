@@ -75,6 +75,7 @@ class LiveTrader:
         self.last_closed = {}
         self.pending = {}
         self.ready = {}
+        self.incomplete = set()  # symbols whose latest bucket was dropped or absent
         self.processed = {}
         self.watermark = None
         self.worker_error = None
@@ -225,11 +226,12 @@ class LiveTrader:
                 bar_at=b["start"].isoformat(),
                 minutes=len(b["minutes"]),
             )
+            self.incomplete.add(symbol)
             detail = self.worker_error_detail
             set_status(
                 self.scope,
-                "blocked" if detail else "incomplete",
-                detail or f"{symbol}: incomplete five-minute bucket",
+                "blocked" if detail else self._data_status,
+                detail or self._incomplete_detail,
                 b["start"],
                 self.db_path,
             )
@@ -248,7 +250,9 @@ class LiveTrader:
         for ts in sorted(list(self.ready)):
             overdue = force or (at is not None and self._bucket_overdue(ts, at))
             if overdue or set(self.ready[ts]) == set(self.symbols):
-                self.process_batch(self.ready.pop(ts))
+                batch = self.ready.pop(ts)
+                self.incomplete.update(set(self.symbols) - set(batch))
+                self.process_batch(batch)
             else:
                 break
 
@@ -335,10 +339,20 @@ class LiveTrader:
         self._log_execution_state_change("blocked" if detail else "running", detail)
         set_status(
             self.scope,
-            "blocked" if detail else "running",
-            detail or "Worker heartbeat; data freshness is separate",
+            "blocked" if detail else self._data_status,
+            detail or self._incomplete_detail or "Worker heartbeat; data freshness is separate",
             db_path=self.db_path,
         )
+
+    @property
+    def _data_status(self):
+        return "incomplete" if self.incomplete else "running"
+
+    @property
+    def _incomplete_detail(self):
+        if not self.incomplete:
+            return ""
+        return f"{', '.join(sorted(self.incomplete))}: incomplete five-minute bucket"
 
     def _log_execution_state_change(self, status, detail):
         # Reasons embed exception text (object addresses, counts) that changes every
@@ -425,6 +439,7 @@ class LiveTrader:
         decision_at = ts + pd.Timedelta(minutes=5)
         for s, bar in sorted(bars.items()):
             self.processed[s] = ts
+            self.incomplete.discard(s)
             self.windows[s].append({**bar, "timestamp": ts})
             self.bar_count[s] += 1
         if self.evaluation_start is not None and ts < self.evaluation_start:
@@ -598,7 +613,11 @@ class LiveTrader:
         ) or self.broker.blocked
         self._log_execution_state_change("blocked" if detail else "running", detail)
         set_status(
-            self.scope, "blocked" if detail else "running", detail or "", decision_at, self.db_path
+            self.scope,
+            "blocked" if detail else self._data_status,
+            detail or self._incomplete_detail,
+            decision_at,
+            self.db_path,
         )
         if not self.worker_recovery_required:
             self.worker_error = None

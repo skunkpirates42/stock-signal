@@ -210,3 +210,18 @@ def test_failing_heartbeat_keeps_its_interval(tmp_path):
     trader.tick = fail
     run_briefly(TradingWorker(trader), 1.5)
     assert len(calls) == 1
+
+
+def test_missing_minutes_stay_visible_until_the_symbol_completes_a_bar(tmp_path):
+    trader = LiveTrader(["AAA", "BBB", "CCC"], str(tmp_path / "worker.db"))
+    minute_bars(trader, "2026-06-10T14:00Z", 5, "AAA")
+    minute_bars(trader, "2026-06-10T14:00Z", 4, "BBB")  # CCC sent nothing at all
+    trader.tick("2026-06-10T14:05:36Z")
+    trader.tick("2026-06-10T14:05:41Z")
+    row = status(trader)
+    assert row["status"] == "incomplete"
+    assert "BBB" in row["detail"] and "CCC" in row["detail"] and "AAA" not in row["detail"]
+    for symbol in trader.symbols:
+        minute_bars(trader, "2026-06-10T14:05Z", 5, symbol)
+    trader.tick("2026-06-10T14:10:36Z")
+    assert status(trader)["status"] == "running"
