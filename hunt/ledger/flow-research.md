@@ -32,4 +32,4 @@
 
 ## Rounds
 
-- r1 2026-12-25: fixed 3, parked 1, handed over 0, dropped 2. Two owner decisions. Three comparisons went through review, import, API and Chromium; every artifact link opened. Marked P&L of a second, 13-session invented dataset equals a separate calculation from its trades. An independent review found that slash dates still failed; corrected. Not checked: the two real v2 bundles and real market data, a review with cash flows, browsers other than Chromium.
+- r1 2026-12-25: fixed 3, parked 1, handed over 0, dropped 2. Two owner decisions. Three comparisons went through review, import, API and the list in Chromium; one saved result and its 12 artifact links were opened. Marked P&L of a second, 13-session invented dataset equals a separate calculation from its trades. An independent review found that slash dates still failed; corrected. Not checked: the two real v2 bundles and real market data, a review with cash flows, browsers other than Chromium.
