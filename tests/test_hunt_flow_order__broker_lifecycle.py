@@ -1,10 +1,13 @@
 """Broker answers in the order a real account can give them: signal, order, fills, restart."""
 
+from datetime import datetime, timezone
+
 import pytest
 
+from dashboard.position_state import position_state
 from db.logger import _connect, init_db
 from scripts.tag_existing_sources import tag
-from tests.test_alpaca_brackets import BracketClient
+from tests.test_alpaca_brackets import BracketClient, setup
 from tests.test_alpaca_broker import LONG
 from trades.alpaca_broker import AlpacaBroker
 
@@ -75,3 +78,25 @@ def test_mapped_legacy_position_closes_through_the_broker(tmp_path, held, blocke
         trade = dict(conn.execute("SELECT * FROM trades").fetchone())
     assert (trade["outcome"], trade["pnl"], trade["remaining_shares"]) == ("LOSS", -20, 0)
     assert trade["elapsed_seconds"] is None
+
+
+def test_exit_fill_keeps_its_time_while_the_rest_of_the_order_works(tmp_path, monkeypatch):
+    clock = iter(f"2026-03-10T{15 + n // 60}:{n % 60:02d}:00+00:00" for n in range(300))
+    monkeypatch.setattr("trades.alpaca_broker.now", lambda: next(clock))
+    c, b = setup(tmp_path)
+    target = c.submitted[0] + "-limit"
+    c.fill(target, 40, 104, "partially_filled")
+    c.orders[c.submitted[0] + "-stop"].qty = 60
+    b.reconcile()
+    first = position_state(b.db_path)["exit_fills"][0]
+    assert first["filled_at"] >= "2026-03-10T15"
+
+    AlpacaBroker(client=c, db_path=b.db_path).reconcile()
+    later = position_state(b.db_path)["exit_fills"][0]
+    assert later["filled_at"] == first["filled_at"] < later["updated_at"]
+
+    c.fill(target, 100, 104)
+    c.orders[target].filled_at = datetime(2026, 3, 10, 14, 30, tzinfo=timezone.utc)
+    b.reconcile()  # The stream was down when the rest filled; the broker knows the time.
+    done = position_state(b.db_path)["exit_fills"][0]
+    assert done["filled_at"] == "2026-03-10T14:30:00+00:00"

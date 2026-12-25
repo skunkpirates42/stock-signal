@@ -51,6 +51,12 @@ def latest_per_account(rows):
     return [row for group in kept.values() for row in group[:RECENT_PER_SCOPE]]
 
 
+def filled_at(order):
+    """Time of the last fill; without one, only a finished order is no longer rewritten."""
+    known = payload(order).get("filled_at")
+    return known or (order["updated_at"] if order["state"] in TERMINAL_ORDER_STATES else None)
+
+
 def order_view(row):
     if not row:
         return None
@@ -257,11 +263,18 @@ def position_state(db_path, at=None):
         and o["state"] not in TERMINAL_ORDER_STATES
     ]
     fills = [
-        {**order_view(o), "account": o["account"], "reason": payload(o).get("exit_reason")}
+        {
+            **order_view(o),
+            "account": o["account"],
+            "reason": payload(o).get("exit_reason"),
+            "filled_at": filled_at(o),
+        }
         for o in latest_per_account(
-            o
-            for o in sorted(orders, key=lambda o: o["updated_at"] or "", reverse=True)
-            if o["filled_qty"] and o["purpose"] == "exit"
+            sorted(
+                (o for o in orders if o["filled_qty"] and o["purpose"] == "exit"),
+                key=lambda o: filled_at(o) or o["updated_at"] or "",
+                reverse=True,
+            )
         )
     ]
     return {

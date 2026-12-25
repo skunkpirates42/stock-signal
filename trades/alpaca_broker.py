@@ -318,6 +318,8 @@ class AlpacaBroker:
             if qty > row["applied_qty"]:
                 if price is None:
                     raise ValueError("Filled quantity without confirmed price")
+                # updated_at moves with every later lookup, so it cannot tell when this happened.
+                payload["filled_at"] = fill_at
                 if row["purpose"] == "entry":
                     row["trade_id"] = self._apply_entry_fill(
                         conn, row, payload, qty, price, fill_at
