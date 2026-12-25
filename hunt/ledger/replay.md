@@ -28,7 +28,7 @@
 - S4 A replay started from another folder saved revision "unknown" or the commit of another repository, and staged edits counted as a clean tree. 22c234c, `test_manifest_revision_belongs_to_this_code_from_any_directory`.
 - S5 An interrupted replay left partial trades with nothing marking them (accounting/H2). 22c234c, `test_interrupted_replay_stays_marked_unfinished`.
 - S6 `backtest.py --output` below a file, or in a place without write access, ran the whole replay and then ended in a traceback without showing results. Sibling of S2: the check covered only occupied outputs. 2cd9eb8, `test_output_that_cannot_be_created_is_refused_before_the_replay`; the case of an existing read-only folder has no test, because root can always write.
-- S7 Symbols that could never trade (under 51 bars, or never a next bar in time) were passed over in silence, and a dataset of only such symbols ended with a plain "No closed trades yet". The terminal and `report.txt` now name them. Sibling of S3: they are named, not refused, because thin symbols are valid regime or gate inputs. d0d2a70, `test_symbols_that_can_never_trade_are_named`.
+- S7 Symbols that could never trade (under 51 bars, or never a next bar within ten minutes) were passed over in silence, and a dataset of only such symbols ended with a plain "No closed trades yet". The terminal and `report.txt` now name them. Sibling of S3: they are named, not refused, because thin symbols are valid regime or gate inputs. d0d2a70, corrected after the review; `test_symbols_that_can_never_trade_are_named`, `test_bars_before_the_evaluation_do_not_count_as_a_chance_to_trade`.
 - S8 With all cost rates at zero, the default, `report.txt` said "Costs are modeled" and the terminal said nothing about costs. Both now say that P&L is before any cost. Sibling of S3: an assumption behind the numbers was not shown. d0d2a70, `test_result_without_costs_does_not_claim_modeled_costs`.
 - S9 Costs, session policy, account name or bar count in the owner's `.env` made five backend tests fail, although nothing was broken. Sibling of S4: the caller's surroundings leaked into the outcome. `tests/conftest.py` now pins them. 528b052, `tests/test_hunt_replay__offline_env.py`.
 - replay/H1 was fixed by accounting (accounting/S4).
@@ -44,4 +44,4 @@
 ## Rounds
 
 - r1 2026-12-25: fixed 5, parked 0, handed over 2, dropped 1. One owner decision. Not checked: a dataset fetched from Alpaca, a run of several months, the browser pages.
-- r2 2026-12-25: fixed 4, parked 0, handed over 1, dropped 2. Lens: siblings of S1 to S5. No sibling of S5 found. Not checked: a dataset fetched from Alpaca, a run of several months, the browser pages.
+- r2 2026-12-25: fixed 4, parked 0, handed over 1, dropped 2. Lens: siblings of S1 to S5. No sibling of S5 found. An independent review found that the first form of S7 named symbols that do trade; corrected. Not checked: a dataset fetched from Alpaca, a run of several months, the browser pages.

@@ -24,7 +24,7 @@ from db.logger import (
     replay_connection,
     start_run,
 )
-from live.trader import LiveTrader
+from live.trader import MAX_ENTRY_DELAY, LiveTrader
 from trades.executor import PaperBroker
 
 
@@ -470,16 +470,23 @@ def result_notes(result):
         notes = ["Costs are modeled, not measured spread."]
     else:
         notes = ["Costs: none modeled; P&L is before any trading cost."]
-    # An entry needs a full window at the decision, then the very next bar to fill on.
+    # Mirrors the entry rule in LiveTrader.process_batch: decide on a full window, then fill
+    # at a bar of the same session that opens in time and is not the session's last.
     step, idle = pd.Timedelta(minutes=5), []
+    start = result["manifest"].get("evaluation_start")
     for symbol, rows in sorted(result["dataset"].items()):
         times = [utc(r["timestamp"]) for r in rows[config.WARMUP_BARS - 1 :]]
-        if not any(later - earlier == step for earlier, later in zip(times, times[1:])):
+        if start:
+            times = [t for t in times if t >= utc(start)]
+        if not any(
+            fill - (decided + step) <= MAX_ENTRY_DELAY and fill + step < session_bounds(decided)[1]
+            for decided, fill in zip(times, times[1:])
+        ):
             idle.append(symbol)
     if idle:
         notes.append(
             f"No trade was possible in {', '.join(idle)}: an entry needs {config.WARMUP_BARS} "
-            "bars and then a bar five minutes after the last of them."
+            "bars and then a bar at most ten minutes later in the same session."
         )
     return notes
 
