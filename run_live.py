@@ -11,6 +11,7 @@ arrive *after* a signal, so realized R:R will start to diverge from the theoreti
 """
 
 import logging
+import signal
 import sys
 
 import config
@@ -53,8 +54,14 @@ def on_event(kind: str, payload) -> None:
     notify_event(kind, payload)
 
 
+def _stop_on_terminate(*_) -> None:
+    # start-live.sh stops the engine with SIGTERM; take the same path as Ctrl-C.
+    raise KeyboardInterrupt
+
+
 def main() -> None:
     configure_logging("live")
+    signal.signal(signal.SIGTERM, _stop_on_terminate)
     if not using_alpaca():
         sys.exit("No Alpaca credentials in .env — set ALPACA_API_KEY / ALPACA_SECRET_KEY.")
 
@@ -99,6 +106,13 @@ def main() -> None:
     print("Seeded. Subscribing to 1-min IEX bars, aggregating to 5-min. Ctrl-C to stop.\n")
 
     worker = TradingWorker(trader)
+
+    def stop_worker_on_terminate(*_):
+        # The SDK may need 10 seconds to close its stream; accept no work meanwhile.
+        worker.stopping = True
+        _stop_on_terminate()
+
+    signal.signal(signal.SIGTERM, stop_worker_on_terminate)
     worker.start()
     stream = BarStream(config.WATCHLIST, worker.on_minute_bar)
     try:

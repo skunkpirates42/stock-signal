@@ -38,6 +38,9 @@ from trades.tracker import check_exit
 
 logger = logging.getLogger(__name__)
 
+# An entry is executable only this long after the bar that decided it.
+MAX_ENTRY_DELAY = pd.Timedelta(minutes=5)
+
 
 def floor_5min(ts):
     return ts.replace(minute=ts.minute // 5 * 5, second=0, microsecond=0)
@@ -72,13 +75,16 @@ class LiveTrader:
         self.last_closed = {}
         self.pending = {}
         self.ready = {}
+        self.incomplete = set()  # symbols whose latest bucket was dropped or absent
         self.processed = {}
         self.watermark = None
         self.worker_error = None
         self.worker_failure_count = 0
-        self._worker_recovery_required = False
+        self.worker_recovery_required = False
         self._last_logged_execution_state = None
         self.on_event = None
+        # Set by the live worker only; replay has no wall clock.
+        self.wall_clock = None
         init_db(self.db_path)
         self.broker = broker or self._rebuild_broker()
         self.scope = f"{source}:{'alpaca' if self.is_alpaca else 'local'}:{self.broker.account}"
@@ -220,11 +226,12 @@ class LiveTrader:
                 bar_at=b["start"].isoformat(),
                 minutes=len(b["minutes"]),
             )
+            self.incomplete.add(symbol)
             detail = self.worker_error_detail
             set_status(
                 self.scope,
-                "blocked" if detail else "incomplete",
-                detail or f"{symbol}: incomplete five-minute bucket",
+                "blocked" if detail else self._data_status,
+                detail or self._incomplete_detail,
                 b["start"],
                 self.db_path,
             )
@@ -235,10 +242,17 @@ class LiveTrader:
         self._drain_ready()
         return bar
 
-    def _drain_ready(self, force=False):
+    @staticmethod
+    def _bucket_overdue(start, at):
+        return at >= utc(start) + pd.Timedelta(minutes=5, seconds=config.BAR_LATENESS_SECONDS)
+
+    def _drain_ready(self, force=False, at=None):
         for ts in sorted(list(self.ready)):
-            if force or set(self.ready[ts]) == set(self.symbols):
-                self.process_batch(self.ready.pop(ts))
+            overdue = force or (at is not None and self._bucket_overdue(ts, at))
+            if overdue or set(self.ready[ts]) == set(self.symbols):
+                batch = self.ready.pop(ts)
+                self.incomplete.update(set(self.symbols) - set(batch))
+                self.process_batch(batch)
             else:
                 break
 
@@ -254,12 +268,12 @@ class LiveTrader:
     def record_worker_error(self, exc):
         self.worker_error = f"{type(exc).__name__}: {exc}"
         self.worker_failure_count += 1
-        self._worker_recovery_required = True
+        self.worker_recovery_required = True
         self.broker.blocked = self.worker_error
 
     def recover_worker_error(self):
         """Restore execution state without clearing the outstanding worker failure."""
-        if not self._worker_recovery_required:
+        if not self.worker_recovery_required:
             return
         if self.is_alpaca:
             self.broker._reload_open_positions()
@@ -276,23 +290,19 @@ class LiveTrader:
                 }
         if self.legacy_blocked:
             self.broker.blocked = self.legacy_blocked
-        self._worker_recovery_required = False
+        self.worker_recovery_required = False
         log_event(logger, "worker_recovered", scope=self.scope)
 
     def tick(self, ts=None):
         ts = utc(ts or datetime.now(timezone.utc))
         for s, b in list(self.buckets.items()):
-            if b and ts >= b["start"] + pd.Timedelta(
-                minutes=5, seconds=config.BAR_LATENESS_SECONDS
-            ):
+            if b and self._bucket_overdue(b["start"], ts):
                 self._finish(s)
-        self._drain_ready(force=True)
+        self._drain_ready(at=ts)
         if self.is_alpaca:
             if config.SESSION_POLICY == "flatten" and flatten_due(ts):
                 self.broker.request_session_flatten()
             self.broker.reconcile()
-            if self.legacy_blocked:
-                self.broker.blocked = self.legacy_blocked
             for s, pos in list(self.broker.open_positions.items()):
                 pending = pos.get("pending_exit")
                 if pending or (config.SESSION_POLICY == "flatten" and flatten_due(ts)):
@@ -300,11 +310,14 @@ class LiveTrader:
                     self.broker.close_position(
                         s, pos["entry"], reason, self.bar_count.get(s, 0), exit_reason=reason
                     )
+            # Every reconciliation above, close_position's included, resets the block.
+            if self.legacy_blocked:
+                self.broker.blocked = self.legacy_blocked
         if not self.is_alpaca and config.SESSION_POLICY == "flatten" and flatten_due(ts):
             for pos in self.broker.open_positions.values():
                 pos["pending_exit"] = {"reason": "session_close"}
                 save_position(pos, self.db_path)
-        if self._worker_recovery_required:
+        if self.worker_recovery_required:
             self.broker.blocked = self.broker.blocked or self.worker_error
         self._broker_events()
         waiting = any(
@@ -327,10 +340,20 @@ class LiveTrader:
         self._log_execution_state_change("blocked" if detail else "running", detail)
         set_status(
             self.scope,
-            "blocked" if detail else "running",
-            detail or "Worker heartbeat; data freshness is separate",
+            "blocked" if detail else self._data_status,
+            detail or self._incomplete_detail or "Worker heartbeat; data freshness is separate",
             db_path=self.db_path,
         )
+
+    @property
+    def _data_status(self):
+        return "incomplete" if self.incomplete else "running"
+
+    @property
+    def _incomplete_detail(self):
+        if not self.incomplete:
+            return ""
+        return f"{', '.join(sorted(self.incomplete))}: incomplete five-minute bucket"
 
     def _log_execution_state_change(self, status, detail):
         # Reasons embed exception text (object addresses, counts) that changes every
@@ -383,6 +406,12 @@ class LiveTrader:
             values[sym] = self._indicators(sym, window)
         return classify(values["SPY"], values["QQQ"])
 
+    def _decision_expired(self, decision_at):
+        # Local entries wait for the next bar, which applies the same limit.
+        if not self.is_alpaca or self.wall_clock is None:
+            return False
+        return utc(self.wall_clock()) - decision_at > MAX_ENTRY_DELAY
+
     def process_batch(self, bars):
         """All bars share a start time; local open entries precede intrabar exits."""
         bars = {
@@ -411,6 +440,7 @@ class LiveTrader:
         decision_at = ts + pd.Timedelta(minutes=5)
         for s, bar in sorted(bars.items()):
             self.processed[s] = ts
+            self.incomplete.discard(s)
             self.windows[s].append({**bar, "timestamp": ts})
             self.bar_count[s] += 1
         if self.evaluation_start is not None and ts < self.evaluation_start:
@@ -430,9 +460,7 @@ class LiveTrader:
                 same_session = utc(pending["decision_at"]).date() == ts.date()
                 if (
                     same_session
-                    and pd.Timedelta(0)
-                    <= ts - utc(pending["decision_at"])
-                    <= pd.Timedelta(minutes=5)
+                    and pd.Timedelta(0) <= ts - utc(pending["decision_at"]) <= MAX_ENTRY_DELAY
                     and not (
                         config.SESSION_POLICY == "flatten"
                         and decision_at >= session_bounds(ts)[1] - pd.Timedelta(minutes=5)
@@ -541,6 +569,8 @@ class LiveTrader:
                 1
             ] - pd.Timedelta(minutes=10):
                 reason = "session_closing"
+            if not reason and self._decision_expired(decision_at):
+                reason = "stale_decision"
             # Record gate context even when portfolio state prevents execution, so
             # rejection rates compare the same raw candidates across variants.
             if self.gate and signal["direction"] in ("LONG", "SHORT"):
@@ -580,13 +610,17 @@ class LiveTrader:
         # A completed batch proves pipeline recovery only after durable execution
         # state has also recovered. Empty/stale batches above never clear failures.
         detail = (
-            self.worker_error_detail if self._worker_recovery_required else None
+            self.worker_error_detail if self.worker_recovery_required else None
         ) or self.broker.blocked
         self._log_execution_state_change("blocked" if detail else "running", detail)
         set_status(
-            self.scope, "blocked" if detail else "running", detail or "", decision_at, self.db_path
+            self.scope,
+            "blocked" if detail else self._data_status,
+            detail or self._incomplete_detail,
+            decision_at,
+            self.db_path,
         )
-        if not self._worker_recovery_required:
+        if not self.worker_recovery_required:
             self.worker_error = None
             self.worker_failure_count = 0
         return results
