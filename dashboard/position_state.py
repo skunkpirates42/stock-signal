@@ -160,17 +160,19 @@ def position_state(db_path, at=None):
             r["account"]: dict(r) for r in conn.execute("SELECT * FROM broker_observations")
         }
         runtimes = {r["scope"]: dict(r) for r in conn.execute("SELECT * FROM runtime_status")}
+        # Replays share one scope and exit at historical times, so their newest rows go by id.
+        recency = "julianday(CASE WHEN source='live' THEN COALESCE(exit_at, closed_at) END)"
         closed = [
             dict(r)
             for r in conn.execute(
-                """SELECT * FROM trades WHERE id IN (
+                f"""SELECT * FROM trades WHERE id IN (
                     SELECT id FROM (
                         SELECT id, ROW_NUMBER() OVER (
                             PARTITION BY source, backend, account
-                            ORDER BY julianday(COALESCE(exit_at, closed_at)) DESC, id DESC
-                        ) AS recency FROM trades WHERE outcome!='OPEN'
-                    ) WHERE recency <= ?
-                ) ORDER BY julianday(COALESCE(exit_at, closed_at)) DESC, id DESC""",
+                            ORDER BY {recency} DESC, id DESC
+                        ) AS position FROM trades WHERE outcome!='OPEN'
+                    ) WHERE position <= ?
+                ) ORDER BY {recency} DESC, id DESC""",
                 (RECENT_PER_SCOPE,),
             )
         ]

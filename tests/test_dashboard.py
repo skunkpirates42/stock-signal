@@ -377,9 +377,30 @@ def test_status_reports_orders_refused_today(tmp_path):
                     updated_at=stamp,
                 ),
             )
+        for oid, reason in [("leg", "stop"), ("flatten", "session_close")]:
+            stamp = midnight.astimezone(timezone.utc).isoformat()
+            _insert(
+                conn,
+                "orders",
+                dict(
+                    id=oid,
+                    account="a",
+                    ticker="DDD",
+                    purpose="exit",
+                    state="rejected",
+                    payload_json=json.dumps({"exit_reason": reason}),
+                    updated_at=stamp,
+                ),
+            )
     status = client.get("/api/status").json
     assert status["unresolved_orders"] == []
-    [refused] = status["refused_orders"]
+    exits = [o for o in status["refused_orders"] if o["purpose"] == "exit"]
+    # A refused protective leg must not disappear behind another refused exit.
+    assert {(o["id"], o["exit_reason"]) for o in exits} == {
+        ("leg", "stop"),
+        ("flatten", "session_close"),
+    }
+    [refused] = [o for o in status["refused_orders"] if o["purpose"] == "entry"]
     assert refused["id"] == "again"
     assert refused["last_error"] == "422 no short available"
     assert refused["times"] == 2

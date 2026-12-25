@@ -277,9 +277,11 @@ def create_app(
                 dict(r)
                 for r in conn.execute(
                     "SELECT id,ticker,purpose,state,requested_qty,filled_qty,last_error,account,"
+                    "json_extract(payload_json,'$.exit_reason') AS exit_reason,"
                     "MAX(updated_at) AS updated_at,COUNT(*) AS times "
                     "FROM orders WHERE state='rejected' AND updated_at>=? "
-                    "GROUP BY account,ticker,purpose ORDER BY updated_at DESC",
+                    "GROUP BY account,ticker,purpose,json_extract(payload_json,'$.exit_reason') "
+                    "ORDER BY updated_at DESC",
                     (_market_day_start(),),
                 )
             ]

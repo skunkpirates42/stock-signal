@@ -261,7 +261,9 @@ def test_observation_written_while_the_read_waits_is_fresh(journal):
 
 def test_other_scopes_do_not_push_out_an_accounts_closed_trades_and_fills(journal):
     with _connect(journal) as conn:
-        conn.execute("UPDATE trades SET outcome='LOSS',remaining_shares=0,exit_at=?", (now(),))
+        conn.execute(
+            "UPDATE trades SET outcome='LOSS',remaining_shares=0,exit_at='2026-01-01T15:00:00+00:00'"
+        )
         conn.execute("UPDATE orders SET state='filled',filled_qty=10,fill_price=94 WHERE id='stop'")
         for i in range(50):
             for source, backend, account in [("backtest", "local", "x"), ("live", "alpaca", "b")]:
@@ -301,7 +303,7 @@ def test_other_scopes_do_not_push_out_an_accounts_closed_trades_and_fills(journa
 def test_closed_trades_keep_the_latest_exits_not_the_latest_entries(journal):
     with _connect(journal) as conn:
         conn.execute(
-            "UPDATE trades SET outcome='LOSS',remaining_shares=0,exit_at='2026-03-10T14:00:00+00:00'"
+            "UPDATE trades SET outcome='LOSS',remaining_shares=0,exit_at='2026-03-10 14:00:00+00:00'"
         )
         for _ in range(50):
             _insert(
@@ -313,12 +315,31 @@ def test_closed_trades_keep_the_latest_exits_not_the_latest_entries(journal):
                     source="live",
                     backend="alpaca",
                     account="a",
-                    exit_at="2026-03-10 13:00:00+00:00",
+                    exit_at="2026-03-10T13:00:00+00:00",
                 ),
             )
     closed = position_state(journal)["closed_trades"]
     assert len(closed) == 50
     assert closed[0]["ticker"] == "SPY"
+
+
+def test_a_new_replay_of_older_dates_stays_in_closed_trades(journal):
+    with _connect(journal) as conn:
+        for ticker, count, day in [("QQQ", 50, "2026-06-10"), ("AAPL", 1, "2026-03-10")]:
+            for _ in range(count):
+                _insert(
+                    conn,
+                    "trades",
+                    dict(
+                        ticker=ticker,
+                        outcome="WIN",
+                        source="backtest",
+                        backend="local",
+                        account="x",
+                        exit_at=day + "T15:00:00+00:00",
+                    ),
+                )
+    assert "AAPL" in [t["ticker"] for t in position_state(journal)["closed_trades"]]
 
 
 def test_mapped_legacy_position_counts_its_original_shares(journal):
