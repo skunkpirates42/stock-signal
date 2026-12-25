@@ -538,6 +538,25 @@ class JobStore:
                 (ended_at, job_id),
             )
 
+    def release(self, job_id: str, lease_token: str) -> None:
+        """Give back a run whose worker is being stopped on purpose, without using up an attempt."""
+        with self._transaction() as conn:
+            ended_at, _ = self._now()
+            # As in complete(), a matching token means recovery has not taken the job.
+            row = self._leased_row(conn, job_id, lease_token, None)
+            if row["state"] == "cancel_requested":
+                conn.execute(
+                    """UPDATE demo_jobs SET state='cancelled', ended_at=?,
+                           lease_token=NULL, lease_expires_at=NULL WHERE id=?""",
+                    (ended_at, job_id),
+                )
+            else:
+                conn.execute(
+                    """UPDATE demo_jobs SET state='queued', phase=NULL, started_at=NULL, heartbeat_at=NULL,
+                           attempt=attempt-1, lease_token=NULL, lease_expires_at=NULL WHERE id=?""",
+                    (job_id,),
+                )
+
     def recover_expired_leases(self) -> Dict[str, str]:
         outcomes: Dict[str, str] = {}
         with self._transaction() as conn:
