@@ -363,3 +363,22 @@ def test_gross_and_cost_amounts_are_not_labelled_net_of_costs(tmp_path):
     assert "net of recorded costs" in metrics["realized_net_pnl"]["basis"]
     assert "net of" not in metrics["gross_pnl"]["basis"]
     assert "net of" not in metrics["recorded_costs"]["basis"]
+
+
+def test_reviewed_scenario_names_its_cost_policy(tmp_path, monkeypatch):
+    source = artifact_tree(tmp_path)
+    protocol = json.loads((source / "protocol.json").read_text())
+    del protocol["synthetic"]
+    _write_json(source / "protocol.json", protocol)
+    monkeypatch.setitem(
+        artifacts.REVIEWED_V2_PROTOCOLS,
+        source.name,
+        hashlib.sha256((source / "protocol.json").read_bytes()).hexdigest(),
+    )
+    db = tmp_path / "demo.db"
+    ArtifactIndex(db).import_directory(source)
+
+    with sqlite3.connect(db) as conn:
+        run = json.loads(conn.execute("SELECT run_json FROM demo_artifact_results").fetchone()[0])
+    assert run["provenance"]["evaluation"] == "retrospective"
+    assert run["cost_policy"]["id"] == source.name

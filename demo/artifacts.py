@@ -615,6 +615,8 @@ class ArtifactIndex:
             "protocol_sha256": _sha256(protocol_bytes),
             "rows": rows,
             "marked_pointer": marked_pointer,
+            # A synthetic directory name is arbitrary, so only a reviewed name is public.
+            "scenario": None if synthetic else root.name,
             "files": files,
             "source_manifest_sha256": _sha256(fingerprint),
             "projection_sha256": projection_sha256,
@@ -730,7 +732,7 @@ class ArtifactIndex:
                 source["row"],
                 source["manifest"],
                 marked_row,
-                candidate["protocol"].get("label", import_id),
+                candidate["scenario"] or candidate["protocol"].get("label", import_id),
                 synthetic,
                 source["index"],
                 marked_index,
