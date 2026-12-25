@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import os
 import subprocess
 from pathlib import Path
 
@@ -563,6 +564,12 @@ def main():
     else:
         bars = {s: get_bars(s, config.BACKTEST_BARS) for s in config.WATCHLIST}
         feed = active_source_name()
+    try:
+        Path(args.output).mkdir(parents=True, exist_ok=True)
+        if not os.access(args.output, os.W_OK):
+            raise PermissionError(f"No write access to {args.output}")
+    except OSError as exc:
+        parser.error(f"--output: {exc}")
     result = run_portfolio(
         bars,
         args.db,

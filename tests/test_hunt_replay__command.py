@@ -142,3 +142,19 @@ def test_interrupted_replay_stays_marked_unfinished(tmp_path, monkeypatch):
     # A finished journal manifest equals the exported one; research_review matches on that.
     assert runs.pop(finished["run_id"]) == finished["manifest"]
     assert [m["replay_status"] for m in runs.values()] == ["unfinished"]
+
+
+def test_output_that_cannot_be_created_is_refused_before_the_replay(tmp_path, monkeypatch):
+    (tmp_path / "notes").write_text("mine")
+    dataset = small_dataset(tmp_path / "input.json")
+    with pytest.raises(SystemExit):
+        run_command(
+            monkeypatch,
+            "--dataset",
+            dataset,
+            "--output",
+            tmp_path / "notes/out",
+            "--db",
+            tmp_path / "replay.db",
+        )
+    assert not (tmp_path / "replay.db").exists()
