@@ -47,3 +47,17 @@ def test_default_database_follows_the_configured_path(monkeypatch, tmp_path, cap
 
     assert "1 live signals with blank reasoning" in capsys.readouterr().out
     assert list(elsewhere.iterdir()) == []
+
+
+def test_missing_database_is_refused_without_creating_it(monkeypatch, tmp_path, capsys):
+    typo = tmp_path / "papertrade.db"
+    monkeypatch.setattr(
+        "sys.argv", ["backfill_reasoning.py", "--db", str(typo), "--provider", "groq", "--dry-run"]
+    )
+
+    with pytest.raises(SystemExit) as exc_info:
+        backfill_reasoning.main()
+
+    assert exc_info.value.code == 2
+    assert str(typo) in capsys.readouterr().err
+    assert not typo.exists()
