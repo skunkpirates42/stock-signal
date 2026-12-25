@@ -188,8 +188,7 @@ def normalize(
         "fill_policy": recorded(manifest, "fill_policy"),
         "session_policy": recorded(manifest, "session_policy"),
         "code": {
-            key: recorded(code, key)
-            for key in ("revision", "source_sha256", "working_diff_sha256")
+            key: recorded(code, key) for key in ("revision", "source_sha256", "working_diff_sha256")
         },
         "provenance": provenance,
     }
