@@ -2,7 +2,8 @@
 
 import pytest
 
-from db.logger import _connect
+from db.logger import _connect, init_db
+from scripts.tag_existing_sources import tag
 from tests.test_alpaca_brackets import BracketClient
 from tests.test_alpaca_broker import LONG
 from trades.alpaca_broker import AlpacaBroker
@@ -40,3 +41,37 @@ def test_exit_seen_before_the_rest_of_its_entry_leaves_no_phantom_shares(tmp_pat
     with _connect(b.db_path) as conn:
         trade = dict(conn.execute("SELECT * FROM trades").fetchone())
     assert (trade["remaining_shares"], trade["outcome"], trade["pnl"]) == (0, "WIN", 300)
+
+
+@pytest.mark.parametrize("held, blocked", [(10, False), (4, True)])
+def test_mapped_legacy_position_closes_through_the_broker(tmp_path, held, blocked):
+    """Rows older than execution scopes have neither a remaining quantity nor an entry time."""
+    path = str(tmp_path / "legacy.db")
+    init_db(path)
+    with _connect(path) as conn:
+        trade_id = conn.execute(
+            "INSERT INTO trades (ticker,direction,entry,stop,target,shares,outcome,created_at) "
+            "VALUES ('AAA','LONG',100,98,104,10,'OPEN','2026-01-05T15:00:00+00:00')"
+        ).lastrowid
+    scope = {"source": "live", "backend": "alpaca", "account": "test-account"}
+    mapping = {"table": "trades", "id": trade_id, **scope, "evidence": "account statement"}
+    tag(path, [mapping], dry_run=False)
+    c = BracketClient()
+    c.positions["AAA"] = held
+    c.next_state = "partially_filled"
+    c.partial_qty, c.next_price = 4, 98
+    b = AlpacaBroker(client=c, db_path=path)
+
+    assert b.reconcile() is not blocked, b.blocked
+    if blocked:
+        assert "exposure mismatch" in b.blocked
+        return
+    b.close_position("AAA", 98, "LOSS", 3, exit_reason="stop")
+    assert b.open_positions["AAA"]["remaining_shares"] == 6
+    c.fill(c.submitted[0], 10, 98)
+    assert b.reconcile(), b.blocked
+
+    with _connect(path) as conn:
+        trade = dict(conn.execute("SELECT * FROM trades").fetchone())
+    assert (trade["outcome"], trade["pnl"], trade["remaining_shares"]) == ("LOSS", -20, 0)
+    assert trade["elapsed_seconds"] is None

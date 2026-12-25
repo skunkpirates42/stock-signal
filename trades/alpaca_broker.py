@@ -72,6 +72,12 @@ def _error_text(exc: Exception) -> str:
     return str(exc) or type(exc).__name__
 
 
+def _remaining_shares(trade: Mapping[str, Any]) -> int:
+    """A mapped legacy trade is older than partial exits; it still holds its original shares."""
+    remaining = trade["remaining_shares"]
+    return trade["shares"] if remaining is None else remaining
+
+
 def outcome(pnl: float) -> str:
     return "WIN" if pnl > 0 else "LOSS" if pnl < 0 else "BREAKEVEN"
 
@@ -137,6 +143,7 @@ class AlpacaBroker:
             row.update(
                 db_id=row["id"],
                 status="OPEN",
+                remaining_shares=_remaining_shares(row),
                 pending_exit=json.loads(row.get("state_json") or "null"),
             )
             if not row["pending_exit"] and row.get("entry_order_id"):
@@ -437,7 +444,7 @@ class AlpacaBroker:
         notional = qty * price - row["applied_qty"] * (row["fill_price"] or 0)
         signed = 1 if trade["direction"] == "LONG" else -1
         gross = (trade["gross_pnl"] or 0) + signed * (notional - delta * trade["entry"])
-        remaining = trade["remaining_shares"] - delta
+        remaining = _remaining_shares(trade) - delta
         if remaining < 0:
             raise ValueError("Exit quantity exceeds remaining exposure")
         values = {
@@ -450,18 +457,17 @@ class AlpacaBroker:
         }
         if remaining == 0:
             total_exit = trade["entry"] + signed * gross / trade["shares"]
+            elapsed = None  # legacy trades have no entry time
+            if trade["entry_at"]:
+                held = datetime.fromisoformat(fill_at) - datetime.fromisoformat(trade["entry_at"])
+                elapsed = max(0, held.total_seconds())
             values.update(
                 outcome=outcome(round(gross, 2)),
                 exit_price=total_exit,
                 closed_at=now(),
                 bars_held=trade["observed_bars"] or 0,
                 exit_bar=payload.get("exit_bar"),
-                elapsed_seconds=max(
-                    0,
-                    (
-                        datetime.fromisoformat(fill_at) - datetime.fromisoformat(trade["entry_at"])
-                    ).total_seconds(),
-                ),
+                elapsed_seconds=elapsed,
             )
         _update(conn, "trades", row["trade_id"], values)
         return remaining == 0
