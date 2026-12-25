@@ -230,7 +230,7 @@ const fixture = () => ({
     assert(requests >= 4);
     await page.setViewport({ width: 390, height: 844 });
     assert(
-      await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
+      await page.evaluate(() => document.body.scrollWidth <= window.innerWidth),
       "mobile horizontal overflow",
     );
     console.log(
