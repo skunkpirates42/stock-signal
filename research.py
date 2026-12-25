@@ -11,7 +11,7 @@ import pandas as pd
 import config
 from analytics.metrics import CLOSED, compute_metrics
 from analytics.research_review import review
-from backtest import export_result, normalize_bars, run_portfolio
+from backtest import check_replayable, export_result, normalize_bars, run_portfolio
 from data.sessions import calendar, session_bounds, utc
 from db.logger import _connect
 from signals.quality import POLICY, ResearchGate
@@ -241,9 +241,9 @@ def run_comparison(
         )
     if output.exists() and any(output.iterdir()):
         raise ValueError("Output directory must be empty; preserve prior experiment records")
-    bars = {
-        s: normalize_bars(pd.DataFrame(rows)) for s, rows in json.loads(dataset.read_text()).items()
-    }
+    raw = {s: pd.DataFrame(rows) for s, rows in json.loads(dataset.read_text()).items()}
+    check_replayable(raw)
+    bars = {s: normalize_bars(df) for s, df in raw.items()}
     if "SPY" not in bars or not any(s != "SPY" for s in bars):
         raise ValueError("Comparison requires SPY and at least one other symbol")
     if registration is not None:

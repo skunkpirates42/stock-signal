@@ -140,3 +140,17 @@ def test_registered_run_refuses_another_feed(tmp_path, monkeypatch):
             run_regime(tmp_path, {"feed": "alpaca:iex"}, dataset, allow_synthetic)
     assert not (tmp_path / "out").exists()
     assert run_regime(tmp_path, {"feed": "alpaca:sip"}, dataset, allow_synthetic=False)
+
+
+def test_comparison_refuses_bars_the_engine_cannot_trade(tmp_path):
+    # Each 15-minute bar starts on a five-minute boundary, so alignment alone accepts it, but
+    # every entry then waits for a bar that never comes and all variants report zero trades.
+    bars = {
+        symbol: [row for row in rows if pd.Timestamp(row["timestamp"]).minute % 15 == 0]
+        for symbol, rows in json.loads((FIXTURES / "bars.json").read_text()).items()
+    }
+    dataset = tmp_path / "bars.json"
+    dataset.write_text(json.dumps(bars))
+    with pytest.raises(ValueError, match="five-minute bars"):
+        run_comparison(dataset, FIXTURES / "windows.json", tmp_path / "out", allow_synthetic=True)
+    assert not (tmp_path / "out").exists()
