@@ -11,6 +11,7 @@ arrive *after* a signal, so realized R:R will start to diverge from the theoreti
 """
 
 import logging
+import signal
 import sys
 
 import config
@@ -53,8 +54,14 @@ def on_event(kind: str, payload) -> None:
     notify_event(kind, payload)
 
 
+def _stop_on_terminate(*_) -> None:
+    # start-live.sh stops the engine with SIGTERM; take the same path as Ctrl-C.
+    raise KeyboardInterrupt
+
+
 def main() -> None:
     configure_logging("live")
+    signal.signal(signal.SIGTERM, _stop_on_terminate)
     if not using_alpaca():
         sys.exit("No Alpaca credentials in .env — set ALPACA_API_KEY / ALPACA_SECRET_KEY.")
 

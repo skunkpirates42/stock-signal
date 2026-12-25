@@ -49,8 +49,9 @@ stop_all() {
   for pid in "${pids[@]}"; do
     kill -TERM -- "-$pid" 2>/dev/null || true
   done
-  # Bound shutdown even when a service or one of its children hangs.
-  for _ in {1..10}; do
+  # Bound shutdown even when a service or one of its children hangs. The engine may
+  # need 15 seconds to finish a broker request and record that it stopped.
+  for _ in {1..20}; do
     local alive=0
     for pid in "${pids[@]}"; do
       if kill -0 -- "-$pid" 2>/dev/null; then alive=1; fi

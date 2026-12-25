@@ -3,9 +3,14 @@ filtering, and restart reconstruction from the DB. (Signal/exit/entry math is co
 the engine/executor/tracker tests and the end-to-end backtest.)
 """
 
+import os
+import signal
 import sqlite3
+import subprocess
+import sys
 from collections import deque
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import config
 from db.logger import close_trade, init_db, log_signal, log_trade_open
@@ -227,3 +232,46 @@ def test_live_bar_after_rest_seed_produces_a_signal(tmp_path, monkeypatch):
     logged = conn.execute("SELECT COUNT(*) FROM signals WHERE ticker = 'AAA'").fetchone()[0]
     conn.close()
     assert logged == 1
+
+
+def test_terminate_signal_records_an_orderly_shutdown(tmp_path):
+    # start-live.sh stops the engine with SIGTERM, not with Ctrl-C.
+    db = str(tmp_path / "engine.db")
+    engine = """
+import asyncio, types
+import run_live
+run_live.configure_logging = lambda name: None
+run_live.using_alpaca = lambda: True
+run_live.market_clock = lambda: types.SimpleNamespace(
+    is_open=True, timestamp=__import__("datetime").datetime.now())
+run_live.LiveTrader.seed = lambda self: None
+class Stream:
+    def __init__(self, *args): pass
+    def run(self):
+        async def idle():
+            print("streaming", flush=True)
+            await asyncio.sleep(60)
+        try:
+            asyncio.run(idle())
+        except KeyboardInterrupt:
+            pass
+run_live.BarStream = Stream
+run_live.main()
+"""
+    env = {
+        **os.environ,
+        "PYTHONPATH": str(Path(__file__).resolve().parents[1]),
+        "DB_PATH": db,
+        "BROKER": "local",
+    }
+    process = subprocess.Popen(
+        [sys.executable, "-c", engine], env=env, cwd=tmp_path, stdout=subprocess.PIPE, text=True
+    )
+    try:
+        assert any("streaming" in line for line in process.stdout)
+        process.send_signal(signal.SIGTERM)
+        process.communicate(timeout=20)
+    finally:
+        process.kill()
+    with sqlite3.connect(db) as conn:
+        assert conn.execute("SELECT status FROM runtime_status").fetchall() == [("stopped",)]
