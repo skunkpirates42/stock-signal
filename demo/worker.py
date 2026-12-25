@@ -13,6 +13,7 @@ import json
 import os
 import shutil
 import signal
+import sqlite3
 import subprocess
 import sys
 import time
@@ -243,8 +244,8 @@ class DemoWorker:
         if job is None:
             return None
         attempt_dir = self.attempts_dir / job.lease_token
-        attempt_dir.mkdir(mode=0o700)
         try:
+            attempt_dir.mkdir(mode=0o700)
             (attempt_dir / "job.json").write_text(
                 json.dumps(
                     {
@@ -257,6 +258,14 @@ class DemoWorker:
             return self._supervise(job, attempt_dir)
         except LeaseLost:
             return "lease_lost"
+        except (KeyboardInterrupt, SystemExit):
+            # The child is stopped by now. Without this the run shows as running until some
+            # later worker recovers it, and two ordinary stops would fail it as worker_lost.
+            try:
+                self.store.release(job.id, job.lease_token)
+            except (LeaseLost, sqlite3.Error):
+                pass  # Already settled, or left for lease recovery.
+            raise
         finally:
             self._keep_sanitized_log(job, attempt_dir)
             shutil.rmtree(attempt_dir, ignore_errors=True)
@@ -481,8 +490,19 @@ def main(argv: Optional[List[str]] = None) -> int:
         args.root or Path(args.job_db).with_name("demo-worker"),
         timeout_seconds=args.timeout,
     )
-    # Exit through Python so the supervising finally block stops a running child.
-    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    # Exit through Python so a running child is stopped and its run goes back to the queue.
+    stop_signals = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+
+    def stop(*_: Any) -> None:
+        # An impatient second Ctrl-C must not cut the cleanup short; it takes seconds at most.
+        for stop_signal in stop_signals:
+            signal.signal(stop_signal, signal.SIG_IGN)
+        sys.exit(0)
+
+    for stop_signal in stop_signals:
+        # A signal ignored at startup (nohup) must stay ignored.
+        if signal.getsignal(stop_signal) != signal.SIG_IGN:
+            signal.signal(stop_signal, stop)
     while True:
         outcome = worker.run_once()
         if args.once:

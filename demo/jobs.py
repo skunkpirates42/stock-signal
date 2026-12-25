@@ -399,12 +399,16 @@ class JobStore:
 
     def request_cancel(self, owner_id: str, job_id: str) -> Dict[str, Any]:
         with self._transaction() as conn:
-            requested_at, _ = self._now()
+            requested_at, now = self._now()
             row = self._owned_row(conn, owner_id, job_id)
-            if row["state"] == "queued":
+            # Without a live lease no worker is left to confirm the cancel, so settle it here.
+            abandoned = row["state"] in ACTIVE_STATES and row["lease_expires_at"] < now
+            if row["state"] == "queued" or abandoned:
                 conn.execute(
-                    """UPDATE demo_jobs SET state='cancelled', ended_at=?, cancel_requested_at=?,
-                           cancel_requester_id=? WHERE id=?""",
+                    """UPDATE demo_jobs SET state='cancelled', ended_at=?,
+                           cancel_requested_at=COALESCE(cancel_requested_at, ?),
+                           cancel_requester_id=COALESCE(cancel_requester_id, ?),
+                           lease_token=NULL, lease_expires_at=NULL WHERE id=?""",
                     (requested_at, requested_at, requester_id_for(owner_id), row["id"]),
                 )
             elif row["state"] == "running":
@@ -533,6 +537,25 @@ class JobStore:
                        lease_token=NULL, lease_expires_at=NULL WHERE id=?""",
                 (ended_at, job_id),
             )
+
+    def release(self, job_id: str, lease_token: str) -> None:
+        """Give back a run whose worker is being stopped on purpose, without using up an attempt."""
+        with self._transaction() as conn:
+            ended_at, _ = self._now()
+            # As in complete(), a matching token means recovery has not taken the job.
+            row = self._leased_row(conn, job_id, lease_token, None)
+            if row["state"] == "cancel_requested":
+                conn.execute(
+                    """UPDATE demo_jobs SET state='cancelled', ended_at=?,
+                           lease_token=NULL, lease_expires_at=NULL WHERE id=?""",
+                    (ended_at, job_id),
+                )
+            else:
+                conn.execute(
+                    """UPDATE demo_jobs SET state='queued', phase=NULL, started_at=NULL, heartbeat_at=NULL,
+                           attempt=attempt-1, lease_token=NULL, lease_expires_at=NULL WHERE id=?""",
+                    (job_id,),
+                )
 
     def recover_expired_leases(self) -> Dict[str, str]:
         outcomes: Dict[str, str] = {}

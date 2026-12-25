@@ -540,6 +540,92 @@ def test_lost_lease_stops_the_child_without_publishing(store, worker, tmp_path, 
     assert list((tmp_path / "worker" / "results").iterdir()) == []
 
 
+def start_worker_process(store, tmp_path, ignored_signal=None, child_setup=""):
+    """Run the real command line, with a child that never finishes on its own."""
+    pid_file = tmp_path / "pid"
+    child = tmp_path / "endless_child.py"
+    child.write_text(
+        "import os, signal, time\nfrom pathlib import Path\n" + child_setup + "\n"
+        "pending = Path(%r)\npending.write_text(str(os.getpid()))\npending.rename(%r)\n"
+        "time.sleep(60)\n" % (str(pid_file) + ".tmp", str(pid_file))
+    )
+    script = (
+        "import signal, sys, demo.worker as worker\n"
+        "worker.configure_logging = lambda name: None\n"
+        "worker.CHILD_COMMAND = (sys.executable, %r)\n"
+        # A test run in the background or under nohup would pass on ignored signals.
+        "signal.signal(signal.SIGINT, signal.default_int_handler)\n"
+        "signal.signal(signal.SIGHUP, signal.SIG_DFL)\n"
+        "ignored = %r\n"
+        "if ignored: signal.signal(ignored, signal.SIG_IGN)\n"
+        "sys.exit(worker.main(['--job-db', %r, '--root', %r]))\n"
+        % (str(child), ignored_signal, str(store.db_path), str(tmp_path / "worker"))
+    )
+    process = subprocess.Popen([sys.executable, "-c", script], cwd=str(ROOT))
+    wait_for(pid_file.exists, seconds=30)
+    return process, int(pid_file.read_text())
+
+
+@pytest.mark.parametrize("signal_name", ["SIGINT", "SIGTERM", "SIGHUP"])
+def test_stopping_the_worker_returns_its_run_to_the_queue(store, tmp_path, signal_name):
+    job_id, _ = store.submit("local", run_request())
+    process, child_pid = start_worker_process(store, tmp_path)
+    try:
+        process.send_signal(getattr(signal, signal_name))
+        process.wait(timeout=20)
+    finally:
+        process.kill()
+    assert process_is_gone(child_pid)
+    assert list((tmp_path / "worker" / "attempts").iterdir()) == []
+    status = store.job_detail("local", job_id)["data"]["status"]
+    # A stop the user asked for must not use up an attempt of a run that did nothing wrong.
+    assert (status["state"], status["attempt"]["value"]) == ("queued", 0)
+    contract.validate(contract.envelope(status))
+    assert store.claim_next(lease_seconds=5).attempt == 1
+
+
+def test_second_ctrl_c_does_not_interrupt_the_cleanup(store, tmp_path):
+    job_id, _ = store.submit("local", run_request())
+    process, child_pid = start_worker_process(
+        store, tmp_path, child_setup="signal.signal(signal.SIGTERM, signal.SIG_IGN)"
+    )
+    try:
+        process.send_signal(signal.SIGINT)
+        time.sleep(1)
+        process.send_signal(signal.SIGINT)
+        process.wait(timeout=20)
+    finally:
+        process.kill()
+    wait_for(lambda: process_is_gone(child_pid))
+    assert store.job_detail("local", job_id)["data"]["status"]["state"] == "queued"
+
+
+def test_stopping_the_worker_settles_a_pending_cancel(store, worker, monkeypatch):
+    job_id, _ = store.submit("local", run_request())
+
+    def stopped(job, attempt_dir):
+        store.request_cancel("local", job.id)
+        raise SystemExit(0)
+
+    monkeypatch.setattr(worker, "_supervise", stopped)
+    with pytest.raises(SystemExit):
+        worker.run_once()
+    assert store.job_detail("local", job_id)["data"]["status"]["state"] == "cancelled"
+
+
+def test_worker_started_with_nohup_survives_the_closed_terminal(store, tmp_path):
+    job_id, _ = store.submit("local", run_request())
+    process, child_pid = start_worker_process(store, tmp_path, int(signal.SIGHUP))
+    try:
+        process.send_signal(signal.SIGHUP)
+        time.sleep(1)
+        assert process.poll() is None and not process_is_gone(child_pid)
+    finally:
+        process.terminate()
+        process.wait(timeout=20)
+    assert store.job_detail("local", job_id)["data"]["status"]["state"] == "queued"
+
+
 def test_result_published_after_recovery_took_the_job_is_removed(
     store, worker, tmp_path, monkeypatch
 ):
