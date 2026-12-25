@@ -373,3 +373,27 @@ def test_reviewed_scenario_names_its_cost_policy(tmp_path, monkeypatch):
         run = json.loads(conn.execute("SELECT run_json FROM demo_artifact_results").fetchone()[0])
     assert run["provenance"]["evaluation"] == "retrospective"
     assert run["cost_policy"]["id"] == source.name
+
+
+def _projected_run(db):
+    with sqlite3.connect(db) as conn:
+        return json.loads(conn.execute("SELECT run_json FROM demo_artifact_results").fetchone()[0])
+
+
+@pytest.mark.parametrize("revision, known", [("unknown", False), ("c" * 40, True)])
+def test_code_state_is_only_known_when_git_was_read(tmp_path, revision, known):
+    # Without git, backtest.manifest_for saves this pair: the digest of no output at all,
+    # which is also what a clean working tree gives.
+    empty_diff = hashlib.sha256(b"").hexdigest()
+    source = artifact_tree(tmp_path)
+    manifest_path = source / "fixture/baseline/manifest.json"
+    manifest = json.loads(manifest_path.read_text())
+    manifest.update(revision=revision, source_sha256="d" * 64, working_diff_sha256=empty_diff)
+    _write_json(manifest_path, manifest)
+    db = tmp_path / "demo.db"
+    ArtifactIndex(db).import_directory(source, synthetic=True)
+
+    code = _projected_run(db)["code"]
+    assert code["revision"]["value"] == (revision if known else None)
+    assert code["working_diff_sha256"]["value"] == (empty_diff if known else None)
+    assert code["source_sha256"]["value"] == "d" * 64

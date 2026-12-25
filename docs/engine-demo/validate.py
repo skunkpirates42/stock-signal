@@ -77,6 +77,11 @@ def normalize(
         "start": utc_text(source_window["start"]),
         "end_exclusive": utc_text(source_window["end"]),
     }
+    # Without git, a manifest says revision "unknown" next to the digest of an empty diff,
+    # which would read as a clean working tree.
+    code = dict(manifest)
+    if code.get("revision") == "unknown":
+        code.update(revision=None, working_diff_sha256=None)
     dataset_id = identifier(scenario + ":dataset")
     run_id = identifier(scenario + ":" + window["name"] + ":" + row["variant"])
     result_id = identifier(run_id + ":result")
@@ -178,7 +183,7 @@ def normalize(
         "fill_policy": recorded(manifest, "fill_policy"),
         "session_policy": recorded(manifest, "session_policy"),
         "code": {
-            key: recorded(manifest, key)
+            key: recorded(code, key)
             for key in ("revision", "source_sha256", "working_diff_sha256")
         },
         "provenance": provenance,
