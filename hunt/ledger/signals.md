@@ -5,7 +5,7 @@
 ## Worth knowing
 
 - All four research gates (strength, rvol, both, regime) gave identical results with and without future bars on 320 synthetic decisions.
-- The first two merges of this branch failed only in `web-build`, on Google Fonts (H3), on the machine that runs the coordinator. `web/` is identical to origin/bug-hunt here and the build passes in the cloud, so restarting this card cannot repair it: that machine must reach fonts.googleapis.com and fonts.gstatic.com, or web-shell must settle H3 first.
+- The first two merges of this branch failed only in `web-build`, on Google Fonts (H3), on the machine that runs the coordinator. Accounting, broker and live round 1 have since been merged into bug-hunt, and this branch passes the full test command, web build included, on top of them. If only `web-build` fails again, restarting this card cannot repair it: see H3.
 - The live loop writes template text for every signal, so `backfill_reasoning.py` finds nothing in its default mode; new rows need `--resynthesize-template`.
 - `skip_reason` can be overwritten by portfolio state; `invalid` inside `indicators_json` is the reliable mark of a signal without votes.
 
@@ -35,4 +35,4 @@
 
 ## Rounds
 
-- r1 2026-12-25: fixed 2, parked 0, handed over 3, dropped 3. Restarted twice after failed merges, which needed no code change (H3). Not checked: real provider responses, real market data, the pages in a browser, the network of the machine that ran the merge.
+- r1 2026-12-25: fixed 2, parked 0, handed over 3, dropped 3. Restarted twice after failed merges, which needed no code change (H3), and a third time when the coordinator reopened the card: merged the newest bug-hunt, reread the area and its callers in live, api and research, found no new bug. The two fixes are unchanged since their independent review, so it was not repeated. Not checked: real provider responses, real market data, the pages in a browser, the network of the machine that ran the merge.
