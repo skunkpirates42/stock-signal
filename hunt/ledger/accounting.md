@@ -11,6 +11,7 @@
 ## For other areas
 
 - H1 -> web-views: `FillsTable` sorts exits with `localeCompare`. Input: local exits at `2026-03-10T14:00` and `2026-03-10T16:00`, Alpaca exit at `2026-03-10 15:00`. Expected newest first 16, 15, 14; actual 16, 14, 15 (the same comparison run in Node, not the rendered page).
+- H2 -> replay: an interrupted `backtest.py` leaves its committed days in the replay database with nothing marking the run unfinished. Input: finish one run of `tests/fixtures/bars.json` (+732.78), interrupt a second. Expected: readers can tell the second is incomplete; actual: `report.py` can only show it (8 trades, +118.41) as the latest run, with a "may be unfinished" note.
 
 ## Decisions for the owner
 
@@ -34,4 +35,4 @@
 
 ## Rounds
 
-- r1 2026-12-25: fixed 3, parked 0, handed over 1, dropped 3. Not checked: a real journal, a live Alpaca fill, browser tests.
+- r1 2026-12-25: fixed 3, parked 0, handed over 2, dropped 3. Not checked: a real journal, a live Alpaca fill, browser tests.

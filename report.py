@@ -1,7 +1,7 @@
 """Performance report entry point.
 
 Prints the metrics once per portfolio: live trades by source, backend and account from the
-journal, then the latest run in the replay database. Trades from different portfolios never
+journal, then the latest replay run that has trades. Trades from different portfolios never
 share one equity curve.
 
 Run:  python3 report.py
@@ -31,7 +31,7 @@ def _portfolios(db_path: str) -> list[tuple[str, list[dict]]]:
     for scope, rows in groups.items():
         title = " / ".join(value or "unknown" for value in scope)
         if scope[0] == "backtest":
-            title += f" / latest run with trades: {latest_run or 'unknown'}"
+            title += f" / latest run with trades (may be unfinished): {latest_run or 'unknown'}"
         portfolios.append((title, rows))
     return portfolios
 
