@@ -1,6 +1,7 @@
 """Worker failures remain visible until a subsequent batch succeeds."""
 
 import logging
+import time
 
 import pandas as pd
 import pytest
@@ -177,3 +178,35 @@ def test_alpaca_entry_is_not_sent_long_after_its_decision(
     with _connect(trader.db_path) as conn:
         reason = conn.execute("SELECT skip_reason FROM signals").fetchone()[0]
     assert reason == (None if orders else "stale_decision")
+
+
+def run_briefly(worker, seconds):
+    worker.start()
+    time.sleep(seconds)
+    worker.stop()
+
+
+def test_unfinished_broker_recovery_is_not_retried_on_every_loop(tmp_path):
+    # Alpaca allows 200 requests a minute; the loop turns five times a second.
+    client = BracketClient()
+    broker = AlpacaBroker(client=client, db_path=str(tmp_path / "worker.db"))
+    trader = LiveTrader(["NVDA"], broker.db_path, broker=broker)
+    trader.tick = lambda: None
+    calls = []
+    broker.reconcile = lambda: calls.append(1) and False
+    trader.record_worker_error(RuntimeError("database is locked"))
+    run_briefly(TradingWorker(trader), 1.5)
+    assert len(calls) == 1
+
+
+def test_failing_heartbeat_keeps_its_interval(tmp_path):
+    trader = LiveTrader(["AAA"], str(tmp_path / "worker.db"))
+    calls = []
+
+    def fail():
+        calls.append(1)
+        raise RuntimeError("disk is full")
+
+    trader.tick = fail
+    run_briefly(TradingWorker(trader), 1.5)
+    assert len(calls) == 1

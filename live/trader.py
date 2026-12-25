@@ -79,7 +79,7 @@ class LiveTrader:
         self.watermark = None
         self.worker_error = None
         self.worker_failure_count = 0
-        self._worker_recovery_required = False
+        self.worker_recovery_required = False
         self._last_logged_execution_state = None
         self.on_event = None
         # Set by the live worker only; replay has no wall clock.
@@ -264,12 +264,12 @@ class LiveTrader:
     def record_worker_error(self, exc):
         self.worker_error = f"{type(exc).__name__}: {exc}"
         self.worker_failure_count += 1
-        self._worker_recovery_required = True
+        self.worker_recovery_required = True
         self.broker.blocked = self.worker_error
 
     def recover_worker_error(self):
         """Restore execution state without clearing the outstanding worker failure."""
-        if not self._worker_recovery_required:
+        if not self.worker_recovery_required:
             return
         if self.is_alpaca:
             self.broker._reload_open_positions()
@@ -286,7 +286,7 @@ class LiveTrader:
                 }
         if self.legacy_blocked:
             self.broker.blocked = self.legacy_blocked
-        self._worker_recovery_required = False
+        self.worker_recovery_required = False
         log_event(logger, "worker_recovered", scope=self.scope)
 
     def tick(self, ts=None):
@@ -312,7 +312,7 @@ class LiveTrader:
             for pos in self.broker.open_positions.values():
                 pos["pending_exit"] = {"reason": "session_close"}
                 save_position(pos, self.db_path)
-        if self._worker_recovery_required:
+        if self.worker_recovery_required:
             self.broker.blocked = self.broker.blocked or self.worker_error
         self._broker_events()
         waiting = any(
@@ -594,13 +594,13 @@ class LiveTrader:
         # A completed batch proves pipeline recovery only after durable execution
         # state has also recovered. Empty/stale batches above never clear failures.
         detail = (
-            self.worker_error_detail if self._worker_recovery_required else None
+            self.worker_error_detail if self.worker_recovery_required else None
         ) or self.broker.blocked
         self._log_execution_state_change("blocked" if detail else "running", detail)
         set_status(
             self.scope, "blocked" if detail else "running", detail or "", decision_at, self.db_path
         )
-        if not self._worker_recovery_required:
+        if not self.worker_recovery_required:
             self.worker_error = None
             self.worker_failure_count = 0
         return results
