@@ -63,7 +63,12 @@ export interface PositionState {
     target: number | null;
     execution: ExecutionPosition["execution"];
   })[];
-  exit_fills: (ExecutionOrder & { account: string; reason: string | null })[];
+  exit_fills: (ExecutionOrder & {
+    account: string;
+    reason: string | null;
+    /** Null when the journal does not know it; `updated_at` only says when it was last checked. */
+    filled_at?: string | null;
+  })[];
   closed_trades: Trade[];
 }
 export function observationFresh(timestamp: string | null, now: Date, seconds = 30) {
@@ -166,6 +171,7 @@ const readExitFill: Read<PositionState["exit_fills"][number]> = (value, path) =>
     ...readExecutionOrder(value, path),
     account: field("account", readString),
     reason: field("reason", readNullableString),
+    filled_at: field("filled_at", readOptional(readNullableString)),
   };
 };
 
