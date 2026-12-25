@@ -301,7 +301,7 @@ async function refresh() {
       <td class="${sign(b.pnl)}">${fmt(b.pnl)}</td></tr>`);
 
     rows("#open", open, p=>`<tr><td>${p.ticker}</td><td>${cls(p.direction)}</td>
-      <td>${fmt(p.entry)}</td><td>${fmt(p.stop)}</td><td>${fmt(p.target)}</td><td>${p.shares}</td></tr>`);
+      <td>${fmt(p.entry)}</td><td>${fmt(p.stop)}</td><td>${fmt(p.target)}</td><td>${p.remaining_shares ?? p.shares}</td></tr>`);
 
     rows("#trades", trades, t=>`<tr><td>${t.id}</td><td>${t.ticker}</td><td>${cls(t.direction)}</td>
       <td>${fmt(t.entry)}</td><td>${t.exit_price==null?"—":fmt(t.exit_price)}</td>
