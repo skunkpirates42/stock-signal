@@ -35,7 +35,8 @@ class TradingWorker:
                 self.trader.recover_worker_error()
                 if args:
                     self.trader.on_minute_bar(*args)
-                if time.monotonic() >= next_tick:
+                # The clock closes buckets, so it must not overtake minutes still queued.
+                if time.monotonic() >= next_tick and self.events.empty():
                     self.trader.tick()
                     next_tick = time.monotonic() + 5
             except Exception as exc:

@@ -2,6 +2,10 @@
 
 import logging
 
+import pandas as pd
+
+import config
+from data.sessions import utc
 from db.logger import _connect
 from live.trader import LiveTrader
 from live.worker import TradingWorker
@@ -111,3 +115,36 @@ def test_incomplete_bucket_preserves_failure_until_successful_batch(tmp_path, mo
     trader.process_batch({"AAA": bar("2026-06-10T14:10Z")})
     assert trader.worker_failure_count == 0
     assert status(trader)["status"] == "running"
+
+
+def minute_bars(trader_or_worker, start, minutes, symbol="AAA"):
+    for i in range(minutes):
+        ts = utc(start) + pd.Timedelta(minutes=i)
+        trader_or_worker.on_minute_bar(symbol, ts, 100, 101, 99, 100, 10)
+
+
+def drain(worker):
+    """Run the worker loop synchronously until its queue is empty."""
+    worker.stopping = True
+    worker._run()
+
+
+def test_heartbeat_does_not_close_a_bucket_whose_minutes_are_still_queued(tmp_path):
+    # A slow broker call let one complete bucket pile up behind the worker.
+    trader = LiveTrader(["AAA"], str(tmp_path / "worker.db"))
+    worker = TradingWorker(trader)
+    minute_bars(worker, "2026-06-10T14:00Z", 5)
+    drain(worker)
+    assert [b["volume"] for b in trader.windows["AAA"]] == [50]
+
+
+def test_heartbeat_waits_for_lateness_before_dropping_symbols_from_a_batch(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "BAR_LATENESS_SECONDS", 90)
+    trader = LiveTrader(["AAA", "BBB"], str(tmp_path / "worker.db"))
+    for symbol in trader.symbols:
+        minute_bars(trader, "2026-06-10T14:00Z", 5, symbol)
+    minute_bars(trader, "2026-06-10T14:05Z", 1, "AAA")
+    trader.tick("2026-06-10T14:06:01Z")  # BBB's next minute is a moment behind AAA's
+    minute_bars(trader, "2026-06-10T14:05Z", 1, "BBB")
+    trader.tick("2026-06-10T14:06:31Z")
+    assert {s: len(w) for s, w in trader.windows.items()} == {"AAA": 1, "BBB": 1}

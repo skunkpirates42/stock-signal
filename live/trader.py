@@ -235,9 +235,14 @@ class LiveTrader:
         self._drain_ready()
         return bar
 
-    def _drain_ready(self, force=False):
+    @staticmethod
+    def _bucket_overdue(start, at):
+        return at >= utc(start) + pd.Timedelta(minutes=5, seconds=config.BAR_LATENESS_SECONDS)
+
+    def _drain_ready(self, force=False, at=None):
         for ts in sorted(list(self.ready)):
-            if force or set(self.ready[ts]) == set(self.symbols):
+            overdue = force or (at is not None and self._bucket_overdue(ts, at))
+            if overdue or set(self.ready[ts]) == set(self.symbols):
                 self.process_batch(self.ready.pop(ts))
             else:
                 break
@@ -282,11 +287,9 @@ class LiveTrader:
     def tick(self, ts=None):
         ts = utc(ts or datetime.now(timezone.utc))
         for s, b in list(self.buckets.items()):
-            if b and ts >= b["start"] + pd.Timedelta(
-                minutes=5, seconds=config.BAR_LATENESS_SECONDS
-            ):
+            if b and self._bucket_overdue(b["start"], ts):
                 self._finish(s)
-        self._drain_ready(force=True)
+        self._drain_ready(at=ts)
         if self.is_alpaca:
             if config.SESSION_POLICY == "flatten" and flatten_due(ts):
                 self.broker.request_session_flatten()
