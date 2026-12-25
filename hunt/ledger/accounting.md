@@ -4,6 +4,7 @@
 
 ## Worth knowing
 
+- `report.py` decides between replay runs with the `replay_status` marker in `runs.manifest_json`; runs from before the marker count as not marked unfinished, and the title says only that.
 - `trades/cashflows.py` is called only from tests; no command, page or worker passes accounting events to a replay.
 - `trades.exit_at` has two text forms: `...T14:00:00+00:00` (local) and `... 14:00:00+00:00` (Alpaca). Compare it as time, never as text. A partial Alpaca exit sets it on a trade that is still OPEN.
 - `docs/research-notes.md` says `DB_PATH` also overrides the replay database; `config.py` uses `BACKTEST_DB_PATH` for that.
