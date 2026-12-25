@@ -73,3 +73,26 @@ def test_review_counts_sessions_of_every_holdout_window(tmp_path, monkeypatch):
     decision = review(tmp_path / "out")["decision"]
     assert decision["sessions_observed"] == 2
     assert "insufficient independent sessions (2 < 60)" in decision["reasons"]
+
+
+def test_quality_gate_rejections_are_not_reported_as_zero(tmp_path):
+    summary = run_comparison(
+        FIXTURES / "bars.json", FIXTURES / "windows.json", tmp_path / "out", allow_synthetic=True
+    )
+    table = [
+        [cell.strip() for cell in line.split("|")[1:-1]]
+        for line in (tmp_path / "out" / "comparison.md").read_text().splitlines()
+        if line.startswith("|")
+    ]
+    column = table[0].index("Opportunity loss")
+    shown = {(row[0], row[1]): row[column] for row in table[2:]}
+    for row in summary:
+        checks = row["diagnostics"]["candidate_gate_checks"]
+        loss = row["diagnostics"]["opportunity_loss"]
+        rejected = checks.get("rejected", 0)
+        assert loss["rejected_candidates"] == sum(loss["by_reason"].values()) == rejected
+        assert shown[(row["window"]["name"], row["variant"])] == str(rejected)
+        if row["variant"] == "baseline":
+            assert loss["rejection_rate"] is None
+        else:
+            assert loss["rejection_rate"] == rejected / (rejected + checks.get("accepted", 0)) > 0

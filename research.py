@@ -130,16 +130,16 @@ def diagnostics(result, db, w):
             )
         ]
     reasons, checks = Counter(), Counter()
-    regime_candidates, regime_rejections = 0, Counter()
+    gate_candidates, gate_rejections = 0, Counter()
     for s in signals:
         reasons[s["skip_reason"] or "eligible"] += 1
         if s["gate_json"]:
             detail = json.loads(s["gate_json"])
             checks["accepted" if detail["accepted"] else "rejected"] += 1
-            if detail.get("mode") == "regime":
-                regime_candidates += 1
+            if detail.get("mode") != "baseline":
+                gate_candidates += 1
                 if not detail["accepted"]:
-                    regime_rejections[detail.get("reason", "unknown_context")] += 1
+                    gate_rejections[detail.get("reason", "unknown_context")] += 1
             for name, check in detail["checks"].items():
                 checks[name + ":" + check["reason"]] += 1
     closed = [t for t in result["trades"] if t["outcome"] in CLOSED]
@@ -171,13 +171,13 @@ def diagnostics(result, db, w):
         "signal_execution_reasons": dict(reasons),
         "candidate_gate_checks": dict(checks),
         "opportunity_loss": {
-            "definition": "directional candidates rejected by the regime gate",
-            "directional_candidates": regime_candidates,
-            "rejected_candidates": sum(regime_rejections.values()),
+            "definition": "directional candidates rejected by the gate of this variant",
+            "directional_candidates": gate_candidates,
+            "rejected_candidates": sum(gate_rejections.values()),
             "rejection_rate": (
-                sum(regime_rejections.values()) / regime_candidates if regime_candidates else None
+                sum(gate_rejections.values()) / gate_candidates if gate_candidates else None
             ),
-            "by_reason": dict(regime_rejections),
+            "by_reason": dict(gate_rejections),
         },
         "by_side": {
             side: compute_metrics([t for t in closed if t["direction"] == side])
