@@ -27,7 +27,7 @@
 - "Reset filters" on /signals did nothing when changes were not applied yet, and "Clear dates" on the Overview left a typed date above unfiltered figures. 88a9e4d, `unappliedFilters.hunt-web-views.test.tsx`.
 - flow-run/H1: after Back the Overview showed another account and date than its figures belong to. 66b9d78, `are not brought back by the browser above the results of another address`; the behavior itself was checked in Chromium.
 - Sibling: /signals showed restored filters, or filters changed before the page was interactive, and "Apply filters" ignored them. 66b9d78, `are applied when they were made before the page became interactive`, `reach the search even when the form is sent before the page is interactive`.
-- /positions said "No open positions." while the broker reported shares that the journal does not know, after a failed update, and while another paper account had open positions. 1cef40b, `does not report an empty account while the broker holds shares or cannot be asked`.
+- /positions said "No open positions." while the broker reported shares that the journal does not know, after a failed update, and while another paper account had open positions. 1cef40b and c40652e, `does not report an empty account while the broker holds shares or cannot be asked`.
 - G1 (a LONG or SHORT without a trade gave no reason): done by flow-signal, e390d98.
 
 ## Parked
