@@ -20,6 +20,11 @@
 
 ## Settled
 
+- One order that Alpaca refused (HTTP 4xx, for example a stop beyond the current price or no short available) stopped all new entries for good, and a refused exit at session close was never sent again after the stop was canceled. Now stored as rejected. 5a7b0f9, `test_refused_entry_is_rejected_and_does_not_block_other_tickers`, `test_flatten_retries_an_exit_the_broker_refused`.
+- An uncertain submission with an empty error text did not stop the next ticker's order in the same bar. 5a7b0f9, `test_submission_without_a_definite_answer_stays_unresolved`.
+- At session close, a problem with one ticker canceled the stop and target of every other position but withheld their exits, so they stayed open overnight without protection. 0a60777, `test_flatten_exits_a_position_while_another_order_is_unresolved`, `test_flatten_keeps_protection_when_exposure_is_not_confirmed`.
+- Same-day Alpaca trades were listed before local and replay trades whatever their time, because fill times had another text form. 3dcfc92, `test_fill_times_sort_with_local_and_replay_trades`.
+
 ## Parked
 
 - Request rate: each 5 s tick sends one request per unfinished order plus two, so 8 open brackets need 18 per tick, near the 200 per minute I remember as Alpaca's limit. A 429 blocks entries until the next good tick. Next step: count requests in a paper session with 6 or more open positions.
