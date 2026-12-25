@@ -140,36 +140,44 @@ it("prevents submission when no approved local dataset is available", () => {
   expect(fetchResponse).not.toHaveBeenCalled();
 });
 
-it("submits the choices on screen when they changed before the page became interactive", async () => {
-  const second = {
-    ...catalog.datasets[0],
-    id: "market",
-    label: "Market data",
-    windows: ["development", "holdout"].map((id) => ({
-      id,
-      start: "2026-03-01",
-      end_exclusive: "2026-07-01",
-    })),
-  };
-  const form = <RunForm catalog={{ ...catalog, datasets: [...catalog.datasets, second] }} />;
-  const container = document.body.appendChild(document.createElement("div"));
-  container.innerHTML = renderToString(form);
-  // A browser restoring the page on Back, or a user on a slow load, changes the plain HTML.
-  screen.getByLabelText<HTMLSelectElement>("Dataset").value = "market";
-  screen.getByLabelText<HTMLSelectElement>("Cost scenario").value = "adverse-v2";
-  fetchResponse.mockResolvedValueOnce(Response.json({ data: { status: { run_id: RUN_ID } } }));
-  render(form, { container, hydrate: true });
+it.each([
+  { changed: "the window", marketFirst: true },
+  { changed: "the dataset", marketFirst: false },
+])(
+  "submits the choices on screen when $changed changed before the page became interactive",
+  async ({ marketFirst }) => {
+    const market = {
+      ...catalog.datasets[0],
+      id: "market",
+      label: "Market data",
+      windows: ["development", "holdout"].map((id) => ({
+        id,
+        start: "2026-03-01",
+        end_exclusive: "2026-07-01",
+      })),
+    };
+    const datasets = marketFirst ? [market, ...catalog.datasets] : [...catalog.datasets, market];
+    const form = <RunForm catalog={{ ...catalog, datasets }} />;
+    const container = document.body.appendChild(document.createElement("div"));
+    container.innerHTML = renderToString(form);
+    // A browser restoring the page on Back, or a user on a slow load, changes the plain HTML.
+    screen.getByLabelText<HTMLSelectElement>("Dataset").value = "market";
+    if (marketFirst) screen.getByLabelText<HTMLSelectElement>("Window").value = "holdout";
+    screen.getByLabelText<HTMLSelectElement>("Cost scenario").value = "adverse-v2";
+    fetchResponse.mockResolvedValueOnce(Response.json({ data: { status: { run_id: RUN_ID } } }));
+    render(form, { container, hydrate: true });
 
-  const shown = {
-    dataset_id: screen.getByLabelText<HTMLSelectElement>("Dataset").value,
-    window_id: screen.getByLabelText<HTMLSelectElement>("Window").value,
-    cost_profile_id: screen.getByLabelText<HTMLSelectElement>("Cost scenario").value,
-  };
-  await submit();
-  expect(submittedChoices(0)).toMatchObject(shown);
-  expect(shown).toEqual({
-    dataset_id: "market",
-    window_id: "development",
-    cost_profile_id: "adverse-v2",
-  });
-});
+    const shown = {
+      dataset_id: screen.getByLabelText<HTMLSelectElement>("Dataset").value,
+      window_id: screen.getByLabelText<HTMLSelectElement>("Window").value,
+      cost_profile_id: screen.getByLabelText<HTMLSelectElement>("Cost scenario").value,
+    };
+    await submit();
+    expect(submittedChoices(0)).toMatchObject(shown);
+    expect(shown).toEqual({
+      dataset_id: "market",
+      window_id: marketFirst ? "holdout" : "development",
+      cost_profile_id: "adverse-v2",
+    });
+  },
+);
