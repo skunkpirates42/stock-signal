@@ -6,11 +6,11 @@
 
 - Nothing here was run against Alpaca. HTTP status meanings and leg behavior come from the SDK source, the docs in `docs/execution/` and the fake clients in the tests.
 - `close_position` for a bracket needs three ticks: cancel legs, see them terminal, submit the exit. A refused exit is tried again every tick (5 s) with a new client ID, because the pending exit stays in the journal.
-- `safe_to_flatten` is now only an account-wide status for logs. The decision per ticker uses `confirmed_exposure` plus the unfinished orders of that ticker.
-- A bracket exit that Alpaca refuses for good adds one rejected order row per tick; the status stays blocked, and the reason is in `orders.last_error`.
+- `safe_to_flatten` is now only an account-wide status for logs. The decision per ticker uses `_confirm_exposure` plus the unfinished orders of that ticker.
+- An exit that Alpaca refuses for good adds one rejected order row per tick; the status stays blocked, and the reason is in `orders.last_error`.
 - Journal rows written before r1 keep their fill times with a space instead of `T`.
 - `reconcile` reads all open orders with one request and looks up by ID only what that list lacks: entries, `held` stops (forum reports say Alpaca leaves them out of open orders) and orders that ended. An order missing from the list proves nothing.
-- `close_position` settles only its own ticker (`_confirm_exposure`), then needs the account to hold exactly the journal quantity, with or without a bracket. The intent is stored first, so ticks go on with it after an outage or restart.
+- `close_position` settles only its own ticker (`_confirm_exposure`), then needs the account to hold at least the journal quantity in the same direction, with or without a bracket. Extra shares stay and still block entries. The intent is stored first, so ticks go on with it after an outage or restart.
 
 ## For other areas
 
@@ -28,8 +28,8 @@
 - An uncertain submission with an empty error text did not stop the next ticker's order in the same bar. 5a7b0f9, `test_submission_without_a_definite_answer_stays_unresolved`.
 - At session close, a problem with one ticker canceled the stop and target of every other position but withheld their exits, so they stayed open overnight without protection. 0a60777, `test_flatten_exits_a_position_while_another_order_is_unresolved`, `test_flatten_keeps_protection_when_exposure_is_not_confirmed`.
 - Same-day Alpaca trades were listed before local and replay trades whatever their time, because fill times had another text form. 3dcfc92, `test_fill_times_sort_with_local_and_replay_trades`.
-- A position without a bracket (older than brackets, or mapped) sent its stop as a market order without checking the account: journal 100 and account 60 opened a short of 40, while the journal said closed. 339962c, `test_stop_never_sells_shares_the_account_does_not_hold`, `test_stop_waits_out_an_outage_and_then_exits_without_another_bar`.
-- An entry that filled during the session flatten lost its stop and target before the account confirmed the quantity, so an outage left the shares unprotected. 339962c, `test_entry_filled_during_flatten_keeps_its_legs_until_the_position_is_confirmed`.
+- A position without a bracket (older than brackets, or mapped) sent its stop as a market order without checking the account: journal 100 and account 60 opened a short of 40, while the journal said closed. 339962c and 466f685, `test_stop_sells_only_its_own_shares_when_the_account_holds_more`, `test_stop_never_sells_shares_the_account_does_not_hold`, `test_stop_waits_out_an_outage_and_then_exits_without_another_bar`.
+- An entry that filled during the session flatten lost its stop and target before the account confirmed the quantity, so an outage left the shares unprotected. 339962c and 466f685, `test_entry_filled_during_flatten_keeps_its_legs_until_the_position_is_confirmed`.
 - With 7 or 8 open brackets and 200 requests per minute (the limit that forum posts and a third-party profile report; no official page found), session flatten closed no position before the bell and 429 answers blocked entries. Settles the parked request rate of r1. 339962c, `test_whole_watchlist_is_flat_before_the_close_within_the_request_limit`.
 
 ## Parked
