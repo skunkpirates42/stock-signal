@@ -126,6 +126,10 @@ def replay_connection(db_path: DbPath) -> Iterator[sqlite3.Connection]:
 
 def init_db(db_path: DbPath | None = None) -> None:
     with _connect(db_path) as conn:
+        # start-live.sh starts the API and the engine together. Take the write lock before
+        # reading the columns, or both services add the same one and the second crashes.
+        if not conn.in_transaction:
+            conn.execute("BEGIN IMMEDIATE")
         conn.execute(
             "CREATE TABLE IF NOT EXISTS schema_versions (version INTEGER PRIMARY KEY, applied_at TEXT)"
         )
@@ -137,7 +141,8 @@ def init_db(db_path: DbPath | None = None) -> None:
             for name, kind in columns.items():
                 if name not in existing:
                     conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {kind}")
-        conn.executescript("""
+        # Not executescript: it commits first, which would release the lock.
+        for statement in """
             CREATE TABLE IF NOT EXISTS runs (
                 id TEXT PRIMARY KEY, source TEXT, backend TEXT, account TEXT,
                 manifest_json TEXT NOT NULL, created_at TEXT NOT NULL);
@@ -189,7 +194,8 @@ def init_db(db_path: DbPath | None = None) -> None:
             CREATE UNIQUE INDEX IF NOT EXISTS accounting_payment_identity
                 ON accounting_postings(run_id, source, backend, account, accounting_version, payment_id)
                 WHERE payment_id IS NOT NULL;
-        """)
+        """.split(";"):
+            conn.execute(statement)
         conn.execute("INSERT OR IGNORE INTO schema_versions VALUES (1, ?)", (now(),))
         conn.execute(
             "INSERT OR IGNORE INTO schema_versions VALUES (?, ?)", (ACCOUNTING_VERSION, now())
