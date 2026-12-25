@@ -220,14 +220,8 @@ class LiveTrader:
         position = self.broker.open_positions.get(symbol)
         if self.is_alpaca or self.source != "live" or not position:
             return False
-        seen = position.get("observed_at")
-        entered = position.get("entry_at")
-        if not (seen or entered):
-            return False
-        for bar in bars:
-            ts = bar["timestamp"]
-            if (seen and ts <= utc(seen)) or (not seen and ts < utc(entered)):
-                continue
+        for bar in self._unobserved(position, bars):
+            ts = utc(bar["timestamp"])
             self._observe(position, ts)
             trigger = check_exit(position, bar)
             if trigger:
@@ -241,6 +235,13 @@ class LiveTrader:
                 return True
         save_position(position, self.db_path)
         return False
+
+    @staticmethod
+    def _unobserved(position, bars):
+        seen, entered = position.get("observed_at"), position.get("entry_at")
+        if seen:
+            return [bar for bar in bars if utc(bar["timestamp"]) > utc(seen)]
+        return [bar for bar in bars if entered and utc(bar["timestamp"]) >= utc(entered)]
 
     @staticmethod
     def _observe(position, ts):
@@ -650,7 +651,12 @@ class LiveTrader:
             pos = self.broker.open_positions.get(s)
             if not pos:
                 continue
-            self._observe(pos, ts)
+            # Behind an unfilled gap, a local position keeps its last observation, so that
+            # the bars of the gap are still checked once REST answers.
+            behind_gap = s in self.unfilled_gaps and not self.is_alpaca
+            observed = {k: pos.get(k) for k in ("observed_bars", "observed_at")}
+            for seen in self._unobserved(pos, self.windows[s]) if behind_gap else [bar]:
+                self._observe(pos, utc(seen["timestamp"]))
             trigger = check_exit(pos, bar)
             if trigger and not self.is_alpaca:
                 # Keep check_exit's stop-first tie rule; apply gaps only to the
@@ -682,6 +688,8 @@ class LiveTrader:
                     )
                     self._broker_events()
                     exited.add(s)
+            if behind_gap:
+                pos.update(observed)
             save_position(pos, self.db_path)
         results = {}
         regime = self._regime(decision_at)

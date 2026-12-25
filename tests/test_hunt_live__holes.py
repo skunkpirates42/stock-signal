@@ -75,7 +75,8 @@ def journaled_exit(trader):
 
 def test_silence_in_the_session_is_filled_before_the_next_decision(running):
     trader, rest = running
-    rest.bars |= {utc(t): bar(t) for t in pd.date_range("2026-06-10T14:00Z", periods=12, freq=STEP)}
+    # A backlog: REST already knows bars later than the one being decided.
+    rest.bars |= {t: bar(t) for t in pd.date_range("2026-06-10T14:00Z", periods=20, freq=STEP)}
     trader.process_batch({"AAA": bar("2026-06-10T15:00Z")})
     assert held(trader) == list(pd.date_range("2026-06-10T13:30Z", "2026-06-10T15:00Z", freq=STEP))
 
@@ -138,6 +139,39 @@ def test_stop_touched_in_a_failed_batch_closes_the_position(running, monkeypatch
     trader.process_batch({"AAA": bar("2026-06-10T14:15Z")})
     assert journaled_exit(trader)[:2] == ("recovered_stop", 98)
     assert held(trader).count(touching["timestamp"]) == 1
+
+
+def test_stop_touched_in_a_hole_is_found_after_a_failed_request(running):
+    trader, rest = running
+    open_long(trader)
+    for ts in ("14:00", "14:05", "14:10", "14:15"):
+        ts = utc(f"2026-06-10T{ts}Z")
+        rest.bars[ts] = bar(ts, low=97 if ts.minute == 10 else 99)
+    rest.down = True
+    trader.process_batch({"AAA": bar("2026-06-10T14:15Z")})
+    assert trader.broker.has_open("AAA")
+    rest.down = False
+    trader.process_batch({"AAA": bar("2026-06-10T14:20Z")})
+    assert journaled_exit(trader) == ("recovered_stop", 98, "2026-06-10T14:15:00+00:00")
+
+
+@pytest.mark.parametrize("back_at,held_bars", [("14:25", 6), (None, 5)])
+def test_bars_seen_beside_an_open_hole_are_counted_once(running, back_at, held_bars):
+    # 14:10 is missed; without REST it stays unknown and is not counted.
+    trader, rest = running
+    open_long(trader)
+    for ts in pd.date_range("2026-06-10T14:00Z", periods=5, freq=STEP):
+        rest.bars[ts] = bar(ts)
+    rest.down = True
+    for ts in ("14:15", "14:20", "14:25", "14:30"):
+        rest.down = rest.down and ts != back_at
+        high = 105 if ts == "14:30" else 101
+        trader.process_batch({"AAA": bar(f"2026-06-10T{ts}Z", high=high)})
+    with sqlite3.connect(trader.db_path) as conn:
+        assert conn.execute("SELECT exit_reason, bars_held FROM trades").fetchone() == (
+            "target",
+            held_bars,
+        )
 
 
 def test_hole_that_could_not_be_filled_stays_visible(running):
