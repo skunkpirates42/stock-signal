@@ -9,6 +9,7 @@
 - Every Alpaca REST client needs a time limit of its own, because alpaca-py sets none. Wrap new ones in `data/` with `bounded_client` from `data/__init__.py`. The limit covers connecting and each gap between bytes, not the whole answer, and not name resolution.
 - During a network outage the paced stream writes about 2.3 KB to `live.log` per attempt, so it takes about 54 hours without network to replace the 30 MB history.
 - alpaca-py logs through the root logger, so its messages land in `.live-logs/live.log` too.
+- The coordinator runs the tests on macOS. `shutdown()` on a listening socket works only on Linux, and closing it is not a portable way to wake a blocked `accept()`. A server that must stay silent needs no `accept()`: the kernel completes the handshake.
 
 ## For other areas
 
@@ -45,4 +46,4 @@
 ## Rounds
 
 - r1 2026-12-25: fixed 1, parked 1, handed over 2, dropped 4. Limits: no real Alpaca connection, no macOS notifications, no browser tests. Restarted twice after a failed merge build (H2); no product code changed, so the independent review was not repeated. Why the coordinator's machine could not reach the font host is unknown. A third restart, after the merge of live, broker and accounting r1, re-read the area and found no new bug; the independent review was again not repeated. Live has since fixed H1.
-- r2 2026-12-25: fixed 1, parked 0, handed over 1, dropped 2. Lens applied to the reconnect bug, the shutdown (H1) and the font download (H2). Read again and found nothing new: alert feed, desktop alerts, logging; session bounds and synthetic bars were run around holidays, early closes and clock changes. The parked `osascript` item still needs a Mac. Limits: no real Alpaca connection, no macOS, no browser tests, a connect timeout was not provoked.
+- r2 2026-12-25: fixed 1, parked 0, handed over 1, dropped 2. Lens applied to the reconnect bug, the shutdown (H1) and the font download (H2). Read again and found nothing new: alert feed, desktop alerts, logging; session bounds and synthetic bars were run around holidays, early closes and clock changes. The parked `osascript` item still needs a Mac. Limits: no real Alpaca connection, no macOS, no browser tests, a connect timeout was not provoked. Restarted once after the merge: the test's own socket cleanup failed on macOS, where `shutdown()` on a listening socket raises ENOTCONN. The test server no longer needs that call; no product code changed.
