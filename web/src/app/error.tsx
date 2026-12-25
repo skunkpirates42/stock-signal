@@ -1,11 +1,14 @@
 "use client";
 
-import { useEffect, useRef } from "react";
+import { useEffect, useEffectEvent, useRef, type RefObject } from "react";
 import { useSearchParams } from "next/navigation";
 import ErrorDetails from "@/components/ErrorDetails";
 import Page from "@/components/Page";
 import ScopeNote from "@/components/ScopeNote";
 import Button from "@/components/Button";
+
+// Which mounted page last showed each failure.
+const lastShownBy = new WeakMap<object, RefObject<string>>();
 
 export default function Error({
   error,
@@ -23,6 +26,15 @@ export default function Error({
     failedQuery.current = query;
     retry();
   }, [query, retry]);
+
+  // Back and Forward bring a failed page out of Next's cache with its old error, although the
+  // data may load by now. A retry that fails again has a new error, so this cannot loop.
+  const loadAgain = useEffectEvent(() => retry());
+  useEffect(() => {
+    const previous = lastShownBy.get(error);
+    lastShownBy.set(error, failedQuery);
+    if (previous && previous !== failedQuery) loadAgain();
+  }, [error]);
 
   return (
     <Page>
