@@ -31,6 +31,12 @@ def test_stop_never_sells_shares_the_account_does_not_hold(tmp_path, held):
     assert b.open_positions["NVDA"]["remaining_shares"] == 100
 
 
+def test_stop_sells_only_its_own_shares_when_the_account_holds_more(tmp_path):
+    c, b, trader = position_without_bracket(tmp_path, 150)  # 50 bought by hand
+    trader.process_batch({"NVDA": {**STOP_BAR, "timestamp": "2026-10-28T18:00Z"}})
+    assert c.positions["NVDA"] == 50 and not b.open_positions
+
+
 def test_stop_waits_out_an_outage_and_then_exits_without_another_bar(tmp_path):
     c, b, trader = position_without_bracket(tmp_path, 100)
     c.fail = "positions"
@@ -41,8 +47,9 @@ def test_stop_waits_out_an_outage_and_then_exits_without_another_bar(tmp_path):
     assert not c.positions["NVDA"] and not b.open_positions
 
 
+@pytest.mark.parametrize("outage", ["positions", "entry lookup"])
 def test_entry_filled_during_flatten_keeps_its_legs_until_the_position_is_confirmed(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, outage
 ):
     monkeypatch.setattr(config, "SESSION_POLICY", "flatten")
     c = BracketClient()
@@ -53,7 +60,15 @@ def test_entry_filled_during_flatten_keeps_its_legs_until_the_position_is_confir
     trader = LiveTrader(["NVDA"], b.db_path, broker=b)
     trader.tick("2026-10-28T19:56:00Z")
     c.fill(entry, 100, 100.5)
-    c.next_state, c.cancel_mode, c.fail = "filled", "confirm", "positions"
+    c.next_state, c.cancel_mode, c.fail = "filled", "confirm", outage
+    lookup = c.get_order_by_id
+
+    def entry_times_out(key, filter=None):
+        if key == entry and c.fail == "entry lookup":
+            raise TimeoutError("read timed out")
+        return lookup(key)
+
+    c.get_order_by_id = entry_times_out
     trader.tick("2026-10-28T19:56:05Z")
     assert {c.orders[entry + leg].status for leg in ("-limit", "-stop")} == {"new"}
     c.fail = None

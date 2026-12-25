@@ -112,9 +112,8 @@ class AlpacaBroker:
         self.events: list[tuple[str, dict[str, Any]]] = []
         self.open_positions: dict[str, dict[str, Any]] = {}
         self.blocked: str | None = None
-        # Account-wide status for logs. Flattening one ticker needs only its own exposure.
+        # Account-wide status for logs. Flattening one ticker needs only its own shares.
         self.safe_to_flatten = False
-        self.confirmed_exposure: set[str] = set()
         self._reload_open_positions()
 
     @staticmethod
@@ -579,9 +578,11 @@ class AlpacaBroker:
             entry = flatten.get(_parent_order_id(row) or row["id"])
             if row["state"] in TERMINAL_ORDER_STATES or entry is None:
                 continue
-            # The legs of a fill protect a position: close_position cancels them, once the
-            # account confirms the quantity to exit.
-            if self._is_bracket_leg(row) and entry["applied_qty"] > 0:
+            # The legs of a fill, also one not seen yet, protect a position: close_position
+            # cancels them, once the account confirms the quantity to exit.
+            if self._is_bracket_leg(row) and (
+                entry["applied_qty"] > 0 or entry["state"] == "unresolved"
+            ):
                 continue
             if not row["broker_id"]:
                 self.blocked = self.blocked or "Flatten entry identity awaiting reconciliation"
@@ -603,7 +604,6 @@ class AlpacaBroker:
     def reconcile(self) -> bool:
         self.blocked = None
         self.safe_to_flatten = False
-        self.confirmed_exposure = set()
         observed: dict[str, float] | None = None
         observation_at: str | None = None
         orders = self._orders()
@@ -654,19 +654,21 @@ class AlpacaBroker:
             return {}
 
     def _confirm_exposure(self, ticker: str) -> bool:
-        """Settle one ticker before its exit, without the requests of a full reconciliation."""
+        """Settle one ticker, then say whether the account holds the shares its exit needs.
+
+        Shares beyond the journal, bought by hand, are left alone and do not stop the exit.
+        """
         self._sync_orders(self._orders(ticker))
-        self.confirmed_exposure.discard(ticker)
         try:
-            held = self._fetch_broker_positions().get(ticker)
+            held = self._fetch_broker_positions().get(ticker, 0)
         except Exception as exc:
             self.blocked = f"Reconciliation unavailable: {exc}"
             return False
         position = self.open_positions.get(ticker)
-        if position is None or held != self._signed_shares(position):
+        if position is None:
             return False
-        self.confirmed_exposure.add(ticker)
-        return True
+        needed = self._signed_shares(position)
+        return held >= needed if needed > 0 else held <= needed
 
     @staticmethod
     def _signed_shares(position: Mapping[str, Any]) -> int:
@@ -788,9 +790,6 @@ class AlpacaBroker:
 
     def _block_on_exposure_mismatch(self, broker_positions: dict[str, float]) -> None:
         expected = {s: self._signed_shares(pos) for s, pos in self.open_positions.items()}
-        self.confirmed_exposure = {
-            symbol for symbol, qty in expected.items() if broker_positions.get(symbol) == qty
-        }
         if broker_positions != expected:
             self.blocked = (
                 f"Broker/DB exposure mismatch: expected={expected}, actual={broker_positions}"
