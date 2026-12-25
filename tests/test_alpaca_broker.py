@@ -444,3 +444,58 @@ def test_fill_times_sort_with_local_and_replay_trades(tmp_path):
         day = trade["exit_at"][:10]
         earlier, later = f"{day}T00:00:00+00:00", f"{day}T23:59:59.999999+00:00"
         assert earlier <= trade["entry_at"] <= trade["exit_at"] <= later
+
+
+def lost_entry(tmp_path, monkeypatch):
+    """A submission that got no answer, on a broker whose clock the test sets."""
+    clock = {"minute": 0}
+    monkeypatch.setattr(
+        "trades.alpaca_broker.now", lambda: f"2026-03-10T15:{clock['minute']:02d}:00+00:00"
+    )
+    c = FakeClient()
+    b = broker(tmp_path, c)
+    c.fail = "before"
+    b.open_position(LONG, 0)
+    c.fail = None
+
+    def answer_lookups_with(status):
+        def lookup(key):
+            raise api_error(status, "order not found")
+
+        c.get_order_by_client_id = lookup
+
+    def reconcile_at(minute):
+        clock["minute"] = minute
+        return broker(tmp_path, c).reconcile()
+
+    return c, b, answer_lookups_with, reconcile_at
+
+
+def test_order_alpaca_does_not_know_for_five_minutes_is_rejected_and_never_resent(
+    tmp_path, monkeypatch
+):
+    c, b, answer_lookups_with, reconcile_at = lost_entry(tmp_path, monkeypatch)
+    answer_lookups_with(404)
+    assert not reconcile_at(1)
+    assert not reconcile_at(5)
+    assert b.has_open("NVDA")
+
+    reconcile_at(6)
+    assert reconcile_at(7)
+    order = b._orders()[0]
+    assert order["state"] == "rejected" and "did not know" in order["last_error"]
+    assert not b.has_open("NVDA")
+    assert c.submitted == []
+
+
+def test_five_minutes_count_only_uninterrupted_not_found_answers(tmp_path, monkeypatch):
+    _, b, answer_lookups_with, reconcile_at = lost_entry(tmp_path, monkeypatch)
+    answer_lookups_with(404)
+    reconcile_at(1)
+    answer_lookups_with(500)
+    reconcile_at(4)
+    answer_lookups_with(404)
+    reconcile_at(7)
+    assert b._orders()[0]["state"] == "unresolved"
+    reconcile_at(12)
+    assert b._orders()[0]["state"] == "rejected"

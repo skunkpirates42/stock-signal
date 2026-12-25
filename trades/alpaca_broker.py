@@ -10,7 +10,7 @@ import math
 import sqlite3
 import uuid
 from collections.abc import Iterable, Mapping
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, overload
 
@@ -36,6 +36,8 @@ FAILED_ORDER_STATES = ("rejected", "expired", "suspended")
 # HTTP answers to a submission that prove Alpaca created no order. Timeouts (408), 5xx and
 # lost connections prove nothing: those orders may exist and stay unresolved.
 REFUSED_SUBMISSION_CODES = {400, 401, 403, 404, 422, 429}
+# Long enough for an accepted order to become visible to a lookup by client ID.
+UNKNOWN_ORDER_GRACE = timedelta(minutes=5)
 OrderRow = Mapping[str, Any] | sqlite3.Row
 
 
@@ -658,7 +660,29 @@ class AlpacaBroker:
             if _is_bracket(row):
                 self._discover_legs(row["id"], order)
         except Exception as exc:
-            self._mark_unresolved(row["id"], exc)
+            if row["state"] == "unresolved" and not row["broker_id"]:
+                self._settle_unanswered_submission(row, exc)
+            else:
+                self._mark_unresolved(row["id"], exc)
+
+    def _settle_unanswered_submission(self, row: Mapping[str, Any], exc: Exception) -> None:
+        from alpaca.common.exceptions import APIError
+
+        payload = _payload(row)
+        unknown_since = payload.pop("unknown_since", None)
+        if isinstance(exc, APIError) and exc.status_code == 404:
+            unknown_since = unknown_since or now()
+            age = datetime.fromisoformat(now()) - datetime.fromisoformat(unknown_since)
+            if age >= UNKNOWN_ORDER_GRACE:
+                minutes = UNKNOWN_ORDER_GRACE.seconds // 60
+                self._mark_refused(
+                    row["id"], RuntimeError(f"Alpaca did not know this order for {minutes} minutes")
+                )
+                return
+            payload["unknown_since"] = unknown_since
+        with _connect(self.db_path) as conn:
+            _update(conn, "orders", row["id"], {"payload_json": json.dumps(payload)})
+        self._mark_unresolved(row["id"], exc)
 
     @staticmethod
     def _needs_broker_sync(row: Mapping[str, Any], known_leg_count: int) -> bool:
