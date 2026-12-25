@@ -64,6 +64,7 @@ TRADES = {
     "exit_reason": "TEXT",
     "remaining_shares": "INTEGER",
     "observed_bars": "INTEGER DEFAULT 0",
+    "observed_at": "TEXT",
     "entry_cost": "REAL DEFAULT 0",
     "entry_order_id": "TEXT",
     "state_json": "TEXT",
@@ -654,6 +655,7 @@ def save_position(position: Mapping[str, Any], db_path: DbPath | None = None) ->
             position["db_id"],
             {
                 "observed_bars": position.get("observed_bars", 0),
+                "observed_at": position.get("observed_at"),
                 "state_json": json.dumps(position.get("pending_exit")),
             },
         )

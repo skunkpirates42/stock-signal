@@ -39,6 +39,8 @@ from trades.tracker import check_exit
 
 logger = logging.getLogger(__name__)
 
+BARS_PER_SESSION = 78
+
 # An entry is executable only this long after the bar that decided it.
 MAX_ENTRY_DELAY = pd.Timedelta(minutes=5)
 
@@ -139,20 +141,86 @@ class LiveTrader:
         return broker
 
     def seed(self):
-        cutoff = utc(datetime.now(timezone.utc)) - pd.Timedelta(seconds=config.BAR_LATENESS_SECONDS)
         for s in self.symbols:
-            df = get_bars(s, self.window_size)
-            # REST timestamps carry alpaca-py's TzInfo; mixing it with live bars' stdlib UTC breaks indicators.
-            records = [{**r, "timestamp": utc(r["timestamp"])} for r in df.to_dict("records")]
-            records = [
-                r
-                for r in records
-                if in_regular_hours(r["timestamp"])
-                and r["timestamp"] + pd.Timedelta(minutes=5) <= cutoff
-            ]
+            records = self._completed_history(s)
+            self._exit_on_missed_bars(s, records)
             self.windows[s] = deque(records, maxlen=self.window_size)
             if records:
                 self.last_closed[s] = records[-1]["timestamp"]
+
+    def _completed_history(self, symbol):
+        cutoff = utc(datetime.now(timezone.utc)) - pd.Timedelta(seconds=config.BAR_LATENESS_SECONDS)
+        df = get_bars(symbol, self._history_length(symbol))
+        # REST timestamps carry alpaca-py's TzInfo; mixing it with live bars' stdlib UTC breaks indicators.
+        records = [{**r, "timestamp": utc(r["timestamp"])} for r in df.to_dict("records")]
+        return [
+            r
+            for r in records
+            if in_regular_hours(r["timestamp"])
+            and r["timestamp"] + pd.Timedelta(minutes=5) <= cutoff
+        ]
+
+    def _history_length(self, symbol):
+        """Enough bars for the indicators and for every bar an open position may have missed."""
+        position = self.broker.open_positions.get(symbol)
+        since = position and (position.get("observed_at") or position.get("entry_at"))
+        if not since:
+            return self.window_size
+        days = (datetime.now(timezone.utc).date() - utc(since).date()).days + 1
+        return max(self.window_size, BARS_PER_SESSION * days)
+
+    def _exit_on_missed_bars(self, symbol, bars):
+        """Close a local position at the first level touched by a bar the engine never saw."""
+        position = self.broker.open_positions.get(symbol)
+        if self.is_alpaca or self.source != "live" or not position:
+            return False
+        seen = position.get("observed_at")
+        entered = position.get("entry_at")
+        if not (seen or entered):
+            return False
+        for bar in bars:
+            ts = bar["timestamp"]
+            if (seen and ts <= utc(seen)) or (not seen and ts < utc(entered)):
+                continue
+            self._observe(position, ts)
+            trigger = check_exit(position, bar)
+            if trigger:
+                self._close_local(
+                    symbol,
+                    self._gapped_price(position, bar, trigger),
+                    trigger["outcome"],
+                    f"recovered_{trigger['reason']}",
+                    ts + pd.Timedelta(minutes=5),
+                )
+                return True
+        save_position(position, self.db_path)
+        return False
+
+    @staticmethod
+    def _observe(position, ts):
+        position["observed_bars"] = (position.get("observed_bars") or 0) + 1
+        position["observed_at"] = ts.isoformat()
+
+    @staticmethod
+    def _gapped_price(position, bar, trigger):
+        """The touched level, or the open when the bar opened beyond it."""
+        price, open_price = trigger["exit_price"], float(bar["open"])
+        lower_level = (position["direction"] == "LONG") == (trigger["reason"] == "stop")
+        return min(price, open_price) if lower_level else max(price, open_price)
+
+    def _close_local(self, symbol, price, outcome, reason, exit_at):
+        position = self.broker.open_positions[symbol]
+        trade = self.broker.close_position(
+            symbol,
+            price,
+            outcome,
+            self.bar_count[symbol],
+            bars_held=position["observed_bars"],
+            exit_reason=reason,
+            exit_at=exit_at.isoformat(),
+        )
+        close_trade(position["db_id"], trade, self.db_path)
+        self._emit("close", trade)
 
     def _emit(self, kind, payload):
         if kind in ("open", "close"):
@@ -511,48 +579,30 @@ class LiveTrader:
             pos = self.broker.open_positions.get(s)
             if not pos:
                 continue
-            pos["observed_bars"] = (pos.get("observed_bars") or 0) + 1
+            self._observe(pos, ts)
             trigger = check_exit(pos, bar)
             if trigger and not self.is_alpaca:
                 # Keep check_exit's stop-first tie rule; apply gaps only to the
                 # selected level. The final regular-hours bar can touch intrabar.
-                price = trigger["exit_price"]
-                open_price = float(bar["open"])
-                lower_level = (pos["direction"] == "LONG") == (trigger["reason"] == "stop")
-                price = min(price, open_price) if lower_level else max(price, open_price)
-                trade = self.broker.close_position(
+                self._close_local(
                     s,
-                    price,
+                    self._gapped_price(pos, bar, trigger),
                     trigger["outcome"],
-                    self.bar_count[s],
-                    bars_held=pos["observed_bars"],
-                    exit_reason=trigger["reason"],
-                    exit_at=decision_at.isoformat(),
+                    trigger["reason"],
+                    decision_at,
                 )
-                close_trade(pos["db_id"], trade, self.db_path)
-                self._emit("close", trade)
                 exited.add(s)
                 continue
             pending_exit = pos.get("pending_exit")
             flatten = config.SESSION_POLICY == "flatten" and flatten_due(decision_at)
             if not self.is_alpaca and executable and (pending_exit or flatten):
                 reason = pending_exit["reason"] if pending_exit else "session_close"
-                trade = self.broker.close_position(
-                    s,
-                    float(bar["close"]),
-                    reason,
-                    self.bar_count[s],
-                    bars_held=pos["observed_bars"],
-                    exit_reason=reason,
-                    exit_at=decision_at.isoformat(),
-                )
-                close_trade(pos["db_id"], trade, self.db_path)
-                self._emit("close", trade)
+                self._close_local(s, float(bar["close"]), reason, reason, decision_at)
                 exited.add(s)
                 continue
             if trigger:
                 if self.is_alpaca and self.broker.can_exit_on_trigger(s):
-                    trade = self.broker.close_position(
+                    self.broker.close_position(
                         s,
                         trigger["exit_price"],
                         trigger["outcome"],

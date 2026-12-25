@@ -12,6 +12,9 @@ from collections import deque
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import pandas as pd
+import pytest
+
 import config
 from db.logger import close_trade, init_db, log_signal, log_trade_open
 from live.trader import LiveTrader, floor_5min, in_regular_hours
@@ -283,3 +286,81 @@ run_live.main()
         process.kill()
     with sqlite3.connect(db) as conn:
         assert conn.execute("SELECT status FROM runtime_status").fetchall() == [("stopped",)]
+
+
+def _rest_bars(monkeypatch, *bars):
+    """REST history of five-minute bars, given as (minutes after RTH, open, high, low)."""
+    import live.trader as trader_module
+
+    rows = [
+        {
+            "timestamp": RTH + timedelta(minutes=minute),
+            "open": open_,
+            "high": high,
+            "low": low,
+            "close": open_,
+            "volume": 1000,
+        }
+        for minute, open_, high, low in bars
+    ]
+    monkeypatch.setattr(trader_module, "get_bars", lambda symbol, limit: pd.DataFrame(rows))
+    return rows
+
+
+def _engine_with_open_long(tmp_path):
+    """A long at 100 (stop 98, target 104) whose entry bar, RTH, was the last one observed."""
+    db = str(tmp_path / "recovery.db")
+    trader = LiveTrader(["AAA"], db_path=db)
+    trader.pending["AAA"] = {
+        "ticker": "AAA",
+        "direction": "LONG",
+        "entry": 100.0,
+        "stop": 98.0,
+        "target": 104.0,
+        "signal_id": 1,
+        "decision_at": RTH.isoformat(),
+    }
+    trader.process_batch(
+        {"AAA": {"timestamp": RTH, "open": 100, "high": 101, "low": 99, "close": 100, "volume": 1}}
+    )
+    return db
+
+
+def _journaled_exit(db):
+    conn = sqlite3.connect(db)
+    row = conn.execute("SELECT outcome, exit_reason, exit_price, exit_at FROM trades").fetchone()
+    conn.close()
+    return row
+
+
+@pytest.mark.parametrize(
+    "bar,outcome,reason,price",
+    [
+        ((10, 100, 101, 97), "LOSS", "recovered_stop", 98),
+        ((10, 96, 97, 95), "LOSS", "recovered_stop", 96),
+        ((10, 101, 105, 100), "WIN", "recovered_target", 104),
+    ],
+)
+def test_restart_closes_at_the_first_level_touched_while_down(
+    tmp_path, monkeypatch, bar, outcome, reason, price
+):
+    db = _engine_with_open_long(tmp_path)
+    _rest_bars(monkeypatch, (0, 100, 101, 99), (5, 100, 101, 99), bar, (15, 100, 110, 90))
+
+    trader = LiveTrader(["AAA"], db_path=db)
+    trader.seed()
+
+    assert not trader.broker.has_open("AAA")
+    exit_at = (RTH + timedelta(minutes=15)).isoformat()
+    assert _journaled_exit(db) == (outcome, reason, price, exit_at)
+
+
+def test_restart_ignores_bars_that_were_already_observed(tmp_path, monkeypatch):
+    db = _engine_with_open_long(tmp_path)
+    _rest_bars(monkeypatch, (-5, 100, 110, 90), (0, 100, 110, 90), (5, 100, 101, 99))
+
+    trader = LiveTrader(["AAA"], db_path=db)
+    trader.seed()
+
+    assert trader.broker.has_open("AAA")
+    assert trader.broker.open_positions["AAA"]["observed_bars"] == 2
