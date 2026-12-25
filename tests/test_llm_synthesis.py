@@ -9,8 +9,10 @@ import anthropic
 import openai
 
 import config
+from db.logger import _connect, init_db, log_signal
 from signals import llm_synthesis
-from signals.llm_synthesis import synthesize
+from signals.engine import generate_signal
+from signals.llm_synthesis import signal_from_row, synthesize
 
 
 def _actionable():
@@ -200,3 +202,40 @@ def test_prompt_forbids_changing_the_decision():
 def test_wait_prompt_asks_why_it_stood_aside():
     prompt = llm_synthesis._prompt_for(_wait())
     assert "WAIT" in prompt or "stood aside" in prompt.lower()
+
+
+def _saved_signal(tmp_path, **indicators):
+    """Journal one engine signal and read it back the way the dashboard does."""
+    values = {
+        "close": 110.0,
+        "rsi": 30.0,
+        "sma20": 100.0,
+        "sma50": 90.0,
+        "vwap": 105.0,
+        "macd": 1.0,
+        "bb_pct": 0.1,
+        "volume_ratio": 1.0,
+        "atr": 2.0,
+        **indicators,
+    }
+    signal = generate_signal("AAPL", values)
+    # An open position replaces the engine's own skip reason before the row is saved.
+    signal["skip_reason"] = "position_or_order_open"
+    db = str(tmp_path / "signals.db")
+    init_db(db)
+    signal_id = log_signal(signal, db_path=db)
+    with _connect(db) as conn:
+        row = conn.execute("SELECT * FROM signals WHERE id = ?", (signal_id,)).fetchone()
+    return signal, signal_from_row(row)
+
+
+def test_missing_vwap_is_not_explained_as_a_split_vote(tmp_path):
+    # A session that opens on a zero-volume bar has no VWAP yet, so nobody voted.
+    for signal in _saved_signal(tmp_path, vwap=float("nan")):
+        reasoning = synthesize(signal, provider="template")["reasoning"]
+        assert "vwap" in reasoning
+        assert "split" not in reasoning and "neutral" not in reasoning
+
+        prompt = llm_synthesis._prompt_for(signal)
+        assert "vwap" in prompt
+        assert "disagreed" not in prompt and "neutral" not in prompt
