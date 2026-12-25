@@ -1,0 +1,144 @@
+"""The replay command: refused output, unusable datasets, provenance and unfinished runs."""
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import pandas as pd
+import pytest
+
+import backtest
+from db.logger import _connect
+
+ROOT = Path(__file__).resolve().parents[1]
+FIXTURE = ROOT / "tests/fixtures/bars.json"
+
+
+def run_command(monkeypatch, *args):
+    monkeypatch.setattr(sys, "argv", ["backtest.py", *map(str, args)])
+    backtest.main()
+
+
+def small_dataset(path, freq="5min", start="2026-06-10T13:30Z", stamp=str):
+    rows = [
+        dict(timestamp=stamp(t), open=100, high=101, low=99, close=100, volume=1000)
+        for t in pd.date_range(start, periods=8, freq=freq)
+    ]
+    path.write_text(json.dumps({"AAA": rows}))
+    return path
+
+
+@pytest.mark.parametrize("saved", ["manifest.json", "bars.json", "trades.json"])
+def test_occupied_output_is_refused_before_the_replay(tmp_path, monkeypatch, saved):
+    out = tmp_path / "out"
+    out.mkdir()
+    dataset = small_dataset(tmp_path / "input.json")
+    (out / saved).write_text("mine")
+    with pytest.raises(SystemExit):
+        run_command(
+            monkeypatch, "--dataset", dataset, "--output", out, "--db", tmp_path / "replay.db"
+        )
+    assert (out / saved).read_text() == "mine"
+    assert [p.name for p in out.iterdir()] == [saved]
+    assert not (tmp_path / "replay.db").exists()
+
+
+@pytest.mark.parametrize(
+    "variant",
+    [
+        dict(freq="1min"),
+        dict(freq="15min"),
+        dict(start="2026-06-10T13:32Z"),
+        dict(start="2026-06-10T10:00Z"),
+        # DataFrame.to_json writes epoch milliseconds, which read as 1970.
+        dict(stamp=lambda t: t.value // 10**6),
+    ],
+)
+def test_dataset_without_five_minute_session_bars_is_refused(tmp_path, monkeypatch, variant):
+    dataset = small_dataset(tmp_path / "input.json", **variant)
+    with pytest.raises(SystemExit):
+        run_command(
+            monkeypatch,
+            "--dataset",
+            dataset,
+            "--output",
+            tmp_path / "out",
+            "--db",
+            tmp_path / "replay.db",
+        )
+    assert not (tmp_path / "out").exists()
+    assert not (tmp_path / "replay.db").exists()
+
+
+def test_command_accepts_gaps_and_names_the_feed(tmp_path, monkeypatch, capsys):
+    dataset = small_dataset(tmp_path / "input.json")
+    bars = json.loads(dataset.read_text())
+    del bars["AAA"][3]
+    # A thinly traded symbol may have no two adjacent bars.
+    bars["THIN"] = bars["AAA"][::3]
+    dataset.write_text(json.dumps(bars))
+    dataset.with_suffix(".meta.json").write_text(json.dumps({"feed": "synthetic: invented"}))
+    run_command(
+        monkeypatch,
+        "--dataset",
+        dataset,
+        "--output",
+        tmp_path / "out",
+        "--db",
+        tmp_path / "replay.db",
+    )
+    assert "synthetic: invented" in capsys.readouterr().out
+    assert len(json.loads((tmp_path / "out/bars.json").read_text())["AAA"]) == 7
+
+
+def test_manifest_revision_belongs_to_this_code_from_any_directory(tmp_path, monkeypatch):
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com"]
+    subprocess.check_call([*git, "init", "-q"], cwd=tmp_path)
+    subprocess.check_call([*git, "commit", "-q", "--allow-empty", "-m", "other"], cwd=tmp_path)
+    inside = backtest.manifest_for({}, "fixture")
+    monkeypatch.chdir(tmp_path)
+    outside = backtest.manifest_for({}, "fixture")
+    assert outside["revision"] == inside["revision"]
+    assert outside["working_diff_sha256"] == inside["working_diff_sha256"]
+
+
+def test_manifest_diff_covers_staged_edits_of_this_code(tmp_path, monkeypatch):
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com"]
+    code = tmp_path / "backtest.py"
+    code.write_text("a = 1\n")
+    subprocess.check_call([*git, "init", "-q"], cwd=tmp_path)
+    subprocess.check_call([*git, "add", "backtest.py"], cwd=tmp_path)
+    subprocess.check_call([*git, "commit", "-q", "-m", "code"], cwd=tmp_path)
+    monkeypatch.setattr(backtest, "__file__", str(code))
+    clean = backtest.manifest_for({}, "fixture")["working_diff_sha256"]
+    code.write_text("a = 2\n")
+    subprocess.check_call([*git, "add", "backtest.py"], cwd=tmp_path)
+    assert backtest.manifest_for({}, "fixture")["working_diff_sha256"] != clean
+
+
+def test_interrupted_replay_stays_marked_unfinished(tmp_path, monkeypatch):
+    bars = {s: pd.DataFrame(rows) for s, rows in json.loads(FIXTURE.read_text()).items()}
+    db = str(tmp_path / "replay.db")
+    finished = backtest.run_portfolio(bars, db)
+    process = backtest.LiveTrader.process_batch
+    calls = []
+
+    def interrupt(self, batch):
+        calls.append(1)
+        if len(calls) > 120:
+            raise KeyboardInterrupt
+        return process(self, batch)
+
+    monkeypatch.setattr(backtest.LiveTrader, "process_batch", interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        backtest.run_portfolio(bars, db)
+    with _connect(db) as conn:
+        runs = {r["id"]: json.loads(r["manifest_json"]) for r in conn.execute("SELECT * FROM runs")}
+        partial = conn.execute(
+            "SELECT count(*) FROM signals WHERE run_id<>?", (finished["run_id"],)
+        ).fetchone()[0]
+    assert partial  # the interrupted run really left rows behind
+    # A finished journal manifest equals the exported one; research_review matches on that.
+    assert runs.pop(finished["run_id"]) == finished["manifest"]
+    assert [m["replay_status"] for m in runs.values()] == ["unfinished"]
