@@ -18,7 +18,7 @@
 
 ## Settled
 
-- web-data/H1 and api/H2: a paper account that refused every entry, or had a stuck order, looked healthy on every page. d0507f0, `says without opening the details which order is stuck or was refused, and why`.
+- web-data/H1 and api/H2: a paper account that refused every entry, or had a stuck order, looked healthy on every page. d0507f0, `says without opening the details which order is stuck or was refused, and why`. The engine's own exits stay visible since 76ff674.
 - accounting/H1: Recent fills put an Alpaca exit below older local exits of the same day. 310391b, `lists the newest exit first when local and Alpaca exits write their time differently`.
 - signals/H1: a trade signal with 4 of 6 votes and thin volume looked as if it had missed the threshold. 3f31704, `shows the threshold as cleared when thin volume lowered the confidence of a trade signal`.
 - signals/H2: a bar without VWAP was explained as weak agreement with "0 bull / 0 bear / 0 neutral"; a signal without recorded votes got the same invented reason. 3e4f801, `rationale.hunt-web-views.test.tsx`.
