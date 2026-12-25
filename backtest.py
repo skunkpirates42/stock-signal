@@ -463,6 +463,27 @@ def check_output_directory(directory):
         )
 
 
+def result_notes(result):
+    """What a reader must know before trusting the numbers of a result."""
+    settings = result["manifest"]["settings"]
+    if any(settings[k] for k in ("SPREAD_BPS", "SLIPPAGE_BPS", "FEE_PER_SHARE")):
+        notes = ["Costs are modeled, not measured spread."]
+    else:
+        notes = ["Costs: none modeled; P&L is before any trading cost."]
+    # An entry needs a full window at the decision, then the very next bar to fill on.
+    step, idle = pd.Timedelta(minutes=5), []
+    for symbol, rows in sorted(result["dataset"].items()):
+        times = [utc(r["timestamp"]) for r in rows[config.WARMUP_BARS - 1 :]]
+        if not any(later - earlier == step for earlier, later in zip(times, times[1:])):
+            idle.append(symbol)
+    if idle:
+        notes.append(
+            f"No trade was possible in {', '.join(idle)}: an entry needs {config.WARMUP_BARS} "
+            "bars and then a bar five minutes after the last of them."
+        )
+    return notes
+
+
 def export_result(result, directory):
     check_output_directory(directory)
     path = Path(directory)
@@ -490,7 +511,8 @@ def export_result(result, directory):
         + "Entry fill policy: next observed five-minute open; signal levels retained; crossed levels reject entry.\n"
         + "Exit policy: touching bar stop/target level or gap open; stop wins ties, including gaps.\n"
         + "Session exits: observed close before session end, otherwise pending next executable close.\n"
-        + "Costs are modeled, not measured spread.\n"
+        + "\n".join(result_notes(result))
+        + "\n"
         + f"Feed: {result['manifest']['feed']}. Dataset: {result['manifest']['dataset_sha256']}\n"
     )
 
@@ -578,6 +600,7 @@ def main():
     )
     export_result(result, args.output)
     print(format_report(result["metrics"]))
+    print("\n".join(result_notes(result)))
     print(f"Feed: {feed}")
     print(f"Artifacts: {args.output}; run: {result['run_id']}")
 

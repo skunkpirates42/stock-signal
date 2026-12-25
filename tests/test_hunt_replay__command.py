@@ -158,3 +158,31 @@ def test_output_that_cannot_be_created_is_refused_before_the_replay(tmp_path, mo
             tmp_path / "replay.db",
         )
     assert not (tmp_path / "replay.db").exists()
+
+
+def test_symbols_that_can_never_trade_are_named(tmp_path, monkeypatch, capsys):
+    bars = json.loads(FIXTURE.read_text())
+    assert set(bars) == {"AAA", "SPY", "QQQ"}
+    bars["AAA"] = bars["AAA"][::3]  # 52 bars, but no next bar in time for any entry
+    bars["QQQ"] = bars["QQQ"][:50]  # the first signal comes with the last bar
+    bars["NEW"] = bars["SPY"][:51]  # just enough: one signal and one bar to fill it
+    dataset = tmp_path / "input.json"
+    dataset.write_text(json.dumps(bars))
+    out = tmp_path / "out"
+    run_command(monkeypatch, "--dataset", dataset, "--output", out, "--db", tmp_path / "replay.db")
+    for text in (capsys.readouterr().out, (out / "report.txt").read_text()):
+        (line,) = [line for line in text.splitlines() if "AAA" in line]
+        assert "QQQ" in line and "SPY" not in line and "NEW" not in line
+
+
+@pytest.mark.parametrize("fee,modeled", [(0, False), (0.01, True)])
+def test_result_without_costs_does_not_claim_modeled_costs(
+    tmp_path, monkeypatch, capsys, fee, modeled
+):
+    monkeypatch.setattr(backtest.config, "FEE_PER_SHARE", fee)
+    out = tmp_path / "out"
+    run_command(monkeypatch, "--dataset", FIXTURE, "--output", out, "--db", tmp_path / "replay.db")
+    for text in (capsys.readouterr().out, (out / "report.txt").read_text()):
+        (line,) = [line for line in text.splitlines() if line.startswith("Costs")]
+        assert ("modeled, not measured" in line) == modeled
+        assert ("before any trading cost" in line) != modeled
