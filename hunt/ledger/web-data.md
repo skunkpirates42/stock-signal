@@ -22,7 +22,7 @@
 
 - An account with a blank name (trades saved under a blank `ACCOUNT_NAMESPACE` before that was refused) showed the P&L of all accounts of its broker added up on the Overview, and no name in the account list. In a journal with -$500 there and +$10 under `local`, it showed -$490. e43da6f, `asks for the trades of a blank account only, not for those of every account`.
 - G1: `skip_reason` reaches the page since e390d98 (flow-signal). H1: shown since d0507f0 (web-views). H2: accepted by the API since 9449390 (flow-freshness).
-- web-runs/H1: 35809a9, see the last line of this list. web-runs/H2: ESLint loads before the cases of `responseValidation.test.ts`, done by flow-order.
+- web-runs/H1: a view of live trades only claimed blended replay; 35809a9, described below. web-runs/H2: ESLint loads before the cases of `responseValidation.test.ts`, done by flow-order.
 - api/H1: refused orders and the reason of a stuck order were dropped before they reached the page. 4b9a56b, `keeps refused orders and the reason an order is stuck`. Nothing shows them yet (H1).
 - api/H3: after a change of `BROKER` the status line said "Heartbeat stale" for good although the engine ran. 4b9a56b, `ignores a replaced engine that ...`.
 - After a change of paper account, `/positions` opened on the alphabetically first one, so it could show the abandoned account as stale and hide the open positions of the current one. cd343c0 and a18cc33, `opens on the account whose worker runs now, not on a replaced one`.
