@@ -54,7 +54,9 @@ export function formatWindowDates(start: string, endExclusive: string): string {
 }
 
 function windowKey(result: Result): string {
-  return `${result.window.name}|${result.window.start}|${result.window.end_exclusive}`;
+  // Comparisons keep the time text of their windows file, so one instant has several spellings.
+  const { name, start, end_exclusive } = result.window;
+  return `${name}|${Date.parse(start)}|${Date.parse(end_exclusive)}`;
 }
 
 function sharedValue<T>(values: T[]): T | null {

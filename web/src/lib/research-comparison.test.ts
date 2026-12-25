@@ -56,6 +56,24 @@ function result(
 }
 
 describe("buildComparisonTable", () => {
+  it("puts one window in one column when two comparisons write its times differently", () => {
+    const table = buildComparisonTable([
+      result("base-z", "baseline", DEVELOPMENT, 1),
+      result(
+        "strength-offset",
+        "strength",
+        {
+          ...DEVELOPMENT,
+          start: "2026-03-01T00:00:00+00:00",
+          end_exclusive: "2026-07-01T00:00:00+00:00",
+        },
+        2,
+      ),
+    ]);
+    expect(table.columns).toHaveLength(1);
+    expect(table.rows.map((row) => row.cells.map((cell) => cell.length))).toEqual([[1], [1]]);
+  });
+
   it("lays out variants as rows in strategy order and windows as columns by start date", () => {
     const table = buildComparisonTable([
       result("both-hold", "both", HOLDOUT, 1),
