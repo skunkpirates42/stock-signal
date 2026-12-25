@@ -2,6 +2,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import shutil
 import signal
 import sqlite3
 import subprocess
@@ -624,6 +625,53 @@ def test_worker_started_with_nohup_survives_the_closed_terminal(store, tmp_path)
         process.terminate()
         process.wait(timeout=20)
     assert store.job_detail("local", job_id)["data"]["status"]["state"] == "queued"
+
+
+@pytest.mark.parametrize("deleted", ["attempts", "logs", "results"])
+def test_worker_survives_a_deleted_working_folder(store, worker, tmp_path, deleted):
+    # The worker never sweeps leftovers itself, so a user may clear these folders while it waits.
+    job_id, _ = store.submit("local", run_request())
+    shutil.rmtree(tmp_path / "worker" / deleted)
+    assert worker.run_once() == "completed"
+    assert store.job_detail("local", job_id)["data"]["result"] is not None
+    assert (tmp_path / "worker" / "logs" / job_id / "attempt-1.log").is_file()
+    assert list((tmp_path / "worker" / "attempts").iterdir()) == []
+
+
+def test_full_disk_fails_the_run_and_keeps_the_worker(store, worker, tmp_path, monkeypatch):
+    pid_file = tmp_path / "pid"
+    fake_child(
+        monkeypatch,
+        tmp_path,
+        "Path(%r).write_text(str(os.getpid()))\ntime.sleep(60)\n" % str(pid_file),
+    )
+    job_id, _ = store.submit("local", run_request())
+    heartbeat, fail = store.heartbeat, store.fail
+
+    def attempt_files():
+        return list((tmp_path / "worker" / "attempts").iterdir())
+
+    def disk_full(*args, **kwargs):
+        wait_for(lambda: pid_file.exists() and pid_file.read_text())
+        raise sqlite3.OperationalError("database or disk is full")
+
+    def fail_needs_the_space_of_the_attempt(*args, **kwargs):
+        if attempt_files():
+            raise sqlite3.OperationalError("database or disk is full")
+        fail(*args, **kwargs)
+
+    monkeypatch.setattr(store, "heartbeat", disk_full)
+    monkeypatch.setattr(store, "fail", fail_needs_the_space_of_the_attempt)
+    assert worker.run_once() == "failed"
+    assert process_is_gone(int(pid_file.read_text()))
+    status = store.job_detail("local", job_id)["data"]["status"]
+    assert (status["state"], status["failure"]["code"]) == ("failed", "execution_failed")
+
+    monkeypatch.setattr(store, "heartbeat", heartbeat)
+    fake_child(monkeypatch, tmp_path, "sys.exit(1)\n")
+    next_id, _ = store.submit("local", run_request(idempotency_key="click-0002"))
+    assert worker.run_once() == "failed"
+    assert store.job_detail("local", next_id)["data"]["status"]["state"] == "failed"
 
 
 def test_result_published_after_recovery_took_the_job_is_removed(
