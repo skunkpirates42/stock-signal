@@ -59,9 +59,16 @@ def _stop_on_terminate(*_) -> None:
     raise KeyboardInterrupt
 
 
+def _handle_termination(handler) -> None:
+    # SIGHUP: the terminal window was closed. Under nohup it is ignored and must stay so.
+    for number in (signal.SIGTERM, signal.SIGHUP):
+        if signal.getsignal(number) is not signal.SIG_IGN:
+            signal.signal(number, handler)
+
+
 def main() -> None:
     configure_logging("live")
-    signal.signal(signal.SIGTERM, _stop_on_terminate)
+    _handle_termination(_stop_on_terminate)
     if not using_alpaca():
         sys.exit("No Alpaca credentials in .env — set ALPACA_API_KEY / ALPACA_SECRET_KEY.")
 
@@ -112,7 +119,7 @@ def main() -> None:
         worker.stopping = True
         _stop_on_terminate()
 
-    signal.signal(signal.SIGTERM, stop_worker_on_terminate)
+    _handle_termination(stop_worker_on_terminate)
     worker.start()
     stream = BarStream(config.WATCHLIST, worker.on_minute_bar)
     try:

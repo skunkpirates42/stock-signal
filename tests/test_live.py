@@ -237,8 +237,9 @@ def test_live_bar_after_rest_seed_produces_a_signal(tmp_path, monkeypatch):
     assert logged == 1
 
 
-def test_terminate_signal_records_an_orderly_shutdown(tmp_path):
-    # start-live.sh stops the engine with SIGTERM, not with Ctrl-C.
+@pytest.mark.parametrize("sent", [signal.SIGTERM, signal.SIGHUP])
+def test_terminate_signal_records_an_orderly_shutdown(tmp_path, sent):
+    # start-live.sh stops the engine with SIGTERM; closing its terminal window sends SIGHUP.
     db = str(tmp_path / "engine.db")
     engine = """
 import asyncio, types
@@ -279,7 +280,7 @@ run_live.main()
     )
     try:
         assert any("streaming" in line for line in process.stdout)
-        process.send_signal(signal.SIGTERM)
+        process.send_signal(sent)
         output, _ = process.communicate(timeout=20)
         assert "worker alive: False" in output
     finally:
