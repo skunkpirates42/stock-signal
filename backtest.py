@@ -60,6 +60,7 @@ def check_replayable(bars):
     step = pd.Timedelta(minutes=5)
     if not bars:
         raise ValueError("Dataset has no symbols")
+    gaps = []
     for symbol, df in sorted(bars.items()):
         times = normalize_bars(df).timestamp
         if times.empty:
@@ -68,10 +69,13 @@ def check_replayable(bars):
                 f"{symbol} has no regular-hours bars (earliest timestamp read as {first}); "
                 "timestamps must be ISO 8601"
             )
-        if (times != times.dt.floor("5min")).any() or (
-            len(times) > 1 and times.diff().min() != step
-        ):
+        if (times != times.dt.floor("5min")).any():
             raise ValueError(f"{symbol} does not hold five-minute bars")
+        if len(times) > 1:
+            gaps.append(times.diff().min())
+    # A thinly traded symbol can lack adjacent bars, so judge the dataset as a whole.
+    if gaps and min(gaps) != step:
+        raise ValueError("Dataset does not hold five-minute bars")
 
 
 def manifest_for(bars, feed, gate="baseline"):
@@ -511,8 +515,7 @@ def replay_historical_corrections(
     results = {}
     for name, variant in sorted(variants.items()):
         target = root / name
-        if (target / "manifest.json").exists():
-            raise ValueError(f"Refusing to overwrite saved correction result: {target}")
+        check_output_directory(target)
         target.mkdir(parents=True, exist_ok=True)
         result = run_portfolio(
             bars,

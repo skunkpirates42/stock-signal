@@ -18,6 +18,8 @@
 
 ## Decisions for the owner
 
+- D1 `--dataset` timestamps without an offset are read as UTC. A file in New York time (09:30 to 15:55) loses 48 of 78 bars silently and replays the rest at the wrong hour. Options: keep; or refuse timestamps without an offset, which also refuses UTC files written that way. Recommendation: refuse; everything this project writes has an offset.
+
 ## Settled
 
 - S1 With `SESSION_POLICY=flatten`, a symbol without its 15:50 bar kept its position overnight and through the next day in a replay, while live exits it at the first chance; replay P&L differed from live and from the documented policy. 8b14e14, `tests/test_correctness.py::test_replay_flatten_with_missing_closing_bars_matches_live`.
@@ -30,8 +32,8 @@
 
 ## Rejected
 
-- Timestamps without a time zone are read as UTC: documented nowhere, but every shipped source writes an offset.
+- Data that ends before the 15:55 close-time mark leaves an open position without the pending `session_close` note that live would store: the trade is open and censored either way, no result changes.
 
 ## Rounds
 
-- r1 2026-12-25: fixed 5, parked 0, handed over 2, dropped 1. Not checked: a dataset fetched from Alpaca, a run of several months, the browser pages.
+- r1 2026-12-25: fixed 5, parked 0, handed over 2, dropped 1. One owner decision. Not checked: a dataset fetched from Alpaca, a run of several months, the browser pages.

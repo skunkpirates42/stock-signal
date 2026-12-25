@@ -49,6 +49,7 @@ def test_occupied_output_is_refused_before_the_replay(tmp_path, monkeypatch, sav
     [
         dict(freq="1min"),
         dict(freq="15min"),
+        dict(start="2026-06-10T13:32Z"),
         dict(start="2026-06-10T10:00Z"),
         # DataFrame.to_json writes epoch milliseconds, which read as 1970.
         dict(stamp=lambda t: t.value // 10**6),
@@ -74,6 +75,8 @@ def test_command_accepts_gaps_and_names_the_feed(tmp_path, monkeypatch, capsys):
     dataset = small_dataset(tmp_path / "input.json")
     bars = json.loads(dataset.read_text())
     del bars["AAA"][3]
+    # A thinly traded symbol may have no two adjacent bars.
+    bars["THIN"] = bars["AAA"][::3]
     dataset.write_text(json.dumps(bars))
     dataset.with_suffix(".meta.json").write_text(json.dumps({"feed": "synthetic: invented"}))
     run_command(
@@ -98,6 +101,20 @@ def test_manifest_revision_belongs_to_this_code_from_any_directory(tmp_path, mon
     outside = backtest.manifest_for({}, "fixture")
     assert outside["revision"] == inside["revision"]
     assert outside["working_diff_sha256"] == inside["working_diff_sha256"]
+
+
+def test_manifest_diff_covers_staged_edits_of_this_code(tmp_path, monkeypatch):
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com"]
+    code = tmp_path / "backtest.py"
+    code.write_text("a = 1\n")
+    subprocess.check_call([*git, "init", "-q"], cwd=tmp_path)
+    subprocess.check_call([*git, "add", "backtest.py"], cwd=tmp_path)
+    subprocess.check_call([*git, "commit", "-q", "-m", "code"], cwd=tmp_path)
+    monkeypatch.setattr(backtest, "__file__", str(code))
+    clean = backtest.manifest_for({}, "fixture")["working_diff_sha256"]
+    code.write_text("a = 2\n")
+    subprocess.check_call([*git, "add", "backtest.py"], cwd=tmp_path)
+    assert backtest.manifest_for({}, "fixture")["working_diff_sha256"] != clean
 
 
 def test_interrupted_replay_stays_marked_unfinished(tmp_path, monkeypatch):
