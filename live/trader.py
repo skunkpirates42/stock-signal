@@ -418,26 +418,25 @@ class LiveTrader:
         if self.worker_recovery_required:
             self.broker.blocked = self.broker.blocked or self.worker_error
         self._broker_events()
+        silent_since = self._silent_since(ts)
+        silence = silent_since and f"No market data since {silent_since:%Y-%m-%d %H:%M} UTC"
         waiting = any(
             p.get("pending_exit", {}).get("reason") == "session_close"
             for p in self.broker.open_positions.values()
             if p.get("pending_exit")
         )
         if waiting and not self.broker.blocked and not self.worker_failure_count:
-            self._log_execution_state_change(
-                "unresolved", "Session flatten awaiting an observed executable price"
-            )
+            reason = "Session flatten awaiting an observed executable price"
+            self._log_execution_state_change("unresolved", reason)
             set_status(
                 self.scope,
                 "unresolved",
-                "Session flatten awaiting an observed executable price",
+                f"{reason}. {silence}" if silence else reason,
                 db_path=self.db_path,
             )
             return
         detail = self.worker_error_detail or self.broker.blocked
         self._log_execution_state_change("blocked" if detail else "running", detail)
-        silent_since = self._silent_since(ts)
-        silence = silent_since and f"No market data since {silent_since:%Y-%m-%d %H:%M} UTC"
         set_status(
             self.scope,
             "blocked" if detail else "no data" if silence else self._data_status,
@@ -458,9 +457,8 @@ class LiveTrader:
         if not session:
             return None
         opened, closed = session
-        since = max(opened, self.first_tick)
-        if self.last_minute:
-            since = max(since, max(self.last_minute.values()) + pd.Timedelta(minutes=1))
+        heard = max(self.last_minute.values(), default=None)
+        since = max(opened, heard + pd.Timedelta(minutes=1) if heard else self.first_tick)
         return since if self._bucket_overdue(since, min(at, closed)) else None
 
     @property

@@ -3,8 +3,10 @@
 import pandas as pd
 import pytest
 
+import config
 from dashboard.app import create_app
 from data.sessions import utc
+from db.logger import log_trade_open
 from live.trader import LiveTrader
 
 
@@ -74,3 +76,23 @@ def test_missing_minutes_do_not_hide_a_blocked_engine(trader):
     row = reported(trader)
     assert row["status"] == "blocked"
     assert "Legacy" in row["detail"]
+
+
+def test_silence_does_not_replace_a_more_urgent_state(trader, monkeypatch):
+    monkeypatch.setattr(config, "SESSION_POLICY", "flatten")
+    minutes(trader, "2026-06-10T14:00Z", 5)
+    trader.broker.blocked = "Legacy open positions have unknown execution scope"
+    trader.tick("2026-06-10T15:00Z")
+    row = reported(trader)
+    assert (row["status"], row["detail"]) == ("blocked", trader.broker.blocked)
+
+    trader.broker.blocked = None
+    trader.broker.open_position(
+        {"ticker": "AAA", "direction": "LONG", "entry": 100, "stop": 98, "target": 104}, 0
+    )
+    position = trader.broker.open_positions["AAA"]
+    position["db_id"] = log_trade_open(position, trader.db_path, "live")
+    trader.tick("2026-06-10T19:56Z")
+    row = reported(trader)
+    assert row["status"] == "unresolved"
+    assert "No market data since 2026-06-10 14:05 UTC" in row["detail"]
