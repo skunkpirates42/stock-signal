@@ -28,6 +28,8 @@ export default function DateRangeFilter({
       key={`${scope}|${range.from}|${range.to}|${account}`}
       className="filter-bar date-range-filter"
       method="get"
+      // Back would otherwise restore an account and dates that belong to other figures.
+      autoComplete="off"
       aria-label="Closed-trade filters"
     >
       {scope === "all" && <input type="hidden" name="source" value="all" />}
