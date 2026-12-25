@@ -4,6 +4,7 @@ import socket
 import threading
 import time
 from datetime import datetime, timezone
+from types import SimpleNamespace
 
 import msgpack
 import pytest
@@ -111,9 +112,27 @@ def test_refused_login_closes_its_socket(monkeypatch):
     assert all(s.closed for s in refused)
 
 
-def test_drop_after_a_stable_connection_reconnects_at_once(monkeypatch):
-    monkeypatch.setattr(alpaca_stream, "STABLE_CONNECTION_SECONDS", 0, raising=False)
-    _, attempts = run_until_bar(
-        monkeypatch, [FakeSocket(CONNECTED, AUTHENTICATED) for _ in range(3)]
+def test_delay_is_capped_and_starts_over_after_a_stable_connection(monkeypatch):
+    clock, delays = [0.0], []
+
+    async def sleep(seconds):
+        delays.append(seconds)
+        clock[0] += seconds
+
+    class LongLivedSocket(FakeSocket):
+        async def close(self):
+            clock[0] += 3600
+            await super().close()
+
+    monkeypatch.setattr(alpaca_stream, "asyncio", SimpleNamespace(sleep=sleep), raising=False)
+    monkeypatch.setattr(
+        alpaca_stream, "time", SimpleNamespace(monotonic=lambda: clock[0]), raising=False
     )
-    assert attempts[3] - attempts[0] < BASE_DELAY
+    monkeypatch.setattr(alpaca_stream, "RECONNECT_MAX_SECONDS", BASE_DELAY * 3, raising=False)
+    outage = [OSError("network down") for _ in range(3)]
+    run_until_bar(
+        monkeypatch,
+        [*outage, LongLivedSocket(CONNECTED, AUTHENTICATED), OSError("network down")],
+    )
+    # No delay follows the hour-long connection, then the delays start from the base again.
+    assert delays[:4] == [BASE_DELAY, BASE_DELAY * 2, BASE_DELAY * 3, BASE_DELAY]

@@ -5,7 +5,7 @@
 ## Worth knowing
 
 - REST bars are raw (no split or dividend adjustment) on purpose: `docs/experiments/accounting-contract.md` records the basis as raw IEX.
-- `StockDataStream._run_forever` never waits between reconnects and never closes a refused socket. `BarStream` paces it by overriding the private `_start_ws`; recheck that when alpaca-py is upgraded.
+- `StockDataStream._run_forever` never waits between reconnects and never closes a refused socket. `BarStream` paces it by overriding the private `_start_ws`; recheck that when alpaca-py is upgraded. `BarStream.stop()` during a wait still makes one last connection; nothing in the app calls it today.
 - alpaca-py logs through the root logger, so its messages land in `.live-logs/live.log` too.
 
 ## For other areas
@@ -33,3 +33,5 @@
 - The SDK raises AttributeError when Alpaca returns `"bars": null`: no evidence that Alpaca sends that.
 
 ## Rounds
+
+- r1 2026-12-25: fixed 1, parked 1, handed over 1, dropped 4. Limits: no real Alpaca connection, no macOS notifications, no browser tests.
