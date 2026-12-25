@@ -35,5 +35,4 @@
 
 ## Rounds
 
-- r1 2026-12-25: fixed 1, parked 1, handed over 1, dropped 4. Limits: no real Alpaca connection, no macOS notifications, no browser tests.
-- r1 restart 2026-12-25: fixed 0, handed over 1 (H2, the failed merge build). No product code changed, so the earlier independent review was not repeated. Limit: why the coordinator's machine could not reach the font host is unknown.
+- r1 2026-12-25: fixed 1, parked 1, handed over 2, dropped 4. Limits: no real Alpaca connection, no macOS notifications, no browser tests. Restarted after a failed merge build (H2); no product code changed, so the independent review was not repeated. Why the coordinator's machine could not reach the font host is unknown.
