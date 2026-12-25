@@ -154,3 +154,18 @@ def test_comparison_refuses_bars_the_engine_cannot_trade(tmp_path):
     with pytest.raises(ValueError, match="five-minute bars"):
         run_comparison(dataset, FIXTURES / "windows.json", tmp_path / "out", allow_synthetic=True)
     assert not (tmp_path / "out").exists()
+
+
+@pytest.mark.parametrize("name,spread,slippage", [("base", 2, 1), ("adverse", 5, 2)])
+def test_registered_run_uses_the_costs_it_registered(tmp_path, monkeypatch, name, spread, slippage):
+    monkeypatch.setattr(config, "WARMUP_BARS", 10**6)  # identity only; no signals needed
+    registration = {"cost_policy_version": f"{name}-modeled-v1"}
+    for costs in ((spread, 0, 0), (spread, slippage, 0.01), (7 - spread, 3 - slippage, 0)):
+        for key, value in zip(("SPREAD_BPS", "SLIPPAGE_BPS", "FEE_PER_SHARE"), costs):
+            monkeypatch.setattr(config, key, value)
+        with pytest.raises(ValueError, match="registered cost policy"):
+            run_regime(tmp_path, registration)
+        assert not (tmp_path / "out").exists()
+    for key, value in (("SPREAD_BPS", spread), ("SLIPPAGE_BPS", slippage), ("FEE_PER_SHARE", 0)):
+        monkeypatch.setattr(config, key, value)
+    assert run_regime(tmp_path, registration)

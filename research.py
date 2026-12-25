@@ -22,6 +22,8 @@ __path__ = [str(Path(__file__).with_name("research"))]
 QUALITY_VARIANTS = ("baseline", "strength", "rvol", "both")
 REGIME_VARIANTS = ("baseline", "regime")
 REGIME_REGISTRATION_VERSION = "t07_regime_v1"
+# The frozen labels of docs/experiments/cost-evidence.md: spread, slippage per fill, fee per share.
+COST_POLICIES = {"base-modeled-v1": (2, 1, 0), "adverse-modeled-v1": (5, 2, 0)}
 
 
 def validate_regime_registration(registration, windows):
@@ -252,6 +254,14 @@ def run_comparison(
         # Synthetic checks reuse one registration; market data must keep its registered feed.
         if not unproven_feed and registration["feed"].strip() != feed:
             raise ValueError("T07 registered feed must match the dataset feed")
+        costs = (config.SPREAD_BPS, config.SLIPPAGE_BPS, config.FEE_PER_SHARE)
+        label = registration["cost_policy_version"].strip()
+        # Other labels have no recorded values here, so only the frozen ones can be compared.
+        if COST_POLICIES.get(label, costs) != costs:
+            raise ValueError(
+                f"T07 registered cost policy {label} means SPREAD_BPS, SLIPPAGE_BPS, "
+                f"FEE_PER_SHARE = {COST_POLICIES[label]}, but this run uses {costs}"
+            )
     coverage = {}
     for w in windows:
         start, end = utc(w["start"]), utc(w["end"])
