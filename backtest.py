@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import os
 import subprocess
 from pathlib import Path
 
@@ -23,7 +24,7 @@ from db.logger import (
     replay_connection,
     start_run,
 )
-from live.trader import LiveTrader
+from live.trader import MAX_ENTRY_DELAY, LiveTrader
 from trades.executor import PaperBroker
 
 
@@ -462,6 +463,34 @@ def check_output_directory(directory):
         )
 
 
+def result_notes(result):
+    """What a reader must know before trusting the numbers of a result."""
+    settings = result["manifest"]["settings"]
+    if any(settings[k] for k in ("SPREAD_BPS", "SLIPPAGE_BPS", "FEE_PER_SHARE")):
+        notes = ["Costs are modeled, not measured spread."]
+    else:
+        notes = ["Costs: none modeled; P&L is before any trading cost."]
+    # Mirrors the entry rule in LiveTrader.process_batch: decide on a full window, then fill
+    # at a bar of the same session that opens in time and is not the session's last.
+    step, idle = pd.Timedelta(minutes=5), []
+    start = result["manifest"].get("evaluation_start")
+    for symbol, rows in sorted(result["dataset"].items()):
+        times = [utc(r["timestamp"]) for r in rows[config.WARMUP_BARS - 1 :]]
+        if start:
+            times = [t for t in times if t >= utc(start)]
+        if not any(
+            fill - (decided + step) <= MAX_ENTRY_DELAY and fill + step < session_bounds(decided)[1]
+            for decided, fill in zip(times, times[1:])
+        ):
+            idle.append(symbol)
+    if idle:
+        notes.append(
+            f"No trade was possible in {', '.join(idle)}: an entry needs {config.WARMUP_BARS} "
+            "bars and then a bar at most ten minutes later in the same session."
+        )
+    return notes
+
+
 def export_result(result, directory):
     check_output_directory(directory)
     path = Path(directory)
@@ -489,7 +518,8 @@ def export_result(result, directory):
         + "Entry fill policy: next observed five-minute open; signal levels retained; crossed levels reject entry.\n"
         + "Exit policy: touching bar stop/target level or gap open; stop wins ties, including gaps.\n"
         + "Session exits: observed close before session end, otherwise pending next executable close.\n"
-        + "Costs are modeled, not measured spread.\n"
+        + "\n".join(result_notes(result))
+        + "\n"
         + f"Feed: {result['manifest']['feed']}. Dataset: {result['manifest']['dataset_sha256']}\n"
     )
 
@@ -563,6 +593,12 @@ def main():
     else:
         bars = {s: get_bars(s, config.BACKTEST_BARS) for s in config.WATCHLIST}
         feed = active_source_name()
+    try:
+        Path(args.output).mkdir(parents=True, exist_ok=True)
+        if not os.access(args.output, os.W_OK):
+            raise PermissionError(f"No write access to {args.output}")
+    except OSError as exc:
+        parser.error(f"--output: {exc}")
     result = run_portfolio(
         bars,
         args.db,
@@ -571,6 +607,7 @@ def main():
     )
     export_result(result, args.output)
     print(format_report(result["metrics"]))
+    print("\n".join(result_notes(result)))
     print(f"Feed: {feed}")
     print(f"Artifacts: {args.output}; run: {result['run_id']}")
 

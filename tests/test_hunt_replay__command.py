@@ -142,3 +142,62 @@ def test_interrupted_replay_stays_marked_unfinished(tmp_path, monkeypatch):
     # A finished journal manifest equals the exported one; research_review matches on that.
     assert runs.pop(finished["run_id"]) == finished["manifest"]
     assert [m["replay_status"] for m in runs.values()] == ["unfinished"]
+
+
+def test_output_that_cannot_be_created_is_refused_before_the_replay(tmp_path, monkeypatch):
+    (tmp_path / "notes").write_text("mine")
+    dataset = small_dataset(tmp_path / "input.json")
+    with pytest.raises(SystemExit):
+        run_command(
+            monkeypatch,
+            "--dataset",
+            dataset,
+            "--output",
+            tmp_path / "notes/out",
+            "--db",
+            tmp_path / "replay.db",
+        )
+    assert not (tmp_path / "replay.db").exists()
+
+
+def test_symbols_that_can_never_trade_are_named(tmp_path, monkeypatch, capsys):
+    bars = json.loads(FIXTURE.read_text())
+    assert set(bars) == {"AAA", "SPY", "QQQ"}
+    bars["AAA"] = bars["AAA"][::3]  # 52 bars, but no next bar in time for any entry
+    bars["QQQ"] = bars["QQQ"][:50]  # the first signal comes with the last bar
+    bars["NEW"] = bars["SPY"][:51]  # just enough: one signal and one bar to fill it
+    bars["EVEN"] = bars["SPY"][::2]  # a bar ten minutes later still fills an entry
+    bars["LATE"] = bars["SPY"][27:78]  # the only bar to fill on is the last of the session
+    dataset = tmp_path / "input.json"
+    dataset.write_text(json.dumps(bars))
+    out = tmp_path / "out"
+    run_command(monkeypatch, "--dataset", dataset, "--output", out, "--db", tmp_path / "replay.db")
+    for text in (capsys.readouterr().out, (out / "report.txt").read_text()):
+        (line,) = [line for line in text.splitlines() if "AAA" in line]
+        named = line.split(":")[0].removeprefix("No trade was possible in ")
+        assert named.split(", ") == ["AAA", "LATE", "QQQ"]
+    trades = json.loads((out / "trades.json").read_text())
+    assert "EVEN" in {t["ticker"] for t in trades}
+
+
+def test_bars_before_the_evaluation_do_not_count_as_a_chance_to_trade(tmp_path):
+    rows = json.loads(FIXTURE.read_text())["SPY"]
+    bars = {"SPY": pd.DataFrame(rows), "GAPS": pd.DataFrame(rows[:78] + rows[78::3])}
+    result = backtest.run_portfolio(
+        bars, str(tmp_path / "replay.db"), evaluation_start=rows[78]["timestamp"]
+    )
+    (line,) = [n for n in backtest.result_notes(result) if n.startswith("No trade")]
+    assert "GAPS" in line and "SPY" not in line
+
+
+@pytest.mark.parametrize("fee,modeled", [(0, False), (0.01, True)])
+def test_result_without_costs_does_not_claim_modeled_costs(
+    tmp_path, monkeypatch, capsys, fee, modeled
+):
+    monkeypatch.setattr(backtest.config, "FEE_PER_SHARE", fee)
+    out = tmp_path / "out"
+    run_command(monkeypatch, "--dataset", FIXTURE, "--output", out, "--db", tmp_path / "replay.db")
+    for text in (capsys.readouterr().out, (out / "report.txt").read_text()):
+        (line,) = [line for line in text.splitlines() if line.startswith("Costs")]
+        assert ("modeled, not measured" in line) == modeled
+        assert ("before any trading cost" in line) != modeled
