@@ -10,7 +10,7 @@
 
 ## For other areas
 
-- H1 -> live: found by reading, not run. Input: Ctrl-C on `./start-live.sh`, which sends SIGTERM to `run_live.py`. Expected: the `finally` in `main` stops the worker, writes status `stopped` and logs `shutdown`. Actual: `run_live.py` has no SIGTERM handler, so Python exits at once, the last status stays `running`, and a batch can be cut off midway.
+- H1 -> live: reproduced with a stubbed stream and SIGTERM sent to `run_live.main()`. Input: Ctrl-C on `./start-live.sh`, which sends SIGTERM to `run_live.py`. Expected: the `finally` in `main` stops the worker, writes status `stopped` and logs `shutdown`. Actual: exit 143, the last status stays `running` and no `shutdown` is logged; `run_live.py` has no SIGTERM handler. By reading only: a batch can be cut off midway. SIGINT works.
 
 ## Decisions for the owner
 
