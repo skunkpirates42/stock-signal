@@ -16,6 +16,7 @@
 - `html` clips `overflow-x`, so `document.documentElement.scrollWidth` never exceeds the window. Measure `document.body.scrollWidth`.
 - Back and Forward show a page from Next's cache, whatever its age, also a failed one with the same error object. A link always fetches.
 - Large performance fixture: it loads, and every budget passes except blocking time on the Overview (2004 and 3490 ms, budget 700). This is the cloud machine: `/` took 2195 to 2837 ms on this branch and 2397 to 2947 ms on 417b794, before the hunt, in five alternating runs.
+- docs/frontend/polling-and-recovery.md names only the button as a way out of a route error. Since r1 and r2 the page also loads again by itself, once, on a new query and on Back or Forward. A hunt may not edit `docs/`.
 
 ## For other areas
 
@@ -51,3 +52,4 @@
 ## Rounds
 
 - r1 2026-12-25: fixed 5, parked 0, handed over 0, dropped 4. Not checked: Firefox and WebKit, `global-error.tsx` in a browser, the large performance fixture, `pnpm dev`, a populated live account.
+- r2 2026-12-25: fixed 2, parked 0, handed over 1, dropped 3. The reviewer found no bug in the fixes. Not checked: Firefox (the new width check also runs there in CI) and WebKit, `pnpm dev`, a populated live account.
