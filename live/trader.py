@@ -78,10 +78,11 @@ class LiveTrader:
         self.last_closed = {}
         self.pending = {}
         self.ready = {}
-        self.incomplete = set()  # symbols whose latest bucket was dropped or absent
+        self.incomplete = set()  # symbols whose recent bars were dropped or are absent
         self.first_tick = None
         self.processed = {}
-        self.unfilled_restart_gaps = set()
+        self.seeded = False
+        self.unfilled_gaps = set()  # symbols whose window may miss bars that REST can supply
         self.watermark = None
         self.worker_error = None
         self.worker_failure_count = 0
@@ -149,7 +150,8 @@ class LiveTrader:
             self.windows[s] = deque(records, maxlen=self.window_size)
             if records:
                 self.last_closed[s] = records[-1]["timestamp"]
-        self.unfilled_restart_gaps = set(self.symbols)
+        self.seeded = True
+        self.unfilled_gaps = set(self.symbols)
 
     def _completed_history(self, symbol):
         cutoff = utc(datetime.now(timezone.utc)) - pd.Timedelta(seconds=config.BAR_LATENESS_SECONDS)
@@ -172,45 +174,54 @@ class LiveTrader:
         days = (datetime.now(timezone.utc).date() - utc(since).date()).days + 1
         return max(self.window_size, BARS_PER_SESSION * days)
 
-    def _fill_restart_gap(self, symbol, until):
-        """Add the bars between the seed and the first live bar. True if one closed a position."""
+    def _gap_before(self, symbol, ts):
+        """True if the window ends before the session bar that precedes `ts`.
+
+        Silence, lost minutes and failed batches all leave such a gap in a running engine.
+        """
+        if not self.seeded:  # replay and direct use have no REST history to ask for
+            return False
+        day = opened = session_bounds(ts)[0]
+        while ts == opened:  # the bar before the open is the last one of the previous session
+            day -= pd.Timedelta(days=1)
+            earlier = session_bounds(day)
+            ts = earlier[1] if earlier else ts
+        window = self.windows[symbol]
+        return not window or utc(window[-1]["timestamp"]) < ts - pd.Timedelta(minutes=5)
+
+    def _fill_gap(self, symbol, until):
+        """Add the bars the engine missed before `until`. True if one closed a position."""
         try:
             history = self._completed_history(symbol)
         except Exception:
             log_event(
                 logger,
-                "restart_gap_unfilled",
+                "bar_gap_unfilled",
                 logging.WARNING,
                 exc_info=True,
                 scope=self.scope,
                 ticker=symbol,
             )
             return False
-        self.unfilled_restart_gaps.discard(symbol)
+        self.unfilled_gaps.discard(symbol)
         window = self.windows[symbol]
         known = {utc(bar["timestamp"]) for bar in window}
-        missing = [
-            bar for bar in history if bar["timestamp"] < until and bar["timestamp"] not in known
-        ]
+        history = [bar for bar in history if bar["timestamp"] < until]
+        missing = [bar for bar in history if bar["timestamp"] not in known]
         self.windows[symbol] = deque(
             sorted([*window, *missing], key=lambda bar: utc(bar["timestamp"])),
             maxlen=self.window_size,
         )
-        return self._exit_on_missed_bars(symbol, missing)
+        # A failed batch can leave a bar in the window that its position never observed.
+        return self._exit_on_missed_bars(symbol, history)
 
     def _exit_on_missed_bars(self, symbol, bars):
         """Close a local position at the first level touched by a bar the engine never saw."""
         position = self.broker.open_positions.get(symbol)
         if self.is_alpaca or self.source != "live" or not position:
             return False
-        seen = position.get("observed_at")
-        entered = position.get("entry_at")
-        if not (seen or entered):
-            return False
-        for bar in bars:
-            ts = bar["timestamp"]
-            if (seen and ts <= utc(seen)) or (not seen and ts < utc(entered)):
-                continue
+        for bar in self._unobserved(position, bars):
+            ts = utc(bar["timestamp"])
             self._observe(position, ts)
             trigger = check_exit(position, bar)
             if trigger:
@@ -224,6 +235,13 @@ class LiveTrader:
                 return True
         save_position(position, self.db_path)
         return False
+
+    @staticmethod
+    def _unobserved(position, bars):
+        seen, entered = position.get("observed_at"), position.get("entry_at")
+        if seen:
+            return [bar for bar in bars if utc(bar["timestamp"]) > utc(seen)]
+        return [bar for bar in bars if entered and utc(bar["timestamp"]) >= utc(entered)]
 
     @staticmethod
     def _observe(position, ts):
@@ -386,6 +404,8 @@ class LiveTrader:
                         "SELECT * FROM local_pending WHERE scope=?", (self.scope,)
                     )
                 }
+        if self.seeded:
+            self.unfilled_gaps.update(self.symbols)
         if self.legacy_blocked:
             self.broker.blocked = self.legacy_blocked
         self.worker_recovery_required = False
@@ -469,7 +489,7 @@ class LiveTrader:
     def _incomplete_detail(self):
         if not self.incomplete:
             return ""
-        return f"{', '.join(sorted(self.incomplete))}: incomplete five-minute bucket"
+        return f"{', '.join(sorted(self.incomplete))}: missing five-minute bars"
 
     def _log_execution_state_change(self, status, detail):
         # Reasons embed exception text (object addresses, counts) that changes every
@@ -567,14 +587,14 @@ class LiveTrader:
             tickers=",".join(sorted(bars)),
         )
         decision_at = ts + pd.Timedelta(minutes=5)
-        recovered = {
-            s
-            for s in sorted(bars)
-            if s in self.unfilled_restart_gaps and self._fill_restart_gap(s, ts)
-        }
+        self.unfilled_gaps.update(s for s in bars if self._gap_before(s, ts))
+        recovered = {s for s in sorted(bars) if s in self.unfilled_gaps and self._fill_gap(s, ts)}
         for s, bar in sorted(bars.items()):
             self.processed[s] = ts
-            self.incomplete.discard(s)
+            if s in self.unfilled_gaps:
+                self.incomplete.add(s)
+            else:
+                self.incomplete.discard(s)
             self.windows[s].append({**bar, "timestamp": ts})
             self.bar_count[s] += 1
         if self.evaluation_start is not None and ts < self.evaluation_start:
@@ -631,7 +651,12 @@ class LiveTrader:
             pos = self.broker.open_positions.get(s)
             if not pos:
                 continue
-            self._observe(pos, ts)
+            # Behind an unfilled gap, a local position keeps its last observation, so that
+            # the bars of the gap are still checked once REST answers.
+            behind_gap = s in self.unfilled_gaps and not self.is_alpaca
+            observed = {k: pos.get(k) for k in ("observed_bars", "observed_at")}
+            for seen in self._unobserved(pos, self.windows[s]) if behind_gap else [bar]:
+                self._observe(pos, utc(seen["timestamp"]))
             trigger = check_exit(pos, bar)
             if trigger and not self.is_alpaca:
                 # Keep check_exit's stop-first tie rule; apply gaps only to the
@@ -663,6 +688,8 @@ class LiveTrader:
                     )
                     self._broker_events()
                     exited.add(s)
+            if behind_gap:
+                pos.update(observed)
             save_position(pos, self.db_path)
         results = {}
         regime = self._regime(decision_at)

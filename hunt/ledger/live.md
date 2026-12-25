@@ -7,13 +7,19 @@
 - `TradingWorker` sets `trader.wall_clock`; a `LiveTrader` used without a worker (replay, direct tests) has none and never expires a decision.
 - `tick(ts)` closes buckets and batches only after `BAR_LATENESS_SECONDS`; the worker calls it only when its queue is empty.
 - `runtime_status.status` can stay `incomplete` after the close when a symbol's last bucket was dropped. It clears with that symbol's next complete bar. A start in the middle of a bucket also shows it for about five minutes.
-- An exception in `process_batch` still loses that batch; this is documented in `docs/execution/issue-98-worker-errors.md`.
+- An exception in `process_batch` still loses that batch's signals, as `docs/execution/issue-98-worker-errors.md` says. Since r2 the next batch repairs the window and checks local stops and targets on the lost bar.
+- Since r2 every hole in a window (silence, lost minute, failed batch) costs one REST request per symbol with that symbol's next complete bar. After a failed request the symbol stays in `unfilled_gaps`, the status says `incomplete`, and each later bar asks again. Only a trader that called `seed()` does this; replay never does.
+- Behind an unfilled hole a local position keeps its old `observed_at` and `observed_bars` in the journal, on purpose: the missed bars are checked once REST answers. If the position closes on a normal bar first, the missed bars are never checked or counted.
+- Several incomplete buckets in a row delay the check of a stop until the next complete bar. The recorded price and time are still those of the first touch.
 - `start-live.sh` waits 30 seconds: the SDK takes up to 10 to close its stream, then `worker.stop()` may join for 15. No automated test covers that number.
 
 ## For other areas
 
+- H1 -> market-data: Alpaca's REST data server accepts the connection but never answers, for example after a network change. Expected: `data/alpaca_rest.py` `fetch_bars` gives up within about 10 seconds, like the trading client in `trades/alpaca_broker.py` (`timeout` (3, 10)). Actual: the SDK sets no timeout; against a silent local server `fetch_bars` was still waiting after 25 seconds. The live worker calls it for every hole, so meanwhile no stop is checked and no heartbeat is written. An exception is enough: live already retries with the next bar.
+
 ## Decisions for the owner
 
+- D3 When REST cannot fill a hole, the engine still decides on a window with missing bars and may enter; the status says `incomplete`. Options: keep; or journal the signal but send no entry until the hole is filled. Recommendation: no entry, because an hour without data changed the direction in 60 of 288 decisions (measured by flow-signal).
 
 ## Settled
 
@@ -25,6 +31,12 @@
 - During a failure the worker retried five times a second, above the Alpaca request limit, flooded the log, and lost queued bars when recovery raised. 251ea3b, 22f8cdb, `test_unfinished_broker_recovery_is_not_retried_on_every_loop`, `test_failing_heartbeat_keeps_its_interval`, `test_raising_recovery_waits_and_keeps_queued_bars`.
 - A symbol with missing minutes showed as "running". e072774, `test_missing_minutes_stay_visible_until_the_symbol_completes_a_bar`.
 - A pending paper exit lifted the block for legacy positions of unknown scope, so new entries were allowed. 5c29079, `test_pending_broker_exit_does_not_lift_the_legacy_block`.
+- flow-signal/H1: after a silence, a lost minute or a failed batch in a running engine, the bars stayed missing from the averages and the VWAP, and a stop or target touched in them was never checked, so the position stayed open. 8f7cbfe and c3bc157, `tests/test_hunt_live__holes.py`. Simulated sessions with random losses, failures and restarts: 569 and 698 wrong states in two runs before; 0 in four runs after, and 0 in three more in which 30% of the REST requests failed.
+- When the bars missed during a restart could not be fetched, the status line said "running" while the averages had a hole. 8f7cbfe, `test_hole_that_could_not_be_filled_stays_visible`.
+- Closing the terminal window of `start-live.sh` left the engine, API and web app running unseen, because the first failed `echo` ended the cleanup. 8bab0f4, `test_engine_stops_when_the_terminal_is_gone`.
+- Closing the terminal window of `run_live.py` killed the engine without a shutdown record; under `nohup` it still survives. ad54481, `test_terminate_signal_records_an_orderly_shutdown`, `test_engine_started_with_nohup_survives_its_terminal`.
+- A second Ctrl-C or stop signal cut off the shutdown, so the status line kept "running". d3ebadc, `test_terminate_signal_records_an_orderly_shutdown`.
+- broker/H1: an old bar finished after computer sleep sends no paper order. The worker's wall clock has refused it since abf219c, `test_alpaca_entry_is_not_sent_long_after_its_decision`.
 
 ## Parked
 
@@ -34,7 +46,10 @@
 - Duplicate open positions in one scope stop the start with an error: intended, they need reconciliation.
 - Two engines at the same time: README says to run one.
 - A position in a ticker that left the watchlist gets no bars: the watchlist is a source constant, not a shipped setting.
+- A market exit sent from `process_batch` could lift the legacy block for the rest of that batch: while the position is open the broker stays blocked for its missing protection, so this needs an exit fill in the seconds since the last heartbeat.
+- A paper position whose bracket legs both ended, with its stop touched only inside a hole: the next bar beyond the level sends the exit. Read in the code, not run.
 
 ## Rounds
 
 - r1 2026-12-25: fixed 6, parked 0, handed over 0, dropped 4. Not checked: a real Alpaca connection, macOS sleep on a real machine, `start-live.sh` end to end.
+- r2 2026-12-25: fixed 5, parked 0, handed over 1, dropped 2. Settled flow-signal/H1 and broker/H1. Not checked: a real Alpaca connection, macOS and its bash 3.2, real computer sleep, any browser.

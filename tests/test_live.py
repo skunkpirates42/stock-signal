@@ -237,11 +237,12 @@ def test_live_bar_after_rest_seed_produces_a_signal(tmp_path, monkeypatch):
     assert logged == 1
 
 
-def test_terminate_signal_records_an_orderly_shutdown(tmp_path):
-    # start-live.sh stops the engine with SIGTERM, not with Ctrl-C.
+@pytest.mark.parametrize("sent", [signal.SIGTERM, signal.SIGHUP])
+def test_terminate_signal_records_an_orderly_shutdown(tmp_path, sent):
+    # start-live.sh stops the engine with SIGTERM; closing its terminal window sends SIGHUP.
     db = str(tmp_path / "engine.db")
     engine = """
-import asyncio, types
+import asyncio, os, signal, types
 import run_live
 run_live.configure_logging = lambda name: None
 run_live.using_alpaca = lambda: True
@@ -262,8 +263,14 @@ class Stream:
             print("worker alive:", thread.is_alive(), flush=True)
 Worker = run_live.TradingWorker
 def make_worker(trader):
-    run_live.worker_under_test = Worker(trader)
-    return run_live.worker_under_test
+    worker = run_live.worker_under_test = Worker(trader)
+    stop = worker.stop
+    def interrupted_stop():  # a second Ctrl-C, or the window closes after it
+        for again in (signal.SIGINT, signal.SIGHUP):
+            os.kill(os.getpid(), again)
+        stop()
+    worker.stop = interrupted_stop
+    return worker
 run_live.TradingWorker = make_worker
 run_live.BarStream = Stream
 run_live.main()
@@ -275,17 +282,35 @@ run_live.main()
         "BROKER": "local",
     }
     process = subprocess.Popen(
-        [sys.executable, "-c", engine], env=env, cwd=tmp_path, stdout=subprocess.PIPE, text=True
+        [sys.executable, "-c", engine],
+        env=env,
+        cwd=tmp_path,
+        stdout=subprocess.PIPE,
+        text=True,
+        preexec_fn=lambda: signal.signal(signal.SIGHUP, signal.SIG_DFL),
     )
     try:
         assert any("streaming" in line for line in process.stdout)
-        process.send_signal(signal.SIGTERM)
+        process.send_signal(sent)
         output, _ = process.communicate(timeout=20)
         assert "worker alive: False" in output
     finally:
         process.kill()
     with sqlite3.connect(db) as conn:
         assert conn.execute("SELECT status FROM runtime_status").fetchall() == [("stopped",)]
+
+
+def test_engine_started_with_nohup_survives_its_terminal():
+    import run_live
+
+    before = {s: signal.getsignal(s) for s in (signal.SIGHUP, signal.SIGTERM)}
+    try:
+        signal.signal(signal.SIGHUP, signal.SIG_IGN)
+        run_live._handle_termination(run_live._stop_on_terminate)
+        assert signal.getsignal(signal.SIGHUP) is signal.SIG_IGN
+    finally:
+        for number, handler in before.items():
+            signal.signal(number, handler)
 
 
 def _rest_bars(monkeypatch, *bars):
