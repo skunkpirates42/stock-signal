@@ -15,6 +15,8 @@ from datetime import datetime, timedelta, timezone
 
 import pandas as pd
 
+from data import bounded_client
+
 # 5-min bars per regular session (6.5h). Used to size the lookback window.
 _BARS_PER_SESSION = 78
 
@@ -24,7 +26,7 @@ def _client():
 
     key = os.environ["ALPACA_API_KEY"]
     secret = os.environ["ALPACA_SECRET_KEY"]
-    return StockHistoricalDataClient(key, secret)
+    return bounded_client(StockHistoricalDataClient)(key, secret)
 
 
 def fetch_bars(ticker: str, n: int = 120) -> pd.DataFrame:

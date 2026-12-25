@@ -11,6 +11,8 @@ import asyncio
 import os
 import time
 
+from data import bounded_client
+
 # A connection that lasted this long was healthy, so its first reconnect is immediate.
 STABLE_CONNECTION_SECONDS = 60
 RECONNECT_BASE_SECONDS = 1
@@ -21,7 +23,7 @@ def market_clock():
     """Return Alpaca's market clock (is_open, next_open, next_close, timestamp)."""
     from alpaca.trading.client import TradingClient
 
-    client = TradingClient(
+    client = bounded_client(TradingClient)(
         os.environ["ALPACA_API_KEY"], os.environ["ALPACA_SECRET_KEY"], paper=True
     )
     return client.get_clock()
