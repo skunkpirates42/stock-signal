@@ -12,6 +12,7 @@ import json
 import re
 import sqlite3
 import sys
+import uuid
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -21,7 +22,7 @@ from db.logger import init_db
 SCOPE = ("source", "backend", "account")
 
 
-def _check_open_position(trade, scope):
+def _check_open_position(conn, trade, scope):
     """Refuse a scope that would lift the engine's block although no engine restores it."""
     if trade["outcome"] != "OPEN" or scope["source"] != "live" or not scope["account"]:
         return
@@ -30,14 +31,26 @@ def _check_open_position(trade, scope):
             f"The local engine runs as account {config.ACCOUNT_NAMESPACE!r}; "
             "use that name, or set ACCOUNT_NAMESPACE first"
         )
-    if scope["backend"] == "alpaca" and (
-        scope["account"] in ("local", config.ACCOUNT_NAMESPACE)
-        or re.fullmatch(r"PA\w+", scope["account"], re.IGNORECASE)
-    ):
+    if scope["backend"] == "alpaca" and not _may_be_alpaca_account(conn, scope["account"]):
         raise ValueError(
-            "Invalid Alpaca account: use the account ID that the engine's status shows after "
-            "'live:alpaca:', not the account number"
+            "Invalid Alpaca account: use only the account ID, which the engine's status shows "
+            "after 'live:alpaca:', not the account number"
         )
+
+
+def _may_be_alpaca_account(conn, account):
+    try:
+        if str(uuid.UUID(account)) == account:
+            return True
+    except ValueError:
+        pass
+    # An engine that has already run on Alpaca recorded the exact account it restores.
+    known = [r["account"] for r in conn.execute("SELECT account FROM broker_observations")]
+    if known:
+        return account in known
+    return account not in ("local", config.ACCOUNT_NAMESPACE) and not re.fullmatch(
+        r"PA\w+", account, re.IGNORECASE
+    )
 
 
 def _scope_of_linked_signal(conn, trade, scope):
@@ -94,15 +107,15 @@ def tag(db_path, mapping, dry_run=True):
             linked = {}
             if table == "trades":
                 scope = {k: changes.get(k) or row[k] for k in SCOPE}
-                _check_open_position(row, scope)
+                _check_open_position(conn, row, scope)
                 linked = _scope_of_linked_signal(conn, row, scope)
             print(table, item["id"], changes, item["evidence"])
+            _apply(conn, table, item["id"], changes)
             if linked:
                 print("signals", row["signal_id"], linked, f"signal of trade {item['id']}")
-            if not dry_run:
-                _apply(conn, table, item["id"], changes)
-                if linked:
-                    _apply(conn, "signals", row["signal_id"], linked)
+                _apply(conn, "signals", row["signal_id"], linked)
+        if dry_run:
+            conn.rollback()  # applied first, so that conflicts between items show up here too
 
 
 def main():
