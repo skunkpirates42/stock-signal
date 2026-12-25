@@ -13,7 +13,12 @@
 - `hunt/test.sh` failed once because `responseValidation.test.ts` needed 6.6 s to load ESLint under load; the unit test timeout is now 20 s. A date test in `signals.spec.ts` failed once because it typed before hydration; it now waits.
 - The small performance budget for blocking time (200 ms) does not hold in a cloud session: `/?source=all` took 425 and 503 ms on this branch, 753 ms on the build before it. All other budgets passed.
 
+- `html` clips `overflow-x`, so `document.documentElement.scrollWidth` never exceeds the window. Measure `document.body.scrollWidth`.
+- Back and Forward show a page from Next's cache, whatever its age, also a failed one with the same error object. A link always fetches.
+
 ## For other areas
+
+- H1 -> web-data: open `/signals`, go to Research, let a new signal arrive, press Back. Expected: the current list at once, or soon. Actual: the cached list, however old, stays for 15 s as if it were current ("552 matching signals", then 553 after 15.0 s), also on the Overview, whose figures use the same refresh. `useRouteRefresh` waits one interval after mounting because "navigation already fetched the page" (docs/frontend/polling-and-recovery.md); that does not hold for Back and Forward. A refresh at every mount would bring back the request that issue #148 removed; refresh at once only when the page came from the cache.
 
 ## Decisions for the owner
 
@@ -27,6 +32,9 @@
 - An unknown address or a bad cursor showed Next's own 404: white page and unreadable rail in light mode, no link. b444498, `keeps the dashboard colors and offers a way on`.
 - The documented offline check of `/positions` always failed with "Position state unavailable" because its data was outdated. f72a0e8, the script itself is the test.
 
+- Back or Forward to a page that had failed showed "Something went wrong" again although the data loads by now. 32f7f3d, `loads the page again when Back returns to an old failure, but not after a new one`.
+- The 320 px width checks of the browser tests and of `check-position-state.mjs` could not fail: a 900 px wide child left the measured width at 320. f6ccc85; no page was too wide.
+
 ## Parked
 
 ## Rejected
@@ -35,6 +43,9 @@
 - A click on the link of the page that already shows an error does nothing: "Try again" is on that page.
 - The rail in a low window: the scope switch stays reachable down to a height of 400 px.
 - An Overview range with from after to shows no trades instead of a message: the dates stay visible in the form and no wrong figure appears.
+- With a slow API a scope switch or the next page shows no progress until the data is there: address, switch and figures change together, so nothing wrong is shown.
+- The scope returns to Live after a visit to Research, Run history or the design system: the switch shows Live on those pages and no figure is mislabeled.
+- The error page does not recover by itself after a failed refresh: docs/frontend/polling-and-recovery.md decides this.
 
 ## Rounds
 
