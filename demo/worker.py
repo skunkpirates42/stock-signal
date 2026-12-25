@@ -491,10 +491,18 @@ def main(argv: Optional[List[str]] = None) -> int:
         timeout_seconds=args.timeout,
     )
     # Exit through Python so a running child is stopped and its run goes back to the queue.
-    for stop_signal in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+    stop_signals = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+
+    def stop(*_: Any) -> None:
+        # An impatient second Ctrl-C must not cut the cleanup short; it takes seconds at most.
+        for stop_signal in stop_signals:
+            signal.signal(stop_signal, signal.SIG_IGN)
+        sys.exit(0)
+
+    for stop_signal in stop_signals:
         # A signal ignored at startup (nohup) must stay ignored.
         if signal.getsignal(stop_signal) != signal.SIG_IGN:
-            signal.signal(stop_signal, lambda *_: sys.exit(0))
+            signal.signal(stop_signal, stop)
     while True:
         outcome = worker.run_once()
         if args.once:

@@ -20,7 +20,7 @@
 ## Settled
 
 - S1 Cancelling a run whose worker had died stayed at "The worker is stopping the current attempt" until some worker was started. It is cancelled at once now. c123917, `test_cancel_settles_a_run_whose_worker_is_gone`.
-- S2 Stopping the worker with Ctrl-C or SIGTERM left its run shown as running, and a second stop failed it with `worker_lost`; closing the terminal also left the replay process running with no time limit. The run goes back to the queue now, or ends as cancelled if a cancel was pending. cb498d1, `test_stopping_the_worker_returns_its_run_to_the_queue`, `test_stopping_the_worker_settles_a_pending_cancel`, `test_worker_started_with_nohup_survives_the_closed_terminal`.
+- S2 Stopping the worker with Ctrl-C or SIGTERM left its run shown as running, and a second stop failed it with `worker_lost`; closing the terminal also left the replay process running with no time limit. The run goes back to the queue now, or ends as cancelled if a cancel was pending. cb498d1, `test_stopping_the_worker_returns_its_run_to_the_queue`, `test_stopping_the_worker_settles_a_pending_cancel`, `test_second_ctrl_c_does_not_interrupt_the_cleanup`, `test_worker_started_with_nohup_survives_the_closed_terminal`.
 
 ## Parked
 

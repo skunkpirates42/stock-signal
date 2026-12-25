@@ -540,12 +540,12 @@ def test_lost_lease_stops_the_child_without_publishing(store, worker, tmp_path, 
     assert list((tmp_path / "worker" / "results").iterdir()) == []
 
 
-def start_worker_process(store, tmp_path, ignored_signal=None):
+def start_worker_process(store, tmp_path, ignored_signal=None, child_setup=""):
     """Run the real command line, with a child that never finishes on its own."""
     pid_file = tmp_path / "pid"
     child = tmp_path / "endless_child.py"
     child.write_text(
-        "import os, time\nfrom pathlib import Path\n"
+        "import os, signal, time\nfrom pathlib import Path\n" + child_setup + "\n"
         "pending = Path(%r)\npending.write_text(str(os.getpid()))\npending.rename(%r)\n"
         "time.sleep(60)\n" % (str(pid_file) + ".tmp", str(pid_file))
     )
@@ -582,6 +582,22 @@ def test_stopping_the_worker_returns_its_run_to_the_queue(store, tmp_path, signa
     assert (status["state"], status["attempt"]["value"]) == ("queued", 0)
     contract.validate(contract.envelope(status))
     assert store.claim_next(lease_seconds=5).attempt == 1
+
+
+def test_second_ctrl_c_does_not_interrupt_the_cleanup(store, tmp_path):
+    job_id, _ = store.submit("local", run_request())
+    process, child_pid = start_worker_process(
+        store, tmp_path, child_setup="signal.signal(signal.SIGTERM, signal.SIG_IGN)"
+    )
+    try:
+        process.send_signal(signal.SIGINT)
+        time.sleep(1)
+        process.send_signal(signal.SIGINT)
+        process.wait(timeout=20)
+    finally:
+        process.kill()
+    wait_for(lambda: process_is_gone(child_pid))
+    assert store.job_detail("local", job_id)["data"]["status"]["state"] == "queued"
 
 
 def test_stopping_the_worker_settles_a_pending_cancel(store, worker, monkeypatch):
