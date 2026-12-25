@@ -3,6 +3,7 @@ import { Children, isValidElement, type ReactNode } from "react";
 import AvailableValue from "@/components/AvailableValue";
 import Card from "@/components/Card";
 import Disclosure from "@/components/Disclosure";
+import ArtifactEntry from "@/lib/demo/ArtifactEntry";
 
 const available = (value: string) => ({
   availability: "available" as const,
@@ -234,7 +235,7 @@ vi.mock("@/lib/demo/server", async (importOriginal) => {
 import Page from "./page";
 import { getSavedDiagnostics, getSavedResult } from "@/lib/demo/server";
 
-const PRIMITIVES: unknown[] = [AvailableValue, Card, Disclosure];
+const PRIMITIVES: unknown[] = [ArtifactEntry, AvailableValue, Card, Disclosure];
 
 function textOf(node: unknown): string {
   if (typeof node === "string" || typeof node === "number") return String(node);

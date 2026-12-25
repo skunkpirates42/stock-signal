@@ -157,4 +157,15 @@ describe("historical job detail", () => {
     expect(text).toContain("Paper-only replay.");
     expect(text).not.toContain("/artifacts/");
   });
+
+  it("links an artifact at the size limit but not one the proxy refuses", () => {
+    const finished = detail("completed");
+    finished.artifacts[0].byte_size = 1024 * 1024;
+    expect(renderDetail(finished)).toContain("/artifacts/artifact-id");
+
+    finished.artifacts[0].byte_size += 1;
+    const text = renderDetail(finished);
+    expect(text).not.toContain("/artifacts/artifact-id");
+    expect(text).toContain("Too large to open here");
+  });
 });

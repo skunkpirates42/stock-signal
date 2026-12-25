@@ -2,6 +2,7 @@ import researchStyles from "@/styles/research.module.css";
 import AvailableValue from "@/components/AvailableValue";
 import Card from "@/components/Card";
 import JobActions from "@/components/JobActions";
+import ArtifactEntry from "@/lib/demo/ArtifactEntry";
 import type { Availability } from "@/lib/demo/contracts";
 import { availabilityText } from "@/lib/demo/presentation";
 import type { JobDetail as JobDetailRecord } from "@/lib/jobs/contracts";
@@ -254,12 +255,10 @@ function JobResult({
           <ul className={researchStyles["artifact-list"]}>
             {artifacts.map((artifact) => (
               <li key={artifact.id}>
-                <a href={`/api/demo/v1/runs/${status.run_id}/artifacts/${artifact.id}`}>
-                  {labelFromKey(artifact.kind)}
-                </a>
-                <span className="note">
-                  {artifact.mime_type} · {artifact.byte_size} bytes · SHA-256 {artifact.sha256}
-                </span>
+                <ArtifactEntry
+                  artifact={artifact}
+                  href={`/api/demo/v1/runs/${status.run_id}/artifacts/${artifact.id}`}
+                />
               </li>
             ))}
           </ul>

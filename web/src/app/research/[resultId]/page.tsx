@@ -3,6 +3,7 @@ import AvailableValue from "@/components/AvailableValue";
 import Card from "@/components/Card";
 import Disclosure from "@/components/Disclosure";
 import StatTile from "@/components/StatTile";
+import ArtifactEntry from "@/lib/demo/ArtifactEntry";
 import type { Artifact, Availability } from "@/lib/demo/contracts";
 import { artifactHref, availabilityText } from "@/lib/demo/presentation";
 import { getSavedDiagnostics, getSavedResult } from "@/lib/demo/server";
@@ -48,10 +49,7 @@ function artifactList(resultId: string, artifacts: Artifact[]) {
     <ul className={researchStyles["artifact-list"]}>
       {artifacts.map((artifact) => (
         <li key={artifact.id}>
-          <a href={artifactHref(resultId, artifact.id)}>{labelFromKey(artifact.kind)}</a>
-          <span className="note">
-            {artifact.mime_type} · {artifact.byte_size} bytes · SHA-256 {artifact.sha256}
-          </span>
+          <ArtifactEntry artifact={artifact} href={artifactHref(resultId, artifact.id)} />
         </li>
       ))}
     </ul>
