@@ -92,8 +92,7 @@ GROQ_MODEL = os.environ.get("GROQ_MODEL") or "qwen/qwen3.6-27b"
 GROQ_BASE_URL = "https://api.groq.com/openai/v1"
 
 # Execution policies. Spread is round-trip basis points; slippage applies per fill.
-# Blank means unset: positions saved without an account would block entries after a restart.
-ACCOUNT_NAMESPACE = os.environ.get("ACCOUNT_NAMESPACE") or "local"
+ACCOUNT_NAMESPACE = os.environ.get("ACCOUNT_NAMESPACE", "local")
 SESSION_POLICY = os.environ.get("SESSION_POLICY", "overnight")
 SPREAD_BPS = float(os.environ.get("SPREAD_BPS", "0"))
 SLIPPAGE_BPS = float(os.environ.get("SLIPPAGE_BPS", "0"))
@@ -104,6 +103,10 @@ BACKTEST_DB_PATH = os.environ.get("BACKTEST_DB_PATH") or os.path.join(
 )
 if BROKER not in {"local", "alpaca"}:
     raise ValueError("BROKER must be local or alpaca")
+# Trades saved without an account block entries after a restart. Do not fall back to "local"
+# here: that would silently leave behind what a journal already holds under the blank name.
+if not ACCOUNT_NAMESPACE.strip():
+    raise ValueError("ACCOUNT_NAMESPACE must not be blank; remove the line to use local")
 if LLM_PROVIDER not in {"template", "groq", "anthropic"}:
     raise ValueError("LLM_PROVIDER must be template, groq, or anthropic")
 if SESSION_POLICY not in {"overnight", "flatten"}:
