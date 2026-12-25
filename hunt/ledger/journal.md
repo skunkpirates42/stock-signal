@@ -2,17 +2,17 @@
 
 ## Remaining gaps
 
-- G1 Wait for broker to fix H1, then restore 3d3f6fc (reverted): a legacy open Alpaca trade mapped with the documented script has `remaining_shares` NULL, so every reconciliation fails with a TypeError text and execution stays blocked. The fix sets the remaining quantity from `shares`. Do not restore it earlier: the engine would sell at the broker and could not record the fill.
-
 ## Worth knowing
 
 - `start-live.sh` starts the API and the engine at the same moment; both call `init_db`. It now holds the write lock from the first read to the commit, and an interrupted migration rolls back.
 - The remote Turso probe was not run (no network, no credentials). The local probe passes.
 - Accounting postings and coverage are reachable only through `run_portfolio` arguments; no command or page supplies them.
+- `tag_existing_sources.py` works on one transaction; a dry run applies everything and rolls back (it still adds missing columns, as every start does). A known Alpaca account comes from `broker_observations`; a well-formed account ID is always accepted, because it may belong to an older paper account.
+- A journal with the very first schema (b58a55e) was migrated, mapped, closed by the local engine and read through the API without a problem.
 
 ## For other areas
 
-- H1 -> broker: a legacy open trade (`entry_at` NULL, no entry order) with source live, backend alpaca, `remaining_shares` 10, held at the broker: `close_position('AAA',98,'LOSS',3,exit_reason='stop')` fills in full. Expected: the trade closes with its P&L and `elapsed_seconds` unknown, as `trades/executor.py` does. Actual: `_apply_exit_fill` calls `datetime.fromisoformat(None)`, the fill rolls back, the order stays unresolved, the journal keeps 10 shares the broker no longer holds, and execution stays blocked. Hand back to journal/G1 when fixed.
+- H1 -> broker: settled by flow-order in 0d866c8 (flow-order.md names it).
 
 ## Decisions for the owner
 
@@ -22,6 +22,12 @@
 
 - First start, or first start after an upgrade, could end with "duplicate column name" and all services stopped, because the API and engine migrated the same journal at once. dc835ea, `test_two_services_can_initialize_the_same_journal_at_once`.
 - A legacy mapping with backend "paper" or the literal "unknown" was accepted: the engine's block on unknown positions disappeared and no engine managed the open position. 3d239d7 and a7195e0, `test_mapping_to_a_scope_no_engine_restores_keeps_execution_blocked`.
+- G1: settled without restoring 3d3f6fc; the broker reads a missing remaining quantity as the original one (flow-order, 0d866c8).
+- signals/H4: an open position saved under a blank account blocked every entry, and the mapping was refused as a conflict. A blank value now counts as unknown. 6f9b95d, `test_position_saved_under_a_blank_account_can_be_mapped`.
+- An open position could still be mapped to an account that no engine restores: the documented "local" while `ACCOUNT_NAMESPACE` has another name, or an Alpaca account number, status text or misspelled ID. The block disappeared, nobody managed the position, and a second mapping was refused. 6f9b95d and 7129063, `test_mapping_to_a_scope_no_engine_restores_keeps_execution_blocked`.
+- After a legacy trade was mapped, /signals said that no trade was linked to its signal, because the signal kept an unknown scope. The signal now gets the same scope where its own is unknown and ticker and direction match. 6f9b95d, `test_mapped_trade_stays_linked_to_the_signal_that_opened_it`. For trades mapped earlier, run the same mapping again.
+- A mistyped `--db` left an empty database and said "Mapped row does not exist". 6f9b95d, `test_mapping_a_mistyped_database_creates_nothing`.
+- A dry run accepted a file whose items contradict each other. 7129063, `test_dry_run_reports_items_that_contradict_each_other`.
 
 ## Parked
 
@@ -30,7 +36,11 @@
 - Mapping two open positions of one ticker to the same scope stops the engine at start: it says that they need reconciliation, and an engine blocked by unknown positions cannot open the second one itself.
 - Equal cash amounts written "5" and "5.00" for one payment count as a conflict: no shipped feature supplies such postings.
 - PoC signals have no backend or account: the /signals search filters by source only, which is set.
+- `ACCOUNT_NAMESPACE=all` or `unknown` would act as a filter word in `scope_sql`: nobody names an account like that.
+- Reads followed by writes in `record_cashflow_posting` are not one locked transaction: only one replay writes to its run, and no shipped feature supplies postings.
+- A remote Turso probe that fails between its two databases can neither resume nor start again there: its README asks for disposable databases, and new ones work.
 
 ## Rounds
 
 - r1 2026-12-25: fixed 2, parked 0, handed over 1, dropped 3. One gap left (G1). Lens: user flows and error paths. Not checked: remote Turso, a real old journal file, disk-full behavior.
+- r2 2026-12-25: fixed 5, parked 0, handed over 0, dropped 3. Settled G1 and signals/H4. Assumptions traced: a check and its write are safe apart, a valid-looking scope is one an engine restores, each row is mapped alone, a missing value is NULL. Not checked: remote Turso, a real old journal file, disk-full behavior, a real Alpaca account, the pages in a browser.

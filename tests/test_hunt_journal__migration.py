@@ -4,8 +4,13 @@ import sqlite3
 
 import pytest
 
+import config
+from dashboard.signal_search import SignalSearch, search_signals
+from db.logger import _connect, init_db, log_signal, log_trade_open
 from live.trader import LiveTrader
 from scripts.tag_existing_sources import tag
+
+ALPACA_ID = "904837e3-3b76-47ec-b432-046db621571b"
 
 
 def legacy_open_trade(path, ticker="AAA", shares=10):
@@ -37,13 +42,96 @@ def mapping(trade_id, **scope):
         {"backend": "local", "account": "local "},
         {"backend": "local", "account": "Unknown"},
         {"backend": "local", "account": ""},
+        # The documented example, in a journal whose engine runs under another name.
+        {"backend": "local", "account": "local", "namespace": "mine"},
+        # The account number on Alpaca's page; the engine uses the account ID.
+        {"backend": "alpaca", "account": "PA3ABCDEFGH1"},
+        {"backend": "alpaca", "account": "local"},
+        # The whole scope copied from the status line, and an ID with other letters.
+        {"backend": "alpaca", "account": f"live:alpaca:{ALPACA_ID}", "observed": ALPACA_ID},
+        {"backend": "alpaca", "account": ALPACA_ID.upper(), "observed": ALPACA_ID},
     ],
 )
-def test_mapping_to_a_scope_no_engine_restores_keeps_execution_blocked(tmp_path, scope):
+def test_mapping_to_a_scope_no_engine_restores_keeps_execution_blocked(
+    tmp_path, monkeypatch, scope
+):
+    scope = dict(scope)
+    monkeypatch.setattr(config, "ACCOUNT_NAMESPACE", scope.pop("namespace", "local"))
     path = str(tmp_path / "journal.db")
     trade_id = legacy_open_trade(path)
+    if observed := scope.pop("observed", None):
+        init_db(path)
+        with _connect(path) as conn:
+            conn.execute("INSERT INTO broker_observations (account) VALUES (?)", (observed,))
 
     with pytest.raises(ValueError):
         tag(path, mapping(trade_id, **scope), dry_run=False)
 
     assert "Legacy" in LiveTrader(["AAA"], db_path=path).broker.blocked
+
+
+def test_position_saved_under_a_blank_account_can_be_mapped(tmp_path):
+    path = str(tmp_path / "journal.db")
+    init_db(path)
+    position = dict(ticker="AAA", direction="LONG", entry=100, stop=98, target=104, shares=10)
+    trade_id = log_trade_open({**position, "account": ""}, path)
+    assert "Legacy" in LiveTrader(["AAA"], db_path=path).broker.blocked
+
+    tag(path, mapping(trade_id, backend="local", account="local"), dry_run=False)
+
+    broker = LiveTrader(["AAA"], db_path=path).broker
+    assert broker.blocked is None
+    assert broker.has_open("AAA")
+
+
+@pytest.mark.parametrize(
+    "signal_values, outcome",
+    [
+        ({}, "OPEN"),
+        ({"backend": "alpaca", "account": "other"}, None),
+        ({"ticker": "BBB"}, None),
+    ],
+)
+def test_mapped_trade_stays_linked_to_the_signal_that_opened_it(tmp_path, signal_values, outcome):
+    """/signals shows a trade only within the exact scope of its signal."""
+    path = str(tmp_path / "journal.db")
+    trade_id = legacy_open_trade(path)
+    init_db(path)
+    signal = {"ticker": "AAA", "direction": "LONG", "confidence": 0.8, **signal_values}
+    signal_id = log_signal(signal, "2026-01-05 15:00:00+00:00", path)
+    with _connect(path) as conn:
+        conn.execute("UPDATE trades SET signal_id=? WHERE id=?", (signal_id, trade_id))
+
+    items = mapping(trade_id, backend="local", account="local")
+    tag(path, items, dry_run=True)
+    with pytest.raises(ValueError):
+        tag(path, [*items, *mapping(999)], dry_run=False)
+    with _connect(path) as conn:
+        rows = [*conn.execute("SELECT backend FROM trades UNION ALL SELECT backend FROM signals")]
+    assert [row["backend"] for row in rows] == [None, signal_values.get("backend")]
+
+    tag(path, items, dry_run=False)
+
+    [found] = search_signals(path, SignalSearch.from_params({}))["items"]
+    assert found["outcome"] == outcome
+    expected = "local" if outcome else signal_values.get("backend")
+    assert found["backend"] == expected
+
+
+def test_mapping_a_mistyped_database_creates_nothing(tmp_path):
+    path = tmp_path / "papertradr.db"
+
+    with pytest.raises(ValueError, match="No journal"):
+        tag(str(path), mapping(1, backend="local", account="local"), dry_run=False)
+
+    assert not path.exists()
+
+
+def test_dry_run_reports_items_that_contradict_each_other(tmp_path):
+    path = str(tmp_path / "journal.db")
+    trade_id = legacy_open_trade(path)
+    items = mapping(trade_id, backend="local", account="local")
+    items += mapping(trade_id, backend="alpaca", account=ALPACA_ID)
+
+    with pytest.raises(ValueError, match="conflicts"):
+        tag(path, items, dry_run=True)
