@@ -4,14 +4,33 @@
 
 ## Worth knowing
 
+- `research/shadow.py` hashes itself and six other modules into each run. Any edit to them, even a comment, makes a saved shadow run refuse to resume. No shipped command starts a shadow run; only Python callers and tests do.
+- Shadow fills are deliberately frozen at the next completed close (`docs/execution/issue-99-step-2.md`), unlike replay, which fills at the next open. This is not a parity bug.
+- Every comparison writes `registered_collection: false` and no accounting coverage, so a review of it can only end as inconclusive, whatever the numbers say.
+- A registered feed is compared with the dataset feed only without `--allow-synthetic`, because the shared fixture names another feed.
+
 ## For other areas
+
+- H1 -> saved-results: run `research.py --output X`, then `research.py --review X`, then import X. Expected: the marked values are imported. Actual: `ArtifactImportError: marked-review.json must be an array`, because the review writes an object with `schema_version: 2` and the rows under `trials`. The unreviewed directory does not hit this error. Accept both forms; `demo/artifacts.py` also needs the row pointer `/marked_review/trials/<i>/marked/...`, and `docs/engine-demo/validate.py` builds the pointer `/marked_review/<i>/marked/...` and reads the file as an array. No change is needed in research.
 
 ## Decisions for the owner
 
+- D1 Shadow runs ignore the price range of a bar that arrives more than 10 minutes late. Reproduced: long at 100, stop 99, a late bar with low 98, next bar at 100; the position stays open with no pending exit, while the same bar on time closes it at the stop. Options: keep; or record the trigger and exit at the next fresh close. Recommendation: record it, before the first real shadow run, because the change makes saved runs refuse to resume.
+- D2 A session with a missing middle bar is written twice to `shadow_issues`, once at its last bar and once at the next session. Options: keep; or record each session once. Recommendation: fix together with D1, for the same reason.
+
 ## Settled
+
+- A review of a comparison with two or more holdout windows always said "insufficient independent sessions (0 < 60)". 4ae6253, `test_review_counts_sessions_of_every_holdout_window`.
+- `comparison.md` and `diagnostics.json` showed an opportunity loss of 0 for strength, rvol and both, even when a gate rejected every candidate. 4292811, `test_quality_gate_rejections_are_not_reported_as_zero`.
+- The review of a registered regime run said "risk limits are unset" and never checked them; the measured share of missing sessions was dropped. 94e8daa, `test_review_applies_the_registered_risk_limits`.
+- A regime run on other symbols or another feed than registered was saved as the registered evaluation. 4ce23ad, `test_registered_run_refuses_another_universe` and `test_registered_run_refuses_another_feed`.
 
 ## Parked
 
 ## Rejected
+
+- A review would fail when no session of a window has bars for every symbol: this needs symbols that never trade on the same day.
+- `--min-sessions` with any value but 60 is refused: the criterion is frozen on purpose.
+- An interrupted comparison leaves a directory that a second run refuses: intended, and the message says why.
 
 ## Rounds
