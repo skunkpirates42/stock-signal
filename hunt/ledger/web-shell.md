@@ -15,6 +15,7 @@
 
 - `html` clips `overflow-x`, so `document.documentElement.scrollWidth` never exceeds the window. Measure `document.body.scrollWidth`.
 - Back and Forward show a page from Next's cache, whatever its age, also a failed one with the same error object. A link always fetches.
+- Large performance fixture: it loads, and every budget passes except blocking time on the Overview (2004 and 3490 ms, budget 700). This is the cloud machine: `/` took 2195 to 2837 ms on this branch and 2397 to 2947 ms on 417b794, before the hunt, in five alternating runs.
 
 ## For other areas
 
