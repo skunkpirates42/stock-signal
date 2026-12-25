@@ -2,6 +2,8 @@
 
 ## Remaining gaps
 
+- G1 Wait for broker to fix H1, then restore 3d3f6fc (reverted): a legacy open Alpaca trade mapped with the documented script has `remaining_shares` NULL, so every reconciliation fails with a TypeError text and execution stays blocked. The fix sets the remaining quantity from `shares`. Do not restore it earlier: the engine would sell at the broker and could not record the fill.
+
 ## Worth knowing
 
 - `start-live.sh` starts the API and the engine at the same moment; both call `init_db`. It now holds the write lock from the first read to the commit, and an interrupted migration rolls back.
@@ -10,7 +12,7 @@
 
 ## For other areas
 
-- H1 -> broker: a legacy open trade (`entry_at` NULL, no entry order) mapped to live/alpaca/<account> with `scripts/tag_existing_sources.py` reconciles; then `close_position('AAA',98,'LOSS',3,exit_reason='stop')` fills in full at the broker. Expected: the trade closes with `elapsed_seconds` unknown. Actual: `_apply_exit_fill` calls `datetime.fromisoformat(None)`, the fill rolls back, the order stays unresolved, the journal keeps 10 shares the broker no longer holds, and execution stays blocked.
+- H1 -> broker: a legacy open trade (`entry_at` NULL, no entry order) with source live, backend alpaca, `remaining_shares` 10, held at the broker: `close_position('AAA',98,'LOSS',3,exit_reason='stop')` fills in full. Expected: the trade closes with its P&L and `elapsed_seconds` unknown, as `trades/executor.py` does. Actual: `_apply_exit_fill` calls `datetime.fromisoformat(None)`, the fill rolls back, the order stays unresolved, the journal keeps 10 shares the broker no longer holds, and execution stays blocked. Hand back to journal/G1 when fixed.
 
 ## Decisions for the owner
 
@@ -19,8 +21,7 @@
 ## Settled
 
 - First start, or first start after an upgrade, could end with "duplicate column name" and all services stopped, because the API and engine migrated the same journal at once. dc835ea, `test_two_services_can_initialize_the_same_journal_at_once`.
-- A legacy mapping with backend "paper" or the literal "unknown" was accepted: the engine's block on unknown positions disappeared and no engine managed the open position. 3d239d7, `test_mapping_to_a_scope_no_engine_restores_keeps_execution_blocked`.
-- After the documented mapping of a legacy Alpaca position, execution stayed blocked with a TypeError text, because the row had no remaining quantity. Mapping it again repairs rows mapped earlier. 3d3f6fc, `test_mapped_alpaca_position_reconciles_against_the_broker`.
+- A legacy mapping with backend "paper" or the literal "unknown" was accepted: the engine's block on unknown positions disappeared and no engine managed the open position. 3d239d7 and a7195e0, `test_mapping_to_a_scope_no_engine_restores_keeps_execution_blocked`.
 
 ## Parked
 
@@ -32,4 +33,4 @@
 
 ## Rounds
 
-- r1 2026-12-25: fixed 3, parked 0, handed over 1, dropped 3. Lens: user flows and error paths. Not checked: remote Turso, a real old journal file, disk-full behavior.
+- r1 2026-12-25: fixed 2, parked 0, handed over 1, dropped 3. One gap left (G1). Lens: user flows and error paths. Not checked: remote Turso, a real old journal file, disk-full behavior.
