@@ -8,6 +8,8 @@
 - Shadow fills are deliberately frozen at the next completed close (`docs/execution/issue-99-step-2.md`), unlike replay, which fills at the next open. This is not a parity bug.
 - Every comparison writes `registered_collection: false` and no accounting coverage, so a review of it can only end as inconclusive, whatever the numbers say.
 - The registered feed is not compared with a synthetic or unknown dataset feed, because the shared fixture registration names another feed.
+- A registration's `cost_policy_version` is compared with the configured costs only for the two labels frozen in `docs/experiments/cost-evidence.md`. `accounting_policy_version` and `calendar` are free text that nothing compares: no document gives an accounting label, and every run uses XNYS.
+- Nothing writes `adverse_cost_loss` into a manifest, so a review of a registered run always reports that evidence as missing.
 
 ## For other areas
 
@@ -17,6 +19,7 @@
 
 - D1 Shadow runs ignore the price range of a bar that arrives more than 10 minutes late. Reproduced: long at 100, stop 99, a late bar with low 98, next bar at 100; the position stays open with no pending exit, while the same bar on time closes it at the stop. Options: keep; or record the trigger and exit at the next fresh close. Recommendation: record it, before the first real shadow run, because the change makes saved runs refuse to resume.
 - D2 A session with a missing middle bar is written twice to `shadow_issues`, once at its last bar and once at the next session. Options: keep; or record each session once. Recommendation: fix together with D1, for the same reason.
+- D3 With `SESSION_POLICY=flatten`, a shadow run without the 15:50 batch keeps its position overnight; replay did the same before replay/S1. Reproduced: long opened June 10, batch 15:50 left out, closed at 15:50 on June 11 instead of June 10 15:55 or the next open. One missing symbol is enough, because the whole batch is refused. Options: keep; or mark the exit as pending at 15:55 and close at the next fresh close. Recommendation: fix together with D1, for the same reason.
 
 ## Settled
 
