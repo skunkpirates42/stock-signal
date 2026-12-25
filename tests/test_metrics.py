@@ -144,3 +144,45 @@ def test_load_closed_trades_filters_by_source(tmp_path):
     assert [t["ticker"] for t in live] == ["AAA"]
     assert [t["ticker"] for t in backtest] == ["BBB"]
     assert len(unfiltered) == 2
+
+
+def _seed_exit(db, ticker, pnl, exit_at, outcome):
+    trade = {
+        "ticker": ticker,
+        "direction": "LONG",
+        "entry": 100,
+        "stop": 98,
+        "target": 104,
+        "shares": 10,
+        "exit_at": exit_at,
+        "pnl": pnl,
+    }
+    trade_id = log_trade_open(trade, db_path=db)
+    if outcome != "OPEN":
+        close_trade(trade_id, {**trade, "outcome": outcome}, db_path=db)
+
+
+def test_same_day_exits_order_by_time_across_timestamp_formats(tmp_path):
+    # The local simulator journals "...T14:00", Alpaca fills are journaled as "... 15:00".
+    db = str(tmp_path / "d.db")
+    init_db(db)
+    _seed_exit(db, "AAA", -100, "2026-03-10T14:00:00+00:00", "LOSS")
+    _seed_exit(db, "BBB", 300, "2026-03-10 15:00:00.250000+00:00", "WIN")
+    _seed_exit(db, "CCC", -100, "2026-03-10T16:00:00+00:00", "LOSS")
+
+    trades = load_closed_trades(db)
+
+    assert [t["ticker"] for t in trades] == ["AAA", "BBB", "CCC"]
+    assert compute_metrics(trades, starting_capital=1_000.0)["max_drawdown"] == 100.0
+
+
+def test_date_window_keeps_open_position_with_partial_exit(tmp_path):
+    # A partial broker exit records exit_at while the position is still open.
+    db = str(tmp_path / "d.db")
+    init_db(db)
+    _seed_exit(db, "AAA", 20, "2026-03-10 15:00:00+00:00", "OPEN")
+    _seed_exit(db, "BBB", 50, "2026-03-10 15:00:00+00:00", "WIN")
+
+    for window in ({"closed_from": "2026-03-11"}, {"closed_to": "2026-03-09"}):
+        m = compute_metrics(load_closed_trades(db, **window))
+        assert (m["n_open"], m["n_closed"]) == (1, 0)
