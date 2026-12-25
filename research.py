@@ -246,6 +246,12 @@ def run_comparison(
     }
     if "SPY" not in bars or not any(s != "SPY" for s in bars):
         raise ValueError("Comparison requires SPY and at least one other symbol")
+    if registration is not None:
+        if {s.strip() for s in registration["symbols"]} != set(bars):
+            raise ValueError("T07 registered symbols must exactly match the dataset symbols")
+        # Synthetic checks reuse one registration; real evaluations must keep their feed.
+        if not allow_synthetic and registration["feed"].strip() != feed:
+            raise ValueError("T07 registered feed must match the dataset feed")
     coverage = {}
     for w in windows:
         start, end = utc(w["start"]), utc(w["end"])

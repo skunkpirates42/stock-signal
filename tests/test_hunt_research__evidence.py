@@ -110,3 +110,21 @@ def test_review_applies_the_registered_risk_limits(tmp_path):
     assert not any(reason.startswith("stale_data_fraction") for reason in reasons)
     assert "adverse_cost_loss risk evidence is missing" in reasons
     assert report["status"] == "inconclusive"
+
+
+@pytest.mark.parametrize("symbols", [["SPY", "QQQ"], ["SPY", "QQQ", "AAA", "BBB"]])
+def test_registered_run_refuses_another_universe(tmp_path, symbols):
+    with pytest.raises(ValueError, match="symbols"):
+        run_regime(tmp_path, {"symbols": symbols})
+    assert not (tmp_path / "out").exists()
+
+
+def test_registered_run_refuses_another_feed(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "WARMUP_BARS", 10**6)  # identity only; no signals needed
+    dataset = tmp_path / "bars.json"
+    dataset.write_bytes((FIXTURES / "bars.json").read_bytes())
+    dataset.with_suffix(".meta.json").write_text(json.dumps({"feed": "alpaca:sip"}))
+    with pytest.raises(ValueError, match="feed"):
+        run_regime(tmp_path, {"feed": "alpaca:iex"}, dataset, allow_synthetic=False)
+    assert not (tmp_path / "out").exists()
+    assert run_regime(tmp_path, {"feed": "alpaca:sip"}, dataset, allow_synthetic=False)
