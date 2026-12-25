@@ -5,7 +5,7 @@
 ## Worth knowing
 
 - A real stack for these pages: run `research.py --allow-synthetic --min-sessions 1` on the fixture with `SPREAD_BPS=2 SLIPPAGE_BPS=1`, add `synthetic: true` to `protocol.json`, import it with `ArtifactIndex(...).import_directory(..., synthetic=True)`, then start the API, `next start` and `python -m demo.worker --once`.
-- Only a worker moves a run out of `running` or `cancel_requested`. The page counts a worker as silent after 30 seconds, the default lease in `demo/worker.py`; if that default changes, change `WORKER_LEASE_MS` in `web/src/lib/jobs/presentation.ts` too.
+- Only a worker that looks for work moves an abandoned run out of `running` or `cancel_requested`; a restarted worker can first finish another queued run. The page counts a worker as silent after 30 seconds, the default lease in `demo/worker.py`; if that default changes, change `WORKER_LEASE_MS` in `web/src/lib/jobs/presentation.ts` too.
 - The artifact limit in the web app is `MAX_ARTIFACT_BYTES` in `web/src/lib/demo/contracts.ts`; the backend has its own in `demo/read_service.py`.
 
 ## For other areas

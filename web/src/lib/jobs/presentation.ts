@@ -9,7 +9,7 @@ export function phaseLabel(state: JobStatus["state"]): string {
   return ENDED_STATES.has(state) ? "Last phase" : "Phase";
 }
 
-// Only a worker moves an active run on, so a stopped worker leaves it "running" for good.
+// Only a worker looking for work moves an abandoned run on, so it can stay "running" for long.
 export function workerIsSilent(
   status: Pick<JobStatus, "state" | "heartbeat_at">,
   now = Date.now(),

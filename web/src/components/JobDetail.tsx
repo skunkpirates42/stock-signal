@@ -102,10 +102,11 @@ function JobProgress({ status }: Pick<JobDetailRecord, "status">) {
       )}
       {silent && (
         <p className={researchStyles["research-warning"]}>
-          No worker heartbeat for more than 30 seconds, so the worker may have stopped. The run{" "}
+          No worker heartbeat for more than 30 seconds, so the worker on this run may have stopped.
+          The next time a worker looks for work, which can be after another run, it{" "}
           {status.state === "cancel_requested"
-            ? "is cancelled once a worker runs again."
-            : "stays in this state until a worker runs again."}
+            ? "marks this run cancelled."
+            : "starts this run again or marks it failed."}
         </p>
       )}
       {status.state === "cancel_requested" && !silent && (
