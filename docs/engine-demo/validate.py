@@ -7,6 +7,7 @@ Never writes source artifacts or computes financial performance.
 import argparse
 import hashlib
 import json
+import re
 from datetime import datetime
 from pathlib import Path
 from uuid import NAMESPACE_URL, uuid5
@@ -17,6 +18,7 @@ from jsonschema import Draft202012Validator, FormatChecker
 HERE = Path(__file__).resolve().parent
 SCHEMA = json.loads((HERE / "v1.schema.json").read_text())
 VALIDATOR = Draft202012Validator(SCHEMA, format_checker=FormatChecker())
+UTC_TEXT = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d(\.\d+)?)?(Z|\+00:00)", re.ASCII)
 LEGACY_GAPS = ["dividend_cashflow", "borrow_cost", "taxes", "cost_decomposition"]
 
 
@@ -39,7 +41,7 @@ def identifier(value):
 
 def utc_text(value):
     """A saved time in the contract's UTC form; one that already has it keeps its text."""
-    if "T" in value and value.endswith(("Z", "+00:00")):
+    if UTC_TEXT.fullmatch(value):
         return value
     # Read it as research.py did: any form pandas knows, UTC when no offset is given.
     return pd.to_datetime(value, utc=True).isoformat()
@@ -128,7 +130,10 @@ def normalize(
         "strategy_version": version,
     }
     bounds = (
-        {"start": metadata["requested_start"], "end_exclusive": metadata["requested_end_exclusive"]}
+        {
+            "start": utc_text(metadata["requested_start"]),
+            "end_exclusive": utc_text(metadata["requested_end_exclusive"]),
+        }
         if metadata.get("requested_start") and metadata.get("requested_end_exclusive")
         else None
     )

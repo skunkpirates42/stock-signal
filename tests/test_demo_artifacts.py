@@ -6,8 +6,10 @@ import json
 import os
 import shutil
 import sqlite3
+from datetime import datetime
 from pathlib import Path
 
+import pandas as pd
 import pytest
 
 from demo import artifacts
@@ -397,3 +399,41 @@ def test_code_state_is_only_known_when_git_was_read(tmp_path, revision, known):
     assert code["revision"]["value"] == (revision if known else None)
     assert code["working_diff_sha256"]["value"] == (empty_diff if known else None)
     assert code["source_sha256"]["value"] == "d" * 64
+
+
+@pytest.mark.parametrize(
+    "start, end",
+    [
+        ("2026-06-09T9:30Z", "2026-06-09T20:00Z"),
+        ("2026-6-9T13:30Z", "2026-6-9T20:00Z"),
+    ],
+)
+def test_utc_window_times_without_leading_zeros_can_be_imported(tmp_path, start, end):
+    source = artifact_tree(tmp_path)
+    rows = json.loads((source / "comparison.json").read_text())
+    protocol = json.loads((source / "protocol.json").read_text())
+    manifest_path = source / "fixture/baseline/manifest.json"
+    manifest = json.loads(manifest_path.read_text())
+    window = dict(rows[0]["window"], start=start, end=end)
+    rows[0]["window"] = manifest["window"] = window
+    protocol["windows"] = [window]
+    _write_json(source / "comparison.json", rows)
+    _write_json(source / "protocol.json", protocol)
+    _write_json(manifest_path, manifest)
+    db = tmp_path / "demo.db"
+    ArtifactIndex(db).import_directory(source, synthetic=True)
+
+    shown = _projected_result(db)["window"]
+    assert datetime.fromisoformat(shown["start"]) == pd.Timestamp(start)
+    assert datetime.fromisoformat(shown["end_exclusive"]) == pd.Timestamp(end)
+
+
+def test_requested_dataset_dates_do_not_block_an_import(tmp_path):
+    source = artifact_tree(tmp_path)
+    protocol = json.loads((source / "protocol.json").read_text())
+    protocol["dataset_metadata"].update(
+        requested_start="2026-06-09", requested_end_exclusive="2026-06-11T00:00:00-04:00"
+    )
+    _write_json(source / "protocol.json", protocol)
+
+    assert ArtifactIndex(tmp_path / "demo.db").import_directory(source, synthetic=True).imported
