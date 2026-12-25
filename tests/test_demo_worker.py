@@ -553,6 +553,9 @@ def start_worker_process(store, tmp_path, ignored_signal=None):
         "import signal, sys, demo.worker as worker\n"
         "worker.configure_logging = lambda name: None\n"
         "worker.CHILD_COMMAND = (sys.executable, %r)\n"
+        # A test run in the background or under nohup would pass on ignored signals.
+        "signal.signal(signal.SIGINT, signal.default_int_handler)\n"
+        "signal.signal(signal.SIGHUP, signal.SIG_DFL)\n"
         "ignored = %r\n"
         "if ignored: signal.signal(ignored, signal.SIG_IGN)\n"
         "sys.exit(worker.main(['--job-db', %r, '--root', %r]))\n"
