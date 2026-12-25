@@ -414,3 +414,56 @@ def test_flatten_keeps_protection_when_positions_become_unreadable(tmp_path, mon
     c.fail = None
     _flatten(c, b, monkeypatch)
     assert not b.open_positions and len(c.submitted) == 2
+
+
+def end_both_legs(c, b):
+    parent = c.submitted[0]
+    c.orders[parent + "-stop"].status = "canceled"
+    c.orders[parent + "-limit"].status = "expired"
+    b.reconcile()
+    return parent
+
+
+@pytest.mark.parametrize("reason,bar", [("stop", (99, 97)), ("target", (105, 101))])
+def test_bar_exits_at_market_once_both_legs_ended_without_a_fill(tmp_path, reason, bar):
+    from live.trader import LiveTrader
+
+    c, b = setup(tmp_path)
+    trader = LiveTrader(["NVDA"], b.db_path, broker=b)
+    end_both_legs(c, b)
+    high, low = bar
+    trader.process_batch(
+        {
+            "NVDA": {
+                "timestamp": "2026-10-28T18:00Z",
+                "open": 100,
+                "high": high,
+                "low": low,
+                "close": 100,
+                "volume": 1000,
+            }
+        }
+    )
+    assert len(c.submitted) == 2 and not b.has_open("NVDA")
+    with _connect(b.db_path) as conn:
+        assert conn.execute("SELECT exit_reason FROM trades").fetchone()[0] == reason
+
+
+@pytest.mark.parametrize("live_leg", ["-stop", "-limit"])
+def test_no_market_exit_while_one_leg_still_rests(tmp_path, live_leg):
+    c, b = setup(tmp_path)
+    parent = c.submitted[0]
+    ended = "-limit" if live_leg == "-stop" else "-stop"
+    c.orders[parent + ended].status = "canceled"
+    b.reconcile()
+    assert b.close_position("NVDA", 98, "LOSS", 1, exit_reason="stop") is None
+    assert len(c.submitted) == 1
+
+
+def test_no_market_exit_when_the_broker_does_not_hold_the_shares(tmp_path):
+    c, b = setup(tmp_path)
+    parent = c.submitted[0]
+    c.positions["NVDA"] = 0
+    end_both_legs(c, b)
+    assert b.close_position("NVDA", 98, "LOSS", 1, exit_reason="stop") is None
+    assert c.submitted == [parent]

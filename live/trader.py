@@ -551,7 +551,7 @@ class LiveTrader:
                 exited.add(s)
                 continue
             if trigger:
-                if self.is_alpaca and not self.broker.has_bracket(s):
+                if self.is_alpaca and self.broker.can_exit_on_trigger(s):
                     trade = self.broker.close_position(
                         s,
                         trigger["exit_price"],

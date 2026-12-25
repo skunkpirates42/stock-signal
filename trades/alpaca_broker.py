@@ -535,6 +535,17 @@ class AlpacaBroker:
             )
         )
 
+    def can_exit_on_trigger(self, ticker: str) -> bool:
+        """A resting bracket leg exits by itself; a market order beside it would sell twice."""
+        return not self.has_bracket(ticker) or self._protection_ended(ticker)
+
+    def _protection_ended(self, ticker: str) -> bool:
+        entry_id = self.open_positions[ticker].get("entry_order_id")
+        orders = self._orders(ticker)
+        entry = [o for o in orders if o["id"] == entry_id]
+        legs = [o for o in orders if self._is_bracket_leg(o) and _parent_order_id(o) == entry_id]
+        return len(legs) == 2 and all(o["state"] in TERMINAL_ORDER_STATES for o in entry + legs)
+
     def request_session_flatten(self) -> None:
         """Persist cancellation intent even when an entry has no trade yet."""
         with _connect(self.db_path) as conn:
@@ -845,7 +856,8 @@ class AlpacaBroker:
     ) -> dict[str, Any] | None:
         if self.has_bracket(ticker):
             # OHLC is never an instruction to duplicate a resting protective leg.
-            if (exit_reason or outcome.lower()) in ("stop", "target"):
+            triggered = (exit_reason or outcome.lower()) in ("stop", "target")
+            if triggered and not self._protection_ended(ticker):
                 return None
             pos = self.open_positions[ticker]
             pos["pending_exit"] = {"reason": exit_reason or outcome.lower(), "exit_bar": exit_bar}
