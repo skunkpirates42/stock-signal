@@ -318,6 +318,8 @@ class AlpacaBroker:
                     if row["applied_qty"] == 0:
                         event = ("open", row["trade_id"])
                 else:
+                    if self._is_bracket_leg(row):
+                        self._require_settled_entry(conn, row)
                     trade_closed = self._apply_exit_fill(conn, row, payload, qty, price, fill_at)
                     if trade_closed:
                         event = ("close", row["trade_id"])
@@ -410,6 +412,15 @@ class AlpacaBroker:
             {"entry": price, "shares": qty, "remaining_shares": qty},
         )
         return row["trade_id"]
+
+    @staticmethod
+    def _require_settled_entry(conn: sqlite3.Connection, leg: Mapping[str, Any]) -> None:
+        """Legs activate after the entry; until its last fill is known, quantity and price move."""
+        entry = conn.execute(
+            "SELECT state FROM orders WHERE id=?", (_parent_order_id(leg),)
+        ).fetchone()
+        if entry and entry["state"] not in TERMINAL_ORDER_STATES:
+            raise ValueError("Exit fill awaits the final quantity of its entry")
 
     @staticmethod
     def _apply_exit_fill(
