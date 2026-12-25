@@ -24,9 +24,10 @@
 - D3 (owner's answer) the live Overview shows one account at a time, a82e0c5 and 5a837cb.
 - S1 Same-day exits from Alpaca and the local simulator were put in the wrong order, so Overview could show a wrong equity curve and max drawdown. 9f89814, `tests/test_metrics.py::test_same_day_exits_order_by_time_across_timestamp_formats`.
 - S2 A partly closed Alpaca position disappeared from the open count when a date filter excluded the day of its partial exit. 9f89814, `tests/test_metrics.py::test_date_window_keeps_open_position_with_partial_exit`.
-- S4 `report.py` showed a replay that was interrupted (118.41) instead of the finished one before it (732.78), settles replay/H1. It now shows the newest run with trades that is not marked unfinished, and names a newer run that it leaves out. `tests/test_hunt_accounting__report.py::test_interrupted_replay_does_not_replace_the_last_finished_one`, `test_newer_replay_without_trades_is_not_hidden`, `test_only_an_interrupted_replay_is_shown_as_unfinished`. Sibling of S3: the newest rows are not the newest result.
+- S4 `report.py` showed a replay that was interrupted (118.41) instead of the finished one before it (732.78), settles replay/H1. It now shows the newest run with trades that is not marked unfinished, and names a newer run that it leaves out. `tests/test_hunt_accounting__report.py::test_interrupted_replay_does_not_replace_the_last_finished_one`, `test_newer_replay_without_trades_is_not_hidden`, `test_only_replay_without_trades_is_mentioned`, `test_only_an_interrupted_replay_is_shown_as_unfinished`. Sibling of S3: the newest rows are not the newest result.
 - S5 `report.py` printed the P&L of a replay on synthetic bars without saying so, the same mistake as replay/S3; it now names the feed. `test_replay_of_synthetic_bars_names_its_feed`.
-- S6 `report.py` printed "Ending capital" and drawdown % of an Alpaca account as if it had started with $100,000; it now says that this is assumed. The figures wait for D4. `test_assumed_capital_is_named_only_for_a_broker_account`.
+- S6 `report.py` printed "Ending capital" and drawdown % of an Alpaca account as if it had started with $100,000; it now says that this is assumed. The figures wait for D4. `test_assumed_capital_is_named_unless_simulated`.
+- S7 `report.py` waited 30 seconds and ended with "database is locked" while a long replay was writing, because it always asked for the write lock to migrate. It now migrates only a journal that needs it. `test_report_works_while_a_replay_is_writing`.
 - S3 `report.py` added live, replay and different accounts into one P&L, counted repeated replay runs again, and said "No closed trades yet" after a replay because it never read the replay database. 752a823, `tests/test_hunt_accounting__report.py`.
 
 ## Parked
@@ -42,4 +43,4 @@
 ## Rounds
 
 - r1 2026-12-25: fixed 3, parked 0, handed over 2, dropped 3. Not checked: a real journal, a live Alpaca fill, browser tests.
-- r2 2026-12-25: fixed 3, parked 0, handed over 0, dropped 2. One owner decision. Lens: siblings of S1 to S3 and of replay/S3. Checked and fine: time order, date windows, starting equity, partial exits, portfolio scopes in `analytics/metrics.py`. Not checked: a real journal, a real Alpaca account, the browser pages.
+- r2 2026-12-25: fixed 4, parked 0, handed over 0, dropped 2. One owner decision. Lens: siblings of S1 to S3 and of replay/S3. Checked and fine: time order, date windows, starting equity, partial exits, portfolio scopes in `analytics/metrics.py`. Not checked: a real journal, a real Alpaca account, the browser pages.

@@ -1,5 +1,9 @@
 """report.py must not add up trades that never shared one portfolio."""
 
+import sqlite3
+
+import pytest
+
 import config
 import report
 from db.logger import close_trade, init_db, log_trade_open, start_run
@@ -76,6 +80,8 @@ def test_interrupted_replay_does_not_replace_the_last_finished_one(tmp_path, mon
     replays = str(tmp_path / "replays.db")
     init_db(replays)
     finished = _replay(replays, 700.0)
+    assert "Not shown" not in _report(monkeypatch, capsys, tmp_path / "journal.db", replays)
+    _replay(replays, None)
     interrupted = _replay(replays, 118.0, "unfinished")
 
     out = _report(monkeypatch, capsys, tmp_path / "journal.db", replays)
@@ -107,6 +113,30 @@ def test_newer_replay_without_trades_is_not_hidden(tmp_path, monkeypatch, capsys
     assert f"{empty} has no trades" in out
 
 
+def test_only_replay_without_trades_is_mentioned(tmp_path, monkeypatch, capsys):
+    replays = str(tmp_path / "replays.db")
+    init_db(replays)
+    stopped = _replay(replays, None, "unfinished")
+
+    out = _report(monkeypatch, capsys, tmp_path / "journal.db", replays)
+
+    assert f"{stopped} is unfinished" in out
+
+
+def test_report_works_while_a_replay_is_writing(tmp_path, monkeypatch, capsys):
+    replays = str(tmp_path / "replays.db")
+    init_db(replays)
+    _replay(replays, 700.0)
+    writer = sqlite3.connect(replays, isolation_level=None)
+    writer.execute("BEGIN IMMEDIATE")
+    try:
+        out = _report(monkeypatch, capsys, tmp_path / "journal.db", replays)
+    finally:
+        writer.close()
+
+    assert _totals(out) == ["+700.00"]
+
+
 def test_replay_of_synthetic_bars_names_its_feed(tmp_path, monkeypatch, capsys):
     replays = str(tmp_path / "replays.db")
     init_db(replays)
@@ -117,12 +147,14 @@ def test_replay_of_synthetic_bars_names_its_feed(tmp_path, monkeypatch, capsys):
     assert "synthetic (offline fallback)" in out
 
 
-def test_assumed_capital_is_named_only_for_a_broker_account(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("backend", ["alpaca", None])
+def test_assumed_capital_is_named_unless_simulated(tmp_path, monkeypatch, capsys, backend):
     # An Alpaca account can start with any balance, and the journal does not record it.
+    # Old rows without a backend may come from one.
     journal = tmp_path / "journal.db"
     init_db(str(journal))
     _closed(str(journal), -500.0, "live")
     assert "assume" not in _report(monkeypatch, capsys, journal, tmp_path / "none.db")
 
-    _closed(str(journal), -500.0, "live", backend="alpaca", account="paper-1")
+    _closed(str(journal), -500.0, "live", backend=backend, account="paper-1")
     assert "assume" in _report(monkeypatch, capsys, journal, tmp_path / "none.db")

@@ -12,7 +12,22 @@ import os
 
 import config
 from analytics.metrics import compute_metrics, format_report, load_closed_trades
-from db.logger import _connect, init_db
+from db.logger import TRADES, _connect, init_db
+
+
+def _prepare(db_path: str) -> None:
+    """Create or migrate the journal only when needed.
+
+    Migration takes the write lock, which a running replay holds almost without pause.
+    Reading works beside it.
+    """
+    if os.path.exists(db_path):
+        with _connect(db_path) as conn:
+            trades = {row["name"] for row in conn.execute("PRAGMA table_info(trades)")}
+            runs = conn.execute("PRAGMA table_info(runs)").fetchall()
+        if runs and trades >= TRADES.keys():
+            return
+    init_db(db_path)
 
 
 def _replay_runs(db_path: str) -> dict[str, dict]:
@@ -26,6 +41,11 @@ def _replay_runs(db_path: str) -> dict[str, dict]:
 
 def _unfinished(manifest: dict) -> bool:
     return manifest.get("replay_status") == "unfinished"
+
+
+def _omitted(runs: dict[str, dict], run_id: str) -> str:
+    reason = "is unfinished" if _unfinished(runs[run_id]) else "has no trades"
+    return f"Not shown: the newest run {run_id} {reason}."
 
 
 def _select_replay(runs: dict[str, dict], replays: list[dict]) -> tuple[str | None, str]:
@@ -44,17 +64,17 @@ def _select_replay(runs: dict[str, dict], replays: list[dict]) -> tuple[str | No
     order = list(runs)
     newer = order[order.index(chosen) + 1 :] if chosen in runs else order
     if newer:
-        reason = "is unfinished" if _unfinished(runs[newer[-1]]) else "has no trades"
-        note += f"\nNot shown: the newest run {newer[-1]} {reason}."
+        note += "\n" + _omitted(runs, newer[-1])
     return chosen, note
 
 
 def _portfolios(db_path: str) -> list[tuple[str, list[dict]]]:
     """Group a database's trades into (title, trades), keeping only one replay run."""
-    init_db(db_path)
+    _prepare(db_path)
     trades = load_closed_trades(db_path)
     replays = [t for t in trades if t["source"] == "backtest"]
-    shown_run, note = _select_replay(_replay_runs(db_path), replays) if replays else (None, "")
+    runs = _replay_runs(db_path)
+    shown_run, note = _select_replay(runs, replays) if replays else (None, "")
 
     groups: dict[tuple, list[dict]] = {}
     for t in trades:
@@ -67,13 +87,16 @@ def _portfolios(db_path: str) -> list[tuple[str, list[dict]]]:
         title = " / ".join(value or "unknown" for value in scope)
         if scope[0] == "backtest":
             title += f" / {note}"
-        elif scope[1] == "alpaca":
-            # The broker sizes orders from the account's own balance, which is not journaled.
+        elif scope[1] != "local":
+            # The Alpaca broker sizes orders from the account's own balance, which is not
+            # journaled. Old rows without a backend may come from it.
             title += (
                 f"\nEnding capital and drawdown % assume a start of {config.STARTING_CAPITAL:,.0f}; "
                 "the balance of this account is not recorded."
             )
         portfolios.append((title, rows))
+    if runs and not replays:
+        portfolios.append(("backtest / " + _omitted(runs, list(runs)[-1]), []))
     return portfolios
 
 
