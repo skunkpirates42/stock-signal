@@ -111,6 +111,8 @@ def test_synthetic_projection_uses_explicit_source_evidence(tmp_path):
         ).fetchone()
     assert json.loads(result_json)["provenance"]["label_evidence"] == ["protocol.synthetic=true"]
     assert json.loads(run_json)["provenance"]["label_evidence"] == ["protocol.synthetic=true"]
+    # An arbitrary local directory name must not reach a public record.
+    assert source.name not in result_json + run_json
 
 
 def test_tampered_source_fails_on_resolution_and_reimport(tmp_path):
@@ -302,12 +304,12 @@ def _projected_result(db):
         )
 
 
-def _marked_trial():
+def _marked_trial(variant="baseline", net_pnl=-12.5):
     return {
         "window": "fixture",
-        "variant": "baseline",
+        "variant": variant,
         "marked": {
-            "marked_net_pnl": -12.5,
+            "marked_net_pnl": net_pnl,
             "max_marked_drawdown": 40.0,
             "marked_net_per_session": -12.5,
             "max_gross_exposure": 9000.0,
@@ -320,10 +322,17 @@ def _marked_trial():
 @pytest.mark.parametrize(
     "review, pointer",
     [
-        ([_marked_trial()], "/marked_review/0/marked/marked_net_pnl"),
         (
-            {"schema_version": 2, "status": "inconclusive", "trials": [_marked_trial()]},
-            "/marked_review/trials/0/marked/marked_net_pnl",
+            [_marked_trial("strength", 99.0), _marked_trial()],
+            "/marked_review/1/marked/marked_net_pnl",
+        ),
+        (
+            {
+                "schema_version": 2,
+                "status": "inconclusive",
+                "trials": [_marked_trial("strength", 99.0), _marked_trial()],
+            },
+            "/marked_review/trials/1/marked/marked_net_pnl",
         ),
     ],
     ids=["saved v2 array", "current review report"],
