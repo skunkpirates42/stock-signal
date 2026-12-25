@@ -19,7 +19,7 @@ export default function SideRail() {
   const searchParams = useSearchParams();
   const scope = searchParams.get("source") === "all" ? "all" : "live";
   const scopeHref = (source: "live" | "all") => {
-    const params = new URLSearchParams(pathname === "/signals" ? searchParams.toString() : "");
+    const params = new URLSearchParams(searchParams.toString());
     params.delete("page");
     params.delete("snapshot_id");
     if (source === "all") params.set("source", "all");
