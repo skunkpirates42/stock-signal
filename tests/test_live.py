@@ -364,3 +364,38 @@ def test_restart_ignores_bars_that_were_already_observed(tmp_path, monkeypatch):
 
     assert trader.broker.has_open("AAA")
     assert trader.broker.open_positions["AAA"]["observed_bars"] == 2
+
+
+def test_first_live_bar_after_a_restart_fills_the_hole_behind_it(tmp_path, monkeypatch):
+    db = _engine_with_open_long(tmp_path)
+    rows = _rest_bars(monkeypatch, (0, 100, 101, 99))
+    trader = LiveTrader(["AAA"], db_path=db)
+    trader.seed()
+
+    rows = _rest_bars(monkeypatch, (0, 100, 101, 99), (5, 100, 101, 97), (10, 100, 101, 99))
+    trader.process_batch({"AAA": {**rows[-1], "timestamp": RTH + timedelta(minutes=15)}})
+
+    held = [bar["timestamp"] for bar in trader.windows["AAA"]]
+    assert held == [RTH + timedelta(minutes=m) for m in (0, 5, 10, 15)]
+    assert _journaled_exit(db)[1:3] == ("recovered_stop", 98)
+
+
+def test_failed_hole_fetch_is_retried_on_the_next_bar(tmp_path, monkeypatch):
+    import live.trader as trader_module
+
+    _rest_bars(monkeypatch, (0, 100, 101, 99))
+    trader = LiveTrader(["AAA"], db_path=str(tmp_path / "retry.db"))
+    trader.seed()
+
+    def unavailable(symbol, limit):
+        raise ConnectionError("REST unavailable")
+
+    monkeypatch.setattr(trader_module, "get_bars", unavailable)
+    bar = {"open": 100, "high": 101, "low": 99, "close": 100, "volume": 1}
+    trader.process_batch({"AAA": {**bar, "timestamp": RTH + timedelta(minutes=10)}})
+    assert len(trader.windows["AAA"]) == 2
+
+    _rest_bars(monkeypatch, (0, 100, 101, 99), (5, 100, 101, 99))
+    trader.process_batch({"AAA": {**bar, "timestamp": RTH + timedelta(minutes=15)}})
+    held = [bar["timestamp"] for bar in trader.windows["AAA"]]
+    assert held == [RTH + timedelta(minutes=m) for m in (0, 5, 10, 15)]

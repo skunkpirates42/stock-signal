@@ -80,6 +80,7 @@ class LiveTrader:
         self.ready = {}
         self.incomplete = set()  # symbols whose latest bucket was dropped or absent
         self.processed = {}
+        self.unfilled_restart_gaps = set()
         self.watermark = None
         self.worker_error = None
         self.worker_failure_count = 0
@@ -147,6 +148,7 @@ class LiveTrader:
             self.windows[s] = deque(records, maxlen=self.window_size)
             if records:
                 self.last_closed[s] = records[-1]["timestamp"]
+        self.unfilled_restart_gaps = set(self.symbols)
 
     def _completed_history(self, symbol):
         cutoff = utc(datetime.now(timezone.utc)) - pd.Timedelta(seconds=config.BAR_LATENESS_SECONDS)
@@ -168,6 +170,32 @@ class LiveTrader:
             return self.window_size
         days = (datetime.now(timezone.utc).date() - utc(since).date()).days + 1
         return max(self.window_size, BARS_PER_SESSION * days)
+
+    def _fill_restart_gap(self, symbol, until):
+        """Add the bars between the seed and the first live bar. True if one closed a position."""
+        try:
+            history = self._completed_history(symbol)
+        except Exception:
+            log_event(
+                logger,
+                "restart_gap_unfilled",
+                logging.WARNING,
+                exc_info=True,
+                scope=self.scope,
+                ticker=symbol,
+            )
+            return False
+        self.unfilled_restart_gaps.discard(symbol)
+        window = self.windows[symbol]
+        known = {utc(bar["timestamp"]) for bar in window}
+        missing = [
+            bar for bar in history if bar["timestamp"] < until and bar["timestamp"] not in known
+        ]
+        self.windows[symbol] = deque(
+            sorted([*window, *missing], key=lambda bar: utc(bar["timestamp"])),
+            maxlen=self.window_size,
+        )
+        return self._exit_on_missed_bars(symbol, missing)
 
     def _exit_on_missed_bars(self, symbol, bars):
         """Close a local position at the first level touched by a bar the engine never saw."""
@@ -520,6 +548,11 @@ class LiveTrader:
             tickers=",".join(sorted(bars)),
         )
         decision_at = ts + pd.Timedelta(minutes=5)
+        recovered = {
+            s
+            for s in sorted(bars)
+            if s in self.unfilled_restart_gaps and self._fill_restart_gap(s, ts)
+        }
         for s, bar in sorted(bars.items()):
             self.processed[s] = ts
             self.incomplete.discard(s)
@@ -528,7 +561,7 @@ class LiveTrader:
         if self.evaluation_start is not None and ts < self.evaluation_start:
             return {}
         executable = decision_at < session_bounds(ts)[1]
-        exited = set()
+        exited = set(recovered)
         # Allocate at the open before any later intrabar exits can release capital.
         for s, bar in sorted(bars.items()):
             pending = self.pending.pop(s, None)
