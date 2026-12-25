@@ -4,14 +4,33 @@
 
 ## Worth knowing
 
+- All four research gates (strength, rvol, both, regime) gave identical results with and without future bars on 320 synthetic decisions.
+- The live loop writes template text for every signal, so `backfill_reasoning.py` finds nothing in its default mode; new rows need `--resynthesize-template`.
+- `skip_reason` can be overwritten by portfolio state; `invalid` inside `indicators_json` is the reliable mark of a signal without votes.
+
 ## For other areas
+
+- H1 -> web-views: a LONG with 4 of 6 votes and volume ratio 0.5 is stored with confidence 0.6167; expected the meter to show the vote threshold as cleared, actual `ConfidenceMeter` compares the volume-adjusted value with 0.62 and shows it as not cleared (70 of 177 actionable signals on synthetic bars).
+- H2 -> web-views: a WAIT row with `"votes": {}, "invalid": ["vwap"]` in `indicators_json`; expected the panel to say that no votes were cast, actual `RationalePanel` says "indicator agreement fell short of the threshold" and that confidence includes a volume modifier.
 
 ## Decisions for the owner
 
+- D1 docs/research-notes.md says an explicit `DB_PATH` overrides both the live and the replay database, but config.py and .env.example keep `BACKTEST_DB_PATH` separate. Options: correct the note, or make replay follow `DB_PATH`. Recommendation: correct the note, because separate files keep replays out of the live journal.
+- D2 The four two-way votes count an exact tie (close equal to SMA20, MACD equal to 0) as bearish, so a completely flat series casts 4 bear votes. Options: keep, or vote neutral on a tie. Recommendation: neutral, tested as a separate experiment because it changes the votes.
+
 ## Settled
+
+- `scripts/backfill_reasoning.py` ignored `DB_PATH`: with another database configured it created an empty papertrader.db in the current directory and crashed, or would have rewritten the wrong journal. Fixed in 1f736b4, test `test_default_database_follows_the_configured_path`.
+- A bar whose indicators could not be computed (a replay session that opens on a zero-volume bar has no VWAP) was explained as "indicators are split (0 / 0 / 6 neutral)", and the LLM was asked which votes disagreed. Fixed in 00c4a12, test `test_missing_vwap_is_not_explained_as_a_split_vote`.
 
 ## Parked
 
 ## Rejected
 
+- `poc.py` would crash while printing a signal without a volume ratio: neither the synthetic bars nor the regular-hours Alpaca fetch of 120 bars produces one.
+- `_last` could reuse an older value when the newest close is missing: replay rejects missing prices and the live path never builds such bars.
+- `--limit 0` in the backfill selects every row: nobody asks for zero rows.
+
 ## Rounds
+
+- r1 2026-12-25: fixed 2, parked 0, handed over 2, dropped 3. Not checked: real provider responses, real market data, the pages in a browser.
