@@ -10,7 +10,7 @@ import pandas as pd
 
 import config
 from analytics.metrics import compute_metrics, equity_curve, format_report
-from data.sessions import in_regular_hours, utc
+from data.sessions import in_regular_hours, session_bounds, utc
 from data.source import active_source_name, get_bars
 from db.logger import (
     ACCOUNTING_VERSION,
@@ -344,15 +344,25 @@ def run_portfolio(
     posting_statuses = []
     with replay_connection(db_path) as conn:
         previous_day = None
+        flatten_at = None
         for ts in sorted(events):
             if ts.date() != previous_day:
                 conn.commit()
                 previous_day = ts.date()
+            # Live marks positions on the clock five minutes before the close. Replay has
+            # no clock, so do it before the first batch at or after that moment; otherwise
+            # a symbol without a bar there would silently keep its position overnight.
+            if flatten_at is not None and ts >= flatten_at:
+                trader.tick(flatten_at)
+                flatten_at = None
             # Only accounting known by the open may fund open-price allocation.
             posting_statuses.extend(
                 _apply_accounting_events(pending_accounting, ts, accounting_broker, run_id, db_path)
             )
             trader.process_batch(events[ts])
+            if config.SESSION_POLICY == "flatten":
+                closing = session_bounds(ts)[1] - pd.Timedelta(minutes=5)
+                flatten_at = closing if ts < closing else None
             posting_statuses.extend(
                 _apply_accounting_events(
                     pending_accounting,
