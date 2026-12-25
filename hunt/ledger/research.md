@@ -35,4 +35,4 @@
 
 ## Rounds
 
-- r1 2026-12-25: fixed 4, parked 0, handed over 1, dropped 3, two questions on shadow runs for the owner. Lens: user flows and error paths of comparison, registration, review, shadow and cost inventory. An independent review found one gap in the feed check, unnamed trials in the risk reasons and three weak tests; all are corrected. Not checked: real market data, a successful import of a real comparison, a shadow run on real events, the pages in a browser.
+- r1 2026-12-25: fixed 4, parked 0, handed over 1, dropped 3. Two questions on shadow runs for the owner. Lens: user flows and error paths of comparison, registration, review, shadow and cost inventory. An independent review found one gap in the feed check, unnamed trials in the risk reasons and three weak tests; all are corrected. Not checked: real market data, a successful import of a real comparison, a shadow run on real events, the pages in a browser.
