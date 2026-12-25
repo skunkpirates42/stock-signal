@@ -125,6 +125,7 @@
 - **flow-order** D2 The local simulator never decides an entry on the bar in which the position of that ticker closed. The Alpaca path does: a stop that fills at 10:02 lets the 10:00 bar open a new position at 10:05. Read in `live/trader.py` (`exited`), not run. Options: keep; or apply the local rule to broker exits too. Recommendation: apply it, so that paper results stay comparable with replay.
 
 market-data D3 (the font download in the merge build) needs no decision: the fonts are now bundled (94e20c5).
+- **flow-pnl** D1 `/?source=all` still starts with all accounts and replays on one $100,000 base, with its warning, because it exists to blend. Options: keep; or remove "All accounts combined", so that every curve belongs to one account. Recommendation: remove it later, once nobody uses the blended view.
 
 ## Parked
 
@@ -155,6 +156,7 @@ As the ledgers list them. Some may already be covered by a later fix; this was n
 - **web-runs** H1 -> web-data: `sampleWarning("all", 12, 12)` in `web/src/lib/provenance.ts`, reached by "Include backtest rows" on the Overview when the journal has no backtest trades. Expected: no claim about backtest rows, or the live warning; actual: "Only 12 of these 12 closed trades are live; the other 0 are backtest replay of a different period. These blended figures are not a live track record". Seen by calling the function, not in a browser.
 - **web-runs** H2 -> web-data: `sh hunt/test.sh` on a 4-core machine. Expected: green; actual: twice red, because the first case of `web/src/lib/responseValidation.test.ts` took 6.4 seconds to load ESLint and its limit is 5. Unchanged `bug-hunt` fails the same way under that load (7.8 seconds); `pnpm test` alone passes. Loading ESLint once before the cases, with its own time limit, would fix it.
 - **flow-signal** H1 -> live: the stream is silent for an hour while the engine keeps running (computer sleep, network outage), then bars arrive again. Expected: the missing bars are fetched from REST before the next decision, as D2 in your ledger already decided for a restart. Actual: the hole stays in every window, the status returns to "running" with the first complete bar, and the votes use wrong averages and a wrong VWAP. On synthetic bars, an hour without data in the morning changed the votes in 107 of 288 later decisions of that day and the direction in 60. Build it together with your D1 and D2.
+- **flow-pnl** H1 -> web-runs: `ProvenanceBand.tsx` has fixed links and text. Input: `/?account=live:local:local&from=2026-03-01`, click "Include backtest rows". Expected: account and dates stay; actual: `/?source=all`, both are dropped. Also `/?source=all&account=backtest:local:local` shows only replays, but the text says "live and backtest replay combined" (same sentence as web-data/H3).
 
 ## Not finished or not checked
 
@@ -181,3 +183,4 @@ As the ledgers list them. Some may already be covered by a later fix; this was n
 - **web-shell** r1 2026-12-25: fixed 5, parked 0, handed over 0, dropped 4. Not checked: Firefox and WebKit, `global-error.tsx` in a browser, the large performance fixture, `pnpm dev`, a populated live account.
 - **flow-signal** r1 2026-12-25: fixed 2, parked 0, handed over 1, dropped 3. Settled the open halves of web-data/G1 and web-views/G1. Checked in Chromium with the real API on a simulated live journal. Not checked: a real Alpaca stream or account, a real LLM provider, macOS notifications, Firefox.
 - **flow-order** r1 2026-12-25: fixed 3, parked 0, handed over 0, dropped 3. Two owner decisions. Settled journal/H1. Checked in Chromium with the real worker and API on a fake account, with a restart. Not checked: a real Alpaca account, live prices on /positions, Firefox, phone sizes.
+- **flow-pnl** r1 2026-12-25: fixed 5, parked 0, handed over 1, dropped 2. Checked in Chromium with the real API on an invented journal. Not checked: a real Alpaca account, the browser test suite, Firefox, phone sizes. Net P&L, gross P&L and costs of the fixture replay with costs agree with its journal. The chart fix and d1a402a came after the review.
