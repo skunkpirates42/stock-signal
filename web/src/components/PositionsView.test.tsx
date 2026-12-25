@@ -171,6 +171,7 @@ it("recovers from an initial failure and filters holdings when the selected acco
   fireEvent.change(screen.getByLabelText("Selected account"), { target: { value: "paper-b" } });
   expect(screen.getByText("QQQ")).toBeDefined();
   expect(screen.queryByText("SPY")).toBeNull();
+  expect(screen.getByText(/also has open positions of paper account paper-a\./)).toBeDefined();
 
   fetchResponse.mockImplementation(async (url) =>
     url === "/api/position-state"
@@ -276,6 +277,34 @@ it("keeps reconciliation evidence, protection warnings and actual fills scoped t
   expect(exitFills.textContent).not.toContain("MSFT");
   expect(screen.getByText("DIA")).toBeDefined();
   expect(screen.queryByText("IWM")).toBeNull();
+});
+
+it("does not report an empty account while the broker holds shares or cannot be asked", async () => {
+  const state = positionState(["paper-a"]);
+  state.positions = [];
+  state.accounts[0] = {
+    ...state.accounts[0],
+    mismatch: true,
+    broker_positions: { SPY: 25, QQQ: -3 },
+    journal_positions: {},
+  };
+  fetchResponse.mockImplementation(async () =>
+    Response.json({ ...state, fetched_at: new Date().toISOString() }),
+  );
+  render(<PositionsView />);
+  await advanceTime(0);
+  const section = document.querySelector<HTMLElement>(".open-positions")!;
+  expect(section.textContent).toContain("paper-a also held 25 SPY, -3 QQQ");
+
+  // A holding that the journal knows, though with another quantity, has its own card.
+  state.accounts[0].broker_positions = { SPY: 25 };
+  state.accounts[0].journal_positions = { SPY: 10 };
+  await advanceTime(5000);
+  expect(section.textContent).not.toContain("also held");
+
+  fetchResponse.mockImplementation(async () => Response.json({}, { status: 503 }));
+  await advanceTime(5000);
+  expect(section.textContent).toContain("Current holdings are unknown");
 });
 
 it("aborts in-flight requests and removes polling and clock listeners on unmount", async () => {

@@ -29,10 +29,31 @@ export default function PositionsView() {
       </p>
     );
   const view = deriveAccountPositionView({ positionState, requestedAccount, pollFailed, now });
+  const observed = view.accountObservation;
   return (
     <div className="stack stack-section">
       <PaperAccountStatus view={view} onAccountChange={setRequestedAccount} now={now} />
-      <OpenPositions positions={view.positions} now={now} />
+      <OpenPositions
+        positions={view.positions}
+        now={now}
+        otherAccounts={[
+          ...new Set(
+            positionState.positions
+              .filter((position) => !view.positions.includes(position))
+              .map((position) => position.account ?? "unknown"),
+          ),
+        ]}
+        isCurrent={view.isPositionStateCurrent}
+        unlistedHoldings={
+          observed && {
+            account: observed.account,
+            observedAt: observed.observed_at,
+            shares: Object.entries(observed.broker_positions ?? {}).filter(
+              ([ticker, shares]) => shares !== 0 && !observed.journal_positions[ticker],
+            ),
+          }
+        }
+      />
       <ExitFills fills={view.exitFills} />
       <FillsTable trades={view.closedTrades} />
     </div>
