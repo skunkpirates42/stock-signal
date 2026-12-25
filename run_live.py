@@ -116,6 +116,7 @@ def main() -> None:
 
     def stop_worker_on_terminate(*_):
         # The SDK may need 10 seconds to close its stream; accept no work meanwhile.
+        _handle_termination(signal.SIG_IGN)
         worker.stopping = True
         _stop_on_terminate()
 
@@ -127,6 +128,9 @@ def main() -> None:
     except KeyboardInterrupt:
         print("\nStopping. Open positions remain OPEN in the DB; run report.py for metrics.")
     finally:
+        # Another signal must not cut off the journal's last writes; stop() is bounded.
+        _handle_termination(signal.SIG_IGN)
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
         worker.stop()
         log_event(logger, "shutdown", scope=trader.scope)
 

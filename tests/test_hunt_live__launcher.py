@@ -2,6 +2,7 @@
 
 import os
 import pty
+import select
 import shutil
 import signal
 import subprocess
@@ -54,12 +55,14 @@ def test_engine_stops_when_the_terminal_is_gone(tmp_path, sent):
         stdout=side,
         stderr=side,
         start_new_session=True,
+        preexec_fn=lambda: signal.signal(signal.SIGHUP, signal.SIG_DFL),  # also under nohup
     )
     os.close(side)
     engine = tmp_path / "engine"
     try:
         shown = b""
         while b"Ctrl-C stops all services" not in shown:
+            assert select.select([terminal], [], [], 20)[0], shown
             shown += os.read(terminal, 4096)
         assert wait_until(lambda: engine.exists() and engine.read_text().strip())
         os.close(terminal)  # every later write to the terminal fails
