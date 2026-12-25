@@ -1,0 +1,142 @@
+"""Gate comparison and review must report the evidence they actually hold."""
+
+import json
+from pathlib import Path
+
+import pandas as pd
+import pytest
+
+import config
+from analytics.research_review import review
+from data.sessions import session_bounds
+from research import run_comparison
+
+FIXTURES = Path(__file__).parent / "fixtures"
+REGISTRATION = json.loads((FIXTURES / "regime_registration.json").read_text())
+
+
+@pytest.fixture(autouse=True)
+def declared_costs(monkeypatch):
+    monkeypatch.setattr(config, "SPREAD_BPS", 2)
+
+
+def run_regime(tmp_path, registration, dataset=FIXTURES / "bars.json", allow_synthetic=True):
+    path = tmp_path / "registration.json"
+    path.write_text(json.dumps({**REGISTRATION, **registration}))
+    return run_comparison(
+        dataset,
+        FIXTURES / "windows.json",
+        tmp_path / "out",
+        allow_synthetic=allow_synthetic,
+        experiment="regime",
+        registration_path=path,
+    )
+
+
+def test_review_counts_sessions_of_every_holdout_window(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "WARMUP_BARS", 10**6)  # sessions only; no signals needed
+    days = ("2026-06-08", "2026-06-09", "2026-06-10", "2026-06-11")
+    starts = [
+        ts
+        for day in days
+        for ts in pd.date_range(session_bounds(day + "T17:00Z")[0], periods=78, freq="5min")
+    ]
+    # The holdouts share June 10, and AAA has no bars on June 11: two comparable sessions.
+    bars = {
+        symbol: [
+            {
+                "timestamp": ts.isoformat(),
+                "open": 100,
+                "high": 100.1,
+                "low": 99.9,
+                "close": 100,
+                "volume": 1000,
+            }
+            for ts in starts
+            if symbol == "SPY" or ts < pd.Timestamp("2026-06-11", tz="UTC")
+        ]
+        for symbol in ("AAA", "SPY")
+    }
+    (tmp_path / "bars.json").write_text(json.dumps(bars))
+    windows = [
+        {"name": name, "start": start, "end": end, "role": role}
+        for name, start, end, role in (
+            ("dev", "2026-06-08", "2026-06-09", "development"),
+            ("first", "2026-06-09", "2026-06-10T16:30Z", "holdout"),
+            ("second", "2026-06-10T16:30Z", "2026-06-12", "holdout"),
+        )
+    ]
+    (tmp_path / "windows.json").write_text(json.dumps(windows))
+    run_comparison(
+        tmp_path / "bars.json", tmp_path / "windows.json", tmp_path / "out", allow_synthetic=True
+    )
+    report = review(tmp_path / "out")
+    decision = report["decision"]
+    assert decision["sessions_observed"] == 2
+    assert "insufficient independent sessions (2 < 60)" in decision["reasons"]
+    missing = {row["window"]: row["stale_data_fraction"] for row in report["trials"]}
+    assert missing == {"dev": 0, "first": 0, "second": 0.5}
+
+
+def assert_reported_loss(summary, tmp_path):
+    table = [
+        [cell.strip() for cell in line.split("|")[1:-1]]
+        for line in (tmp_path / "out" / "comparison.md").read_text().splitlines()
+        if line.startswith("|")
+    ]
+    column = table[0].index("Opportunity loss")
+    shown = {(row[0], row[1]): row[column] for row in table[2:]}
+    for row in summary:
+        checks = row["diagnostics"]["candidate_gate_checks"]
+        loss = row["diagnostics"]["opportunity_loss"]
+        rejected = checks.get("rejected", 0)
+        assert loss["rejected_candidates"] == sum(loss["by_reason"].values()) == rejected
+        assert shown[(row["window"]["name"], row["variant"])] == str(rejected)
+        if row["variant"] == "baseline":
+            assert loss["rejection_rate"] is None
+        else:
+            assert loss["rejection_rate"] == rejected / (rejected + checks.get("accepted", 0)) > 0
+
+
+def test_quality_gate_rejections_are_not_reported_as_zero(tmp_path):
+    summary = run_comparison(
+        FIXTURES / "bars.json", FIXTURES / "windows.json", tmp_path / "out", allow_synthetic=True
+    )
+    assert_reported_loss(summary, tmp_path)
+
+
+def test_review_applies_the_registered_risk_limits(tmp_path):
+    # Between the holdout drawdowns of the regime variant (242) and the baseline (382).
+    limits = {**REGISTRATION["risk_limits"], "max_marked_drawdown": 300, "max_stale_fraction": 0}
+    summary = run_regime(tmp_path, {"risk_limits": limits})
+    assert_reported_loss(summary, tmp_path)
+    report = review(tmp_path / "out")
+    reasons = report["decision"]["reasons"]
+    assert "risk limits are unset" not in reasons
+    exceeded = [reason for reason in reasons if "exceeds registered risk limit" in reason]
+    assert exceeded == ["holdout/baseline: max_marked_drawdown exceeds registered risk limit"]
+    # The comparison measured missing sessions, but nobody supplied an adverse-cost run.
+    assert [reason for reason in reasons if "risk evidence is missing" in reason] == [
+        "holdout/baseline: adverse_cost_loss risk evidence is missing",
+        "holdout/regime: adverse_cost_loss risk evidence is missing",
+    ]
+    assert report["status"] == "inconclusive"
+
+
+@pytest.mark.parametrize("symbols", [["SPY", "QQQ"], ["SPY", "QQQ", "AAA", "BBB"]])
+def test_registered_run_refuses_another_universe(tmp_path, symbols):
+    with pytest.raises(ValueError, match="symbols"):
+        run_regime(tmp_path, {"symbols": symbols})
+    assert not (tmp_path / "out").exists()
+
+
+def test_registered_run_refuses_another_feed(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "WARMUP_BARS", 10**6)  # identity only; no signals needed
+    dataset = tmp_path / "bars.json"
+    dataset.write_bytes((FIXTURES / "bars.json").read_bytes())
+    dataset.with_suffix(".meta.json").write_text(json.dumps({"feed": "alpaca:sip"}))
+    for allow_synthetic in (False, True):
+        with pytest.raises(ValueError, match="feed"):
+            run_regime(tmp_path, {"feed": "alpaca:iex"}, dataset, allow_synthetic)
+    assert not (tmp_path / "out").exists()
+    assert run_regime(tmp_path, {"feed": "alpaca:sip"}, dataset, allow_synthetic=False)

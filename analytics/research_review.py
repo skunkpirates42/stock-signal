@@ -411,6 +411,10 @@ def _subgroups(trades):
 
 def _decision(rows, protocol, min_sessions=60):
     limits = protocol.get("risk_limits") or protocol.get("acceptance", {}).get("risk_limits")
+    registration = protocol.get("regime_registration") or {}
+    if not limits and registration.get("risk_limits"):
+        limits = dict(registration["risk_limits"])
+        limits["max_drawdown"] = limits.pop("max_marked_drawdown", None)
     registered = protocol.get("acceptance", {})
     registered_min = registered.get("minimum_sessions", min_sessions)
     if min_sessions != registered_min:
@@ -418,8 +422,11 @@ def _decision(rows, protocol, min_sessions=60):
     windows = {w["name"]: w for w in protocol.get("windows", [])}
     holdout_names = {name for name, w in windows.items() if w.get("role") == "holdout"}
     holdout = [r for r in rows if r["window"] in holdout_names]
-    eligible_sets = [set(r.get("eligible_sessions", [])) for r in holdout]
-    sessions = len(set.intersection(*eligible_sets)) if eligible_sets else 0
+    # Variants of one window share its sessions; separate windows add theirs.
+    by_window = {}
+    for r in holdout:
+        by_window.setdefault(r["window"], []).append(set(r.get("eligible_sessions", [])))
+    sessions = len(set().union(*(set.intersection(*sets) for sets in by_window.values())))
     reasons = []
     required_limits = (
         "max_drawdown",
@@ -478,6 +485,7 @@ def _decision(rows, protocol, min_sessions=60):
     risk_ok = True
     for row in holdout:
         marked = row["marked"]
+        trial = f"{row['window']}/{row['variant']}"
         for key, limit in (
             ("max_marked_drawdown", limits.get("max_drawdown") if limits else None),
             ("max_gross_exposure", limits.get("max_gross_exposure") if limits else None),
@@ -492,10 +500,10 @@ def _decision(rows, protocol, min_sessions=60):
                 else row
             )
             if limit is not None and evidence.get(key) is None:
-                reasons.append(f"{key} risk evidence is missing")
+                reasons.append(f"{trial}: {key} risk evidence is missing")
                 risk_ok = False
             elif limit is not None and evidence.get(key, float("inf")) > limit:
-                reasons.append(f"{key} exceeds registered risk limit")
+                reasons.append(f"{trial}: {key} exceeds registered risk limit")
                 risk_ok = False
     incomplete = any(
         "accounting" in reason
@@ -634,7 +642,9 @@ def review(root, *, min_sessions=60):
                 },
                 "eligible_sessions": eligible_sessions,
                 "adverse_cost_loss": manifest.get("adverse_cost_loss"),
-                "stale_data_fraction": manifest.get("stale_data_fraction"),
+                "stale_data_fraction": manifest.get(
+                    "stale_data_fraction", row.get("diagnostics", {}).get("stale_data_fraction")
+                ),
                 "accounting_basis": basis,
                 "accounting_claim_allowed": accounting_allowed,
                 "absolute_profitability": {

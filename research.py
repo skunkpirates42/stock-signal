@@ -130,16 +130,16 @@ def diagnostics(result, db, w):
             )
         ]
     reasons, checks = Counter(), Counter()
-    regime_candidates, regime_rejections = 0, Counter()
+    gate_candidates, gate_rejections = 0, Counter()
     for s in signals:
         reasons[s["skip_reason"] or "eligible"] += 1
         if s["gate_json"]:
             detail = json.loads(s["gate_json"])
             checks["accepted" if detail["accepted"] else "rejected"] += 1
-            if detail.get("mode") == "regime":
-                regime_candidates += 1
+            if detail.get("mode") != "baseline":
+                gate_candidates += 1
                 if not detail["accepted"]:
-                    regime_rejections[detail.get("reason", "unknown_context")] += 1
+                    gate_rejections[detail.get("reason", "unknown_context")] += 1
             for name, check in detail["checks"].items():
                 checks[name + ":" + check["reason"]] += 1
     closed = [t for t in result["trades"] if t["outcome"] in CLOSED]
@@ -171,13 +171,13 @@ def diagnostics(result, db, w):
         "signal_execution_reasons": dict(reasons),
         "candidate_gate_checks": dict(checks),
         "opportunity_loss": {
-            "definition": "directional candidates rejected by the regime gate",
-            "directional_candidates": regime_candidates,
-            "rejected_candidates": sum(regime_rejections.values()),
+            "definition": "directional candidates rejected by the gate of this variant",
+            "directional_candidates": gate_candidates,
+            "rejected_candidates": sum(gate_rejections.values()),
             "rejection_rate": (
-                sum(regime_rejections.values()) / regime_candidates if regime_candidates else None
+                sum(gate_rejections.values()) / gate_candidates if gate_candidates else None
             ),
-            "by_reason": dict(regime_rejections),
+            "by_reason": dict(gate_rejections),
         },
         "by_side": {
             side: compute_metrics([t for t in closed if t["direction"] == side])
@@ -227,9 +227,8 @@ def run_comparison(
     meta_path = dataset.with_suffix(".meta.json")
     meta = json.loads(meta_path.read_text()) if meta_path.exists() else {}
     feed = meta.get("feed", "saved:unknown provenance")
-    if not allow_synthetic and (
-        "synthetic" in feed.lower() or "unknown" in feed.lower() or feed == "fixture"
-    ):
+    unproven_feed = "synthetic" in feed.lower() or "unknown" in feed.lower() or feed == "fixture"
+    if not allow_synthetic and unproven_feed:
         raise ValueError(
             "Market-data feed provenance required; --allow-synthetic is for correctness checks only"
         )
@@ -246,6 +245,12 @@ def run_comparison(
     }
     if "SPY" not in bars or not any(s != "SPY" for s in bars):
         raise ValueError("Comparison requires SPY and at least one other symbol")
+    if registration is not None:
+        if {s.strip() for s in registration["symbols"]} != set(bars):
+            raise ValueError("T07 registered symbols must exactly match the dataset symbols")
+        # Synthetic checks reuse one registration; market data must keep its registered feed.
+        if not unproven_feed and registration["feed"].strip() != feed:
+            raise ValueError("T07 registered feed must match the dataset feed")
     coverage = {}
     for w in windows:
         start, end = utc(w["start"]), utc(w["end"])
