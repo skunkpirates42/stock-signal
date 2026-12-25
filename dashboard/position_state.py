@@ -3,6 +3,7 @@
 import json
 from datetime import datetime, timezone
 
+from dashboard.replay_runs import ReplayRuns
 from db.logger import _connect
 from trades.alpaca_broker import TERMINAL_ORDER_STATES
 
@@ -155,6 +156,8 @@ def position_state(db_path, at=None):
         # The first read can wait for the worker and then see what it wrote. A time taken before
         # the wait would be older than that evidence, which would then count as not fresh.
         at = at or datetime.now(timezone.utc)
+        runs = ReplayRuns(conn)
+        positions = runs.only_shown(positions)
         orders = [
             dict(r)
             for r in conn.execute(
@@ -167,13 +170,15 @@ def position_state(db_path, at=None):
         runtimes = {r["scope"]: dict(r) for r in conn.execute("SELECT * FROM runtime_status")}
         # Replays share one scope and exit at historical times, so their newest rows go by id.
         recency = "julianday(CASE WHEN source='live' THEN COALESCE(exit_at, closed_at) END)"
+        # Each run gets its own 50 rows, so a run that is not shown cannot push out the one that is.
         closed = [
             dict(r)
             for r in conn.execute(
                 f"""SELECT * FROM trades WHERE id IN (
                     SELECT id FROM (
                         SELECT id, ROW_NUMBER() OVER (
-                            PARTITION BY source, backend, account
+                            PARTITION BY source, backend, account,
+                                CASE WHEN source='backtest' THEN run_id END
                             ORDER BY {recency} DESC, id DESC
                         ) AS position FROM trades WHERE outcome!='OPEN'
                     ) WHERE position <= ?
@@ -181,6 +186,7 @@ def position_state(db_path, at=None):
                 (RECENT_PER_SCOPE,),
             )
         ]
+        closed = runs.only_shown(closed)
     accounts = sorted(
         set(observations)
         | {o["account"] for o in orders}

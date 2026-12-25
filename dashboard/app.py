@@ -19,14 +19,15 @@ from flask import Flask, Response, abort, jsonify, render_template, request
 import config
 from alerts.feed import build_alert_events
 from analytics.metrics import (
+    CLOSED,
     compute_metrics,
     equity_curve,
     load_closed_trades,
     load_portfolios,
-    starting_equity,
 )
 from dashboard.position_state import position_state
 from dashboard.prices import MarketStatus, PositionPrices
+from dashboard.replay_runs import ReplayRuns
 from dashboard.signal_search import SignalSearch, search_signals
 from db.logger import _connect, init_db, load_open_positions, scope_sql
 from demo.jobs import IdempotencyConflict, InvalidPageRequest, JobStore
@@ -95,6 +96,10 @@ def create_app(
     def _db():
         return app.config["DB_PATH"]
 
+    def _replay_runs():
+        with _connect(_db()) as conn:
+            return ReplayRuns(conn)
+
     def _recent(table: str, limit: int = 50, source: str = None):
         conn = sqlite3.connect(_db())
         conn.row_factory = sqlite3.Row
@@ -148,17 +153,37 @@ def create_app(
     def api_metrics():
         scope = {name: request.args.get(name) for name in ("source", "backend", "account")}
         closed_from = _date_param("from")
-        trades = load_closed_trades(
-            _db(), **scope, closed_from=closed_from, closed_to=_date_param("to")
+        closed_to = _date_param("to")
+        runs = _replay_runs()
+        trades = runs.only_shown(
+            load_closed_trades(_db(), **scope, closed_from=closed_from, closed_to=closed_to)
         )
-        start = starting_equity(_db(), **scope, closed_from=closed_from)
+        # Equity at the start of a window: the base capital plus the P&L closed before it.
+        start = config.STARTING_CAPITAL
+        if closed_from:
+            earlier = runs.only_shown(load_closed_trades(_db(), **scope))
+            start += sum(
+                t["pnl"]
+                for t in earlier
+                if t["outcome"] in CLOSED and (t["exit_at"] or t["closed_at"])[:10] < closed_from
+            )
+            start = round(start, 2)
         m = compute_metrics(trades, start)
         m["equity"] = equity_curve(trades, start)
         return jsonify(m)
 
     @app.route("/api/portfolios")
     def api_portfolios():
-        return jsonify(load_portfolios(_db(), request.args.get("source")))
+        portfolios = load_portfolios(_db(), request.args.get("source"))
+        replays = _replay_runs().only_shown(load_closed_trades(_db(), source="backtest"))
+        for portfolio in portfolios:
+            if portfolio["source"] == "backtest":
+                portfolio["n_closed"] = sum(
+                    t["outcome"] in CLOSED
+                    and (t["backend"], t["account"]) == (portfolio["backend"], portfolio["account"])
+                    for t in replays
+                )
+        return jsonify(sorted(portfolios, key=lambda p: p["n_closed"] == 0))
 
     @app.route("/api/trades")
     def api_trades():
@@ -184,14 +209,13 @@ def create_app(
 
     @app.route("/api/open")
     def api_open():
-        return jsonify(
-            load_open_positions(
-                _db(),
-                source=request.args.get("source", "live"),
-                backend=request.args.get("backend"),
-                account=request.args.get("account"),
-            )
+        positions = load_open_positions(
+            _db(),
+            source=request.args.get("source", "live"),
+            backend=request.args.get("backend"),
+            account=request.args.get("account"),
         )
+        return jsonify(_replay_runs().only_shown(positions))
 
     @app.route("/api/position-state")
     def api_position_state():
