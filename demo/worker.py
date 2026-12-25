@@ -255,6 +255,7 @@ class DemoWorker:
         if job is None:
             return None
         attempt_dir = self.attempts_dir / job.lease_token
+        prepared = False
         try:
             attempt_dir.mkdir(mode=0o700)
             (attempt_dir / "job.json").write_text(
@@ -266,6 +267,7 @@ class DemoWorker:
                     }
                 )
             )
+            prepared = True
             return self._supervise(job, attempt_dir)
         except LeaseLost:
             return "lease_lost"
@@ -278,6 +280,12 @@ class DemoWorker:
                 pass  # Already settled, or left for lease recovery.
             raise
         except Exception:
+            if not prepared:
+                # Nothing has run, and every other queued run would fail the same way. Stopping
+                # with the runs still queued is better than using them all up.
+                shutil.rmtree(attempt_dir, ignore_errors=True)
+                self.store.release(job.id, job.lease_token)
+                raise
             # One broken attempt must not end the worker: its run would show as running and
             # every later run would wait for a worker that is gone.
             log_event(logger, "replay_attempt_broken", logging.ERROR, exc_info=True, run=job.id)
@@ -291,10 +299,9 @@ class DemoWorker:
             shutil.rmtree(attempt_dir, ignore_errors=True)
         # Only now, because on a full disk the job store may need the space of the attempt.
         try:
-            self.store.fail(job.id, job.lease_token, code="execution_failed")
+            return self.store.abandon(job.id, job.lease_token)
         except LeaseLost:
             return "lease_lost"
-        return "failed"
 
     def _child_environment(self, job: ClaimedJob, attempt_dir: Path) -> Dict[str, str]:
         environment = {name: os.environ[name] for name in PASSED_ENVIRONMENT if name in os.environ}
