@@ -48,7 +48,9 @@ def silent_server(monkeypatch):
     ids=["bars", "market-clock"],
 )
 def test_unanswered_request_raises_instead_of_hanging(monkeypatch, silent_server, call):
-    monkeypatch.setattr(data, "REST_TIMEOUT", (0.2, 0.2), raising=False)
+    # The shipped limits, fifty times faster: a missing or far too long limit fails here too.
+    shipped = getattr(data, "REST_TIMEOUT", (3, 10))
+    monkeypatch.setattr(data, "REST_TIMEOUT", tuple(t / 50 for t in shipped), raising=False)
     errors = []
 
     def run():
