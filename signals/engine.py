@@ -96,6 +96,7 @@ def generate_signal(ticker: str, ind: dict) -> dict:
             "vote_tally": tally,
             "indicators": values,
             "skip_reason": "invalid_indicators",
+            "invalid": invalid,
             "indicators_json": json.dumps(
                 {"votes": {}, "values": values, "tally": tally, "invalid": invalid}, allow_nan=False
             ),

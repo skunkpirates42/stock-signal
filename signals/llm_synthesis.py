@@ -29,6 +29,7 @@ def signal_from_row(row) -> dict:
         "rr": row["rr"],
         "votes": parsed.get("votes", {}),
         "vote_tally": parsed.get("tally", {"bull": 0, "bear": 0, "neutral": 0}),
+        "invalid": parsed.get("invalid", []),
     }
 
 
@@ -37,6 +38,12 @@ def _template_reasoning(signal: dict) -> str:
     tally = signal["vote_tally"]
     votes = signal["votes"]
     direction = signal["direction"]
+
+    if signal.get("invalid"):
+        return (
+            f"{signal['ticker']}: no votes were cast because these indicators could not be "
+            f"computed: {', '.join(signal['invalid'])}. Standing aside."
+        )
 
     if direction == "WAIT":
         return (
@@ -60,23 +67,17 @@ def _template_reasoning(signal: dict) -> str:
 
 
 def _prompt_for(signal: dict) -> str:
-    facts = json.dumps(
-        {
-            k: signal.get(k)
-            for k in (
-                "ticker",
-                "direction",
-                "confidence",
-                "entry",
-                "stop",
-                "target",
-                "rr",
-                "votes",
-                "vote_tally",
-            )
-        }
-    )
-    if signal["direction"] == "WAIT":
+    keys = ["ticker", "direction", "confidence", "entry", "stop", "target", "rr"]
+    # Without valid inputs nobody voted; the stored tally is only a placeholder.
+    keys += ["invalid"] if signal.get("invalid") else ["votes", "vote_tally"]
+    facts = json.dumps({k: signal.get(k) for k in keys})
+    if signal.get("invalid"):
+        task = (
+            "Explain in at most two sentences that this rule-based engine stood aside "
+            "(WAIT) on this bar without voting, because the indicators listed under "
+            "'invalid' could not be computed."
+        )
+    elif signal["direction"] == "WAIT":
         task = (
             "Explain in at most two sentences why this rule-based engine stood aside "
             "(WAIT) on this bar, referencing which indicator votes disagreed."

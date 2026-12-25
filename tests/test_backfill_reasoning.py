@@ -6,7 +6,7 @@ LLM_PROVIDER (e.g. "template") slipping through as the --provider default.
 import pytest
 
 import config
-from db.logger import init_db
+from db.logger import init_db, log_signal
 from scripts import backfill_reasoning
 
 
@@ -31,3 +31,19 @@ def test_explicit_provider_overrides_bad_default(monkeypatch, tmp_path):
     )
 
     assert backfill_reasoning.main() == 0
+
+
+def test_default_database_follows_the_configured_path(monkeypatch, tmp_path, capsys):
+    db = str(tmp_path / "configured.db")
+    init_db(db)
+    log_signal({"ticker": "AAPL", "direction": "WAIT", "confidence": 0.5}, db_path=db)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.chdir(elsewhere)
+    monkeypatch.setattr(config, "DB_PATH", db)
+    monkeypatch.setattr("sys.argv", ["backfill_reasoning.py", "--provider", "groq", "--dry-run"])
+
+    assert backfill_reasoning.main() == 0
+
+    assert "1 live signals with blank reasoning" in capsys.readouterr().out
+    assert list(elsewhere.iterdir()) == []

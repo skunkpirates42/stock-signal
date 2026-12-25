@@ -154,7 +154,7 @@ def run_groq_sequential(rows, db_path, max_retries=5):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--db", default="papertrader.db")
+    ap.add_argument("--db", default=config.DB_PATH)
     ap.add_argument("--provider", default=config.LLM_PROVIDER, choices=["anthropic", "groq"])
     ap.add_argument("--limit", type=int, default=None)
     ap.add_argument("--dry-run", action="store_true")
