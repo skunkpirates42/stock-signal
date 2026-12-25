@@ -16,6 +16,7 @@ from typing import Any, overload
 
 import config
 from app_logging import log_event
+from data.sessions import utc
 from db.logger import (
     DbPath,
     _connect,
@@ -32,6 +33,9 @@ logger = logging.getLogger(__name__)
 
 TERMINAL_ORDER_STATES = {"filled", "canceled", "rejected", "expired"}
 FAILED_ORDER_STATES = ("rejected", "expired", "suspended")
+# HTTP answers to a submission that prove Alpaca created no order. Timeouts (408), 5xx and
+# lost connections prove nothing: those orders may exist and stay unresolved.
+REFUSED_SUBMISSION_CODES = {400, 401, 403, 404, 422, 429}
 OrderRow = Mapping[str, Any] | sqlite3.Row
 
 
@@ -61,6 +65,11 @@ def _float_or_default(value: Any, default: float | None = None) -> float | None:
         return result if math.isfinite(result) else default
     except (TypeError, ValueError):
         return default
+
+
+def _error_text(exc: Exception) -> str:
+    """Never empty: an empty reason would read as "not blocked"."""
+    return str(exc) or type(exc).__name__
 
 
 def outcome(pnl: float) -> str:
@@ -95,7 +104,9 @@ class AlpacaBroker:
         self.events: list[tuple[str, dict[str, Any]]] = []
         self.open_positions: dict[str, dict[str, Any]] = {}
         self.blocked: str | None = None
+        # Account-wide status for logs. Flattening one ticker needs only its own exposure.
         self.safe_to_flatten = False
+        self.confirmed_exposure: set[str] = set()
         self._reload_open_positions()
 
     @staticmethod
@@ -199,6 +210,7 @@ class AlpacaBroker:
         return order_id
 
     def _submit(self, order_id: str) -> None:
+        from alpaca.common.exceptions import APIError
         from alpaca.trading.enums import OrderClass, OrderSide, TimeInForce
         from alpaca.trading.requests import MarketOrderRequest, StopLossRequest, TakeProfitRequest
 
@@ -243,8 +255,27 @@ class AlpacaBroker:
             self._apply_broker_order_state(order_id, order)
             if bracket:
                 self._discover_legs(order_id, order)
+        except APIError as exc:
+            # A duplicate client ID is also a 422, but it means the order does exist.
+            duplicate = "client_order_id" in str(exc)
+            if exc.status_code in REFUSED_SUBMISSION_CODES and not duplicate:
+                self._mark_refused(order_id, exc)
+            else:
+                self._mark_unresolved(order_id, exc)
         except Exception as exc:
             self._mark_unresolved(order_id, exc)
+
+    def _mark_refused(self, order_id: str, exc: Exception) -> None:
+        """Alpaca answered that it created no order, so there is no exposure to reconcile."""
+        reason = _error_text(exc)
+        log_event(logger, "order_refused", logging.WARNING, order_id=order_id, error=reason[:200])
+        with _connect(self.db_path) as conn:
+            _update(
+                conn,
+                "orders",
+                order_id,
+                {"state": "rejected", "last_error": reason, "updated_at": now()},
+            )
 
     def _mark_unresolved(self, order_id: str, exc: Exception) -> None:
         log_event(
@@ -254,18 +285,21 @@ class AlpacaBroker:
             order_id=order_id,
             error=f"{type(exc).__name__}: {exc}"[:200],
         )
-        self.blocked = str(exc)
+        reason = _error_text(exc)
+        self.blocked = reason
         with _connect(self.db_path) as conn:
             _update(
                 conn,
                 "orders",
                 order_id,
-                {"state": "unresolved", "last_error": str(exc), "updated_at": now()},
+                {"state": "unresolved", "last_error": reason, "updated_at": now()},
             )
 
     def _apply_broker_order_state(self, order_id: str, order: Any) -> None:
         state = _status(order)
-        fill_at = str(getattr(order, "filled_at", None) or now())
+        # Same text form as every other journal timestamp; they are ordered as text.
+        filled_at = getattr(order, "filled_at", None)
+        fill_at = utc(filled_at).isoformat() if filled_at else now()
         event: tuple[str, int] | None = None
         with _connect(self.db_path) as conn:
             row = dict(conn.execute("SELECT * FROM orders WHERE id=?", (order_id,)).fetchone())
@@ -533,6 +567,7 @@ class AlpacaBroker:
     def reconcile(self) -> bool:
         self.blocked = None
         self.safe_to_flatten = False
+        self.confirmed_exposure = set()
         observed: dict[str, float] | None = None
         observation_at: str | None = None
         orders = self._orders()
@@ -649,6 +684,9 @@ class AlpacaBroker:
         expected = {
             symbol: pos["remaining_shares"] * (1 if pos["direction"] == "LONG" else -1)
             for symbol, pos in self.open_positions.items()
+        }
+        self.confirmed_exposure = {
+            symbol for symbol, qty in expected.items() if broker_positions.get(symbol) == qty
         }
         if broker_positions != expected:
             self.blocked = (
@@ -781,6 +819,10 @@ class AlpacaBroker:
             if len(children) != 2:
                 self.blocked = "Bracket children unknown; flatten cannot safely proceed"
                 return None
+            # Other tickers' problems must not strand this one. Without a confirmed quantity
+            # no exit can follow, so leave the protective legs in place.
+            if ticker not in self.confirmed_exposure:
+                return None
             active = [
                 o
                 for o in self._orders(ticker)
@@ -806,8 +848,6 @@ class AlpacaBroker:
             if active:
                 # A successful DELETE acknowledges a request, not cancellation.
                 # Next heartbeat rechecks fills and confirmed terminal states.
-                return None
-            if not self.safe_to_flatten:
                 return None
         position = self.open_positions.get(ticker)
         if position is None:
