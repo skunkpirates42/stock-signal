@@ -305,6 +305,30 @@ def test_restart_rejects_config_change_and_future_events_do_not_change_prior_can
         )
 
 
+@pytest.mark.parametrize(
+    "name,value",
+    [("LLM_MODEL", "other"), ("GROQ_MODEL", "other"), ("DASHBOARD_PORT", 8123)],
+)
+def test_run_resumes_after_a_setting_that_no_shadow_decision_reads_has_changed(
+    tmp_path, monkeypatch, name, value
+):
+    runner = _runner(tmp_path / "shadow.db")
+    monkeypatch.setattr(config, name, value)
+    assert _runner(tmp_path / "shadow.db", runner.run_id).run_id == runner.run_id
+
+
+@pytest.mark.parametrize(
+    "name", ["SPREAD_BPS", "SLIPPAGE_BPS", "FEE_PER_SHARE", "CONFIDENCE_THRESHOLD", "WARMUP_BARS"]
+)
+def test_run_refuses_a_changed_setting_that_its_decisions_or_fills_read(
+    tmp_path, monkeypatch, name
+):
+    runner = _runner(tmp_path / "shadow.db")
+    monkeypatch.setattr(config, name, getattr(config, name) + 1)
+    with pytest.raises(ValueError, match="frozen shadow"):
+        _runner(tmp_path / "shadow.db", runner.run_id)
+
+
 def test_expired_candidates_do_not_cross_sessions_and_rvol_handles_early_close_and_dst(
     tmp_path, monkeypatch
 ):
