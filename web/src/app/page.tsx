@@ -4,6 +4,7 @@ import { formatCurrency, formatPercent, formatPrice, formatRatio, toneForSign } 
 import { METRIC_DEFINITIONS } from "@/lib/metricDefinitions";
 import { observedOrNull } from "@/lib/metrics";
 import ProvenanceBand from "@/components/ProvenanceBand";
+import FiguresBasis from "@/components/FiguresBasis";
 import HeroStat from "@/components/HeroStat";
 import StatTile from "@/components/StatTile";
 import WinLossCard from "@/components/WinLossCard";
@@ -58,8 +59,13 @@ export default async function OverviewPage({
           </>
         }
       >
-        {metrics.metric_basis && <p className="note">P&amp;L is {metrics.metric_basis}.</p>}
-        <ProvenanceBand source={bandSource} nClosed={metrics.n_closed} nLiveClosed={nLiveClosed} />
+        <FiguresBasis metrics={metrics} portfolios={portfolio ? [portfolio] : portfolios} />
+        <ProvenanceBand
+          source={bandSource}
+          nClosed={metrics.n_closed}
+          nLiveClosed={nLiveClosed}
+          range={range}
+        />
       </HeroStat>
 
       <DateRangeFilter range={range} scope={view} portfolios={portfolios} portfolio={portfolio} />

@@ -63,7 +63,8 @@ def _select_replay(runs: dict[str, dict], replays: list[dict]) -> tuple[str | No
     note = f"{kind}: {chosen or 'unknown'} / feed: {manifest.get('feed') or 'unknown'}"
     order = list(runs)
     newer = order[order.index(chosen) + 1 :] if chosen in runs else order
-    if newer:
+    # Two replays at once can both finish; then the other one is neither empty nor unfinished.
+    if newer and (_unfinished(runs[newer[-1]]) or newer[-1] not in with_trades):
         note += "\n" + _omitted(runs, newer[-1])
     return chosen, note
 
@@ -115,6 +116,13 @@ def main() -> None:
         any_closed = any_closed or metrics["n_closed"] > 0
         print(f"\nPortfolio: {title}")
         print(format_report(metrics))
+        if metrics["n_closed"]:
+            costs = metrics["costs"]
+            print(
+                f"Costs: {costs:.2f} recorded and deducted."
+                if costs
+                else "Costs: none are recorded for these trades."
+            )
     if any_closed:
         print(
             "\nNOTE: backtest/paper results over a limited sample — not a basis for "

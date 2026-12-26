@@ -4,7 +4,7 @@ import pytest
 
 import config
 from dashboard.app import create_app
-from db.logger import close_trade, init_db, log_trade_open
+from db.logger import close_trade, init_db, log_trade_open, start_run
 
 
 @pytest.fixture
@@ -90,4 +90,50 @@ def test_every_listed_portfolio_leads_to_its_own_figures(journal):
     ]
     assert totals == [5.0, -70.0, 100.0, 0]
     replay = {"source": "backtest", "backend": "local", "account": "local", "n_closed": 1}
-    assert client.get("/api/portfolios").get_json() == [replay, *live]
+    first, *others = client.get("/api/portfolios").get_json()
+    # Rows saved before runs were journaled name neither run nor feed; none is made up.
+    unknown = {"run_id": None, "feed": None, "unfinished": False, "other_runs": 0, "newer": None}
+    assert (first, others) == ({**replay, "replay": unknown}, live)
+
+
+def _replay(db, add, *pnls, account="local", **manifest):
+    scope = {"source": "backtest", "backend": "local", "account": account}
+    run_id = start_run({**scope, **manifest}, db)
+    for pnl in pnls:
+        add("2026-01-05T15:00:00+00:00", pnl, "backtest", account=account, run_id=run_id)
+    return run_id
+
+
+def test_replay_accounts_name_the_run_behind_their_figures(journal):
+    db, add = journal
+    client = create_app(db_path=db).test_client()
+
+    def replay(account="local"):
+        rows = client.get("/api/portfolios").get_json()
+        return next(p["replay"] for p in rows if p["account"] == account)
+
+    unfinished = _replay(db, add, 5.0, feed="iex", replay_status="unfinished")
+    shown = {"run_id": unfinished, "feed": "iex", "unfinished": True}
+    assert replay() == {**shown, "other_runs": 0, "newer": None}
+
+    finished = _replay(db, add, 7.0, feed="synthetic:seeded-fixture")
+    shown = {"run_id": finished, "feed": "synthetic:seeded-fixture", "unfinished": False}
+    assert replay() == {**shown, "other_runs": 1, "newer": None}
+
+    _replay(db, add, 9.0, feed="iex", replay_status="unfinished")
+    assert replay() == {**shown, "other_runs": 2, "newer": "unfinished"}
+
+    _replay(db, add, feed="iex")
+    assert replay() == {**shown, "other_runs": 2, "newer": "no_trades"}
+
+    latest = _replay(db, add, 3.0, feed="iex")
+    other = _replay(db, add, 1.0, feed="iex", account="other")
+    shown = {"run_id": latest, "feed": "iex", "unfinished": False}
+    assert replay("other")["run_id"] == other
+    # The newest run belongs to the other account.
+    assert replay() == {**shown, "other_runs": 3, "newer": None}
+
+    # Two replays at once: the older one wrote last, and the newest one has results too.
+    _replay(db, add, 4.0, feed="iex")
+    add("2026-01-06T15:00:00+00:00", 2.0, "backtest", account="local", run_id=latest)
+    assert replay() == {**shown, "other_runs": 4, "newer": None}

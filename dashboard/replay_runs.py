@@ -16,23 +16,49 @@ class ReplayRuns:
     """
 
     def __init__(self, conn: sqlite3.Connection):
-        unfinished = {
-            row["id"]
+        # Oldest first, as in report.py.
+        self._journaled = {
+            row["id"]: dict(row)
             for row in conn.execute(
-                "SELECT id FROM runs WHERE source='backtest' "
-                "AND json_extract(manifest_json, '$.replay_status')='unfinished'"
+                "SELECT id, backend, account, json_extract(manifest_json, '$.feed') AS feed, "
+                "json_extract(manifest_json, '$.replay_status') IS 'unfinished' AS unfinished "
+                "FROM runs WHERE source='backtest' ORDER BY rowid"
             )
         }
         rows = conn.execute(
             "SELECT backend, account, run_id FROM trades WHERE source='backtest' "
             "GROUP BY backend, account, run_id ORDER BY MAX(id) DESC"
         ).fetchall()
-        runs: dict[tuple, list[str | None]] = {}
+        self._with_trades: dict[tuple, list[str | None]] = {}
         for row in rows:
-            runs.setdefault((row["backend"], row["account"]), []).append(row["run_id"])
+            self._with_trades.setdefault((row["backend"], row["account"]), []).append(row["run_id"])
         self._shown = {
-            scope: next((run for run in ids if run not in unfinished), ids[0])
-            for scope, ids in runs.items()
+            scope: next((run for run in ids if not self._is_unfinished(run)), ids[0])
+            for scope, ids in self._with_trades.items()
+        }
+
+    def _is_unfinished(self, run_id: str | None) -> bool:
+        return bool(run_id in self._journaled and self._journaled[run_id]["unfinished"])
+
+    def _newer(self, scope: tuple) -> str | None:
+        """Why the newest run of an account is not the one shown, if it is not."""
+        ids = [r for r, run in self._journaled.items() if (run["backend"], run["account"]) == scope]
+        if not ids or ids[-1] == self._shown[scope]:
+            return None
+        if self._is_unfinished(ids[-1]):
+            return "unfinished"
+        return None if ids[-1] in self._with_trades[scope] else "no_trades"
+
+    def describe(self, backend: str | None, account: str | None) -> dict[str, Any]:
+        """What a reader must know about the run behind an account's replay figures."""
+        scope = (backend, account)
+        run_id = self._shown[scope]
+        return {
+            "run_id": run_id,
+            "feed": self._journaled.get(run_id, {}).get("feed"),
+            "unfinished": self._is_unfinished(run_id),
+            "other_runs": len(self._with_trades[scope]) - 1,
+            "newer": self._newer(scope),
         }
 
     def only_shown(self, trades: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
