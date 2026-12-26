@@ -5,6 +5,7 @@
 ## Worth knowing
 
 - `start-live.sh` starts the API and the engine at the same moment; both call `init_db`. A migration holds the write lock from its first read to the commit, and an interrupted one rolls back. Since r3 a journal with a complete, writable schema is only read.
+- Reading beside a replay works while its uncommitted day fits SQLite's page cache (about 2 MB). Above that SQLite locks readers out as well: with 60 symbols a start waited 5.4 seconds and then succeeded. The default 8 symbols stay far below.
 - The remote Turso probe was not run (no network, no credentials). The local probe passes.
 - Accounting postings and coverage are reachable only through `run_portfolio` arguments; no command or page supplies them.
 - `tag_existing_sources.py` works on one transaction; a dry run applies everything and rolls back (it still adds missing columns, as every start does). A known Alpaca account comes from `broker_observations`; a well-formed account ID is always accepted, because it may belong to an older paper account.
