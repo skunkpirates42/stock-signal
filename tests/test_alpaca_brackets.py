@@ -5,7 +5,7 @@ from types import SimpleNamespace as NS
 import pytest
 
 from db.logger import _connect
-from tests.test_alpaca_broker import LONG, FakeClient, api_error
+from tests.test_alpaca_broker import LONG, FakeClient, LegacyBroker, api_error
 from trades.alpaca_broker import AlpacaBroker
 
 
@@ -427,6 +427,35 @@ def test_flatten_retries_an_exit_the_broker_refused(tmp_path, monkeypatch):
     _flatten(c, b, monkeypatch, ticks=2)
     assert not b.open_positions and not c.get_all_positions()
     assert len(c.submitted) == 2
+
+
+@pytest.mark.parametrize("bracket", [True, False])
+def test_flatten_leaves_a_working_exit_alone(tmp_path, monkeypatch, bracket):
+    c = BracketClient()
+    b = (AlpacaBroker if bracket else LegacyBroker)(client=c, db_path=str(tmp_path / "exit.db"))
+    b.open_position(LONG, 0)
+    c.next_state = "new"
+    _flatten(c, b, monkeypatch, ticks=4)
+    exit_order = c.submitted[-1]
+    c.fill(exit_order, 40, 100, "partially_filled")
+    _flatten(c, b, monkeypatch, ticks=2)
+    assert len(c.submitted) == 2 and exit_order not in c.cancels
+    c.fill(exit_order, 100, 100)
+    _flatten(c, b, monkeypatch, ticks=1)
+    assert not b.open_positions and not c.get_all_positions()
+
+
+def test_accepted_entry_blocks_other_entries_until_it_fills(tmp_path):
+    c = BracketClient()
+    c.next_state = "accepted"
+    b = AlpacaBroker(client=c, db_path=str(tmp_path / "entry.db"))
+    b.open_position(LONG, 0)
+    assert not b.reconcile()
+    assert b.open_position({**LONG, "ticker": "MSFT"}, 0) is None
+    c.fill(c.submitted[0], 100, 100.5)
+    c.next_state = "filled"
+    assert b.reconcile(), b.blocked
+    assert b.open_position({**LONG, "ticker": "MSFT"}, 0)
 
 
 def test_flatten_keeps_protection_when_positions_become_unreadable(tmp_path, monkeypatch):
