@@ -59,8 +59,13 @@ def _select_replay(runs: dict[str, dict], replays: list[dict]) -> tuple[str | No
     chosen = next((r for r in with_trades if not _unfinished(runs.get(r, {}))), with_trades[0])
 
     manifest = runs.get(chosen, {})
-    kind = "UNFINISHED run" if _unfinished(manifest) else "latest run not marked unfinished"
-    note = f"{kind}: {chosen or 'unknown'} / feed: {manifest.get('feed') or 'unknown'}"
+    if chosen:
+        kind = "UNFINISHED run" if _unfinished(manifest) else "latest run not marked unfinished"
+        note = f"{kind}: {chosen}"
+    else:
+        # Rows from before runs were recorded; nothing in them tells one replay from the next.
+        note = "no recorded run, the figures may add up several replays"
+    note += f" / feed: {manifest.get('feed') or 'unknown'}"
     order = list(runs)
     newer = order[order.index(chosen) + 1 :] if chosen in runs else order
     # Two replays at once can both finish; then the other one is neither empty nor unfinished.
