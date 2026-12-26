@@ -10,6 +10,8 @@
 - H1 below is settled: live fixed it in 8f7cbfe and c3bc157.
 - A backfilled row whose answer was refused or cut stays selected, so the next `backfill_reasoning.py` run asks, and pays, for it again.
 - An explanation written by a provider is final: `/api/signals/<id>/explain` never asks again. So `signals/llm_synthesis.py` must raise for anything that is not a finished answer; the row then keeps its template text and the button.
+- Since r3 the live engine saves a signal with its waiting local entry, and removes that entry with its trade or reason, in one transaction (`transaction` in `db/logger.py`). Everything the thread writes to that journal inside the block joins it; never call a provider or the broker's network there.
+- A local entry whose batch failed opens one bar later, if that bar is complete and at most 5 minutes after the decision; otherwise it is dropped as `stale_decision`.
 
 ## For other areas
 
@@ -26,6 +28,9 @@
 - A local entry that was dropped on the next bar, or a paper entry that placed no order, left its signal in the journal without any reason. e390d98, `tests/test_hunt_flow_signal__skip_reason.py`.
 - With `LLM_MODEL` set to a model that thinks first (Claude Haiku 5.5, Sonnet 5 and newer), "Explain with AI" could show a text cut off mid-sentence, which was then saved for good, or fail. The limit of 300 tokens includes the thinking. Unfinished or refused answers are now never saved, here and in `scripts/backfill_reasoning.py`. c10f017, `test_model_that_thinks_first_still_explains_the_signal`, `test_unfinished_text_is_not_saved_as_the_explanation`, `test_backfill_saves_only_finished_text`.
 - With `GROQ_MODEL` set to a model outside the qwen family (gpt-oss, Llama), every explanation failed, because `reasoning_effort="none"` was sent to all. c10f017, `test_groq_models_of_other_families_explain_too`, `test_groq_scratchpad_is_not_saved_as_the_explanation`.
+- When the journal could not be written halfway through a batch, or the engine died there, a local entry could be lost: its signal stayed on /signals without a trade or a reason. 34935ef, `test_entry_whose_trade_could_not_be_saved_opens_on_the_next_bar`, `test_signal_is_not_journaled_without_the_entry_it_announces`.
+- When bars had queued up and the batch completed by a new minute failed, that minute was lost too, so the ticker also missed the next bar with its signal and stop check. 9211e35, `test_failed_batch_does_not_cost_the_minute_that_completed_it`.
+- `scripts/backfill_reasoning.py` stopped while it waited for an Anthropic batch (Ctrl-C, sleep, lost connection) lost the paid texts, and the next run paid again. It now prints how to collect them with `--batch ID`. 4381ba5, `test_interrupted_backfill_collects_the_batch_it_already_paid_for`.
 
 ## Parked
 
@@ -37,8 +42,14 @@
 - `SESSION_POLICY=flatten`, another `ACCOUNT_NAMESPACE`, spreads and other lateness values could leave an untraded signal without a reason, or a position open after the close: not in four simulated runs of four sessions, one with an early close.
 - The filters of the signal search (every source, ticker, direction, confidence, dates, WAIT, page, snapshot) could disagree with each other: 1,500 random combinations equal an independent filter on 899 rows with mixed time formats.
 - `BAR_LATENESS_SECONDS=0` can close a bar before its last minute arrives: the setting asks for exactly that, `.env.example` names 35, and the status says `incomplete`.
+- A restart, or a single failed journal connection anywhere in a session, could open a trade or send a paper order twice: not in simulated runs that failed at each connection in turn, local and with a fake Alpaca account.
+- A paper signal stays without an order and without a reason when the journal fails between the two (3 of 60 failure points): no order was sent, the status reports the failure, and the page says that the entry may have been dropped without a recorded reason.
+- "Explain with AI" pressed again after a reload, while the first request still runs, asks and pays twice: at most one short answer. Read in the code, not run.
+- An interrupted Groq backfill loses up to 25 texts: a comment in the script chooses that limit.
+- `run_live.py` ends at the start when REST does not answer: it stops with the error before anything trades.
 
 ## Rounds
 
 - r1 2026-12-25: fixed 2, parked 0, handed over 1, dropped 3. Settled the open halves of web-data/G1 and web-views/G1. Checked in Chromium with the real API on a simulated live journal. Not checked: a real Alpaca stream or account, a real LLM provider, macOS notifications, Firefox.
 - r2 2026-12-26: fixed 2, parked 0, handed over 0, dropped 3. One owner decision. Lens: rarely used settings and filters. The provider rules come from the documentation in the Groq SDK and from Claude API documentation; the fixes ran only against fakes. Not checked: a real LLM provider, a real Alpaca stream or account, the pages in a browser (no web file changed).
+- r3 2026-12-26: fixed 3, parked 0, handed over 0, dropped 5. Lens: interruptions. Failed, and for the local engine also killed, at each journal connection of a simulated session. Not checked: a real power loss, a replay that really holds the lock for 30 seconds, a real Alpaca stream or account, a real Anthropic batch, the pages in a browser (no web file changed).
