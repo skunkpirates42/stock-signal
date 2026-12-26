@@ -4,9 +4,11 @@ import type { ComparisonTable } from "@/lib/research-comparison";
 
 export interface ResearchComparisonTableProps {
   table: ComparisonTable;
+  /** More saved results are on other pages, so an empty cell is not a missing result. */
+  partial: boolean;
 }
 
-export default function ResearchComparisonTable({ table }: ResearchComparisonTableProps) {
+export default function ResearchComparisonTable({ table, partial }: ResearchComparisonTableProps) {
   return (
     <section className="research-comparison">
       <DataTable caption="Realized net P&L by variant and window">
@@ -28,7 +30,9 @@ export default function ResearchComparisonTable({ table }: ResearchComparisonTab
               {row.cells.map((entries, index) => (
                 <td key={table.columns[index].key}>
                   {entries.length === 0 && (
-                    <span className="research-cell-empty">No saved result</span>
+                    <span className="research-cell-empty">
+                      {partial ? "No saved result on this page" : "No saved result"}
+                    </span>
                   )}
                   {entries.map((entry) => (
                     <div className="research-cell" key={entry.id}>

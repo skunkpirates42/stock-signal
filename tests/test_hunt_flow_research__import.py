@@ -95,3 +95,26 @@ def test_data_of_unknown_origin_is_not_declared_synthetic(tmp_path, monkeypatch)
     compare(tmp_path / "out", dataset=tmp_path / "bars.json")
     with pytest.raises(ArtifactImportError, match="synthetic declaration"):
         ArtifactIndex(tmp_path / "demo.db").import_directory(tmp_path / "out", synthetic=True)
+
+
+def test_paging_keeps_each_comparison_together_and_in_order(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "WARMUP_BARS", 10**6)  # order only; no signals needed
+    demo_db = tmp_path / "demo.db"
+    imported = []
+    for name, spread in (("base", 2), ("adverse", 5)):
+        monkeypatch.setattr(config, "SPREAD_BPS", spread)
+        compare(tmp_path / name)
+        report = ArtifactIndex(demo_db).import_directory(tmp_path / name, synthetic=True)
+        imported += report.result_ids
+    client = create_app(str(tmp_path / "journal.db"), demo_db_path=str(demo_db)).test_client()
+
+    shown, query = [], "limit=3"
+    while query:
+        page = client.get("/api/demo/v1/research?" + query).get_json()["data"]
+        shown += [result["id"] for result in page["results"]]
+        query = page["next_cursor"] and f"limit=3&cursor={page['next_cursor']}"
+    assert shown == imported
+
+    # A bookmarked page of an index that was deleted and imported again.
+    forgotten = "/api/demo/v1/research?cursor=123e4567-e89b-12d3-a456-426614174000"
+    assert client.get(forgotten).status_code == 404

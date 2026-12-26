@@ -151,6 +151,35 @@ describe("research page", () => {
     expect(text).toContain("No saved results yet.");
   });
 
+  it("does not call a result missing when it is on another page, and links back from the last one", async () => {
+    const { data } = await getResearchResults();
+    const first = normalizedText(await Page({ searchParams: Promise.resolve({}) }));
+    const lastPage = { schema_version: 1 as const, data: { ...data, next_cursor: null } };
+    vi.mocked(getResearchResults).mockResolvedValueOnce({ ...lastPage, warnings: [] });
+    const last = await Page({ searchParams: Promise.resolve({ cursor: NEXT_CURSOR }) });
+    for (const text of [first, normalizedText(last)]) {
+      expect(text).toContain("this page only");
+      expect(text).toContain("No saved result on this page");
+    }
+    expect(hrefs(last)).toContain("/research");
+
+    // The same results without other pages: the cell is empty for good.
+    vi.mocked(getResearchResults).mockResolvedValueOnce({ ...lastPage, warnings: [] });
+    const only = normalizedText(await Page({ searchParams: Promise.resolve({}) }));
+    expect(only).toContain("No saved result");
+    expect(only).not.toContain("on this page only");
+    expect(only).not.toContain("No saved result on this page");
+  });
+
+  it("treats a cursor of a replaced index as an unknown research page", async () => {
+    vi.mocked(getResearchResults).mockRejectedValueOnce(
+      Object.assign(new Error("gone"), { name: "DemoNotFound" }),
+    );
+    await expect(
+      Page({ searchParams: Promise.resolve({ cursor: NEXT_CURSOR }) }),
+    ).rejects.toMatchObject({ digest: "NEXT_HTTP_ERROR_FALLBACK;404" });
+  });
+
   it("treats an empty cursor as an unknown research page", async () => {
     await expect(Page({ searchParams: Promise.resolve({ cursor: "" }) })).rejects.toMatchObject({
       digest: "NEXT_HTTP_ERROR_FALLBACK;404",
