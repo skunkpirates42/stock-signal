@@ -2,13 +2,10 @@
 
 ## Remaining gaps
 
-- G3 The alert feed limits each kind to 80 events before the page applies "Min conf". Input: one signal at 0.95, then 80 at 0.57, minimum 60%. Expected: the 0.95 signal is listed; actual: it is missing (run by the reviewer; the same before r2). Next step: send the minimum to `/api/alerts`, without notifying old signals when the reader lowers it.
-- G4 `/api/metrics` shows one replay run per account but does not say which one, whether it is unfinished, or that older runs were left out; `report.py` says all three. Next step: return them from `dashboard/replay_runs.py`, then hand the display to web-views.
-
 ## Worth knowing
 
 - For replays, metrics, portfolios, open positions and closed trades cover one run per backend and account: the newest with trades that is not marked unfinished, as in `report.py`. An unfinished run counts only if there is no other. `/api/trades`, `/api/signals` and the signal search still list the rows of every run.
-- `/api/alerts` returns up to 80 events of each kind, not 80 in total.
+- `/api/alerts` returns up to 80 opens, 80 closes and 80 signals for each confidence value (at most 19 values), so it can hold about 1,700 events. The Flask page stores 4,000 seen keys; that number must stay above the feed. The query reads every signal: about 0.2 s at 300,000.
 - `/api/status` now also returns `refused_orders`: the newest refused order of the current New York day per account, ticker, purpose and exit reason, with `last_error` and `times`. The web app shows it since web-data/H1 and web-views d0507f0.
 - "Finished" order states come from `TERMINAL_ORDER_STATES` in `trades/alpaca_broker.py`, so the API and the engine agree on what still blocks entries.
 - `closed_trades` and `exit_fills` hold up to 50 rows per account, not 50 in total. Live trades go by exit time, replays by ID, because all replays share one scope and exit at historical times.
@@ -37,6 +34,8 @@
 - G2: the Flask page never notified the first alert of a new journal. 0675f3b and d14ec6d, `notifies the first alert of a new journal`, `does not notify a backlog, also after a visit without alerts`.
 - The Flask page showed "Profit factor ∞", win rate 0.0% and averages of 0.00 without any closed trade. 0675f3b, `does not present figures of a journal without closed trades`.
 - G1 and web-data/H2: fixed by flow-freshness, 9449390. H1, H2 and H3: settled in web-data (4b9a56b) and web-views (d0507f0).
+- G3: 80 weaker signals pushed a strong one out of the alert feed although "Min conf" hid them. f6acdae and 855cdbe, `test_weaker_signals_do_not_push_out_the_ones_above_the_readers_minimum`, `limits what a long absence announces, without losing strong signals or closes`, `does not repeat the alerts of a long feed on the next visit`. The page starts a new list of seen alerts, so the first visit after the update announces nothing.
+- G4: done by flow-pnl, f043b65 and 5471ce0. web-data/H4: done by flow-order, 3483b81.
 
 ## Parked
 
@@ -47,8 +46,12 @@
 - A signal ID beyond 64 bits in the explain address gives a server error: hand-made input.
 - `refused_orders` leaves out `expired` orders: only the engine's own exits are day orders, and after one expires the next tick sends a new exit, which is listed. Read in the code, not run.
 - An earlier closed trade without P&L would break the start of a date window: the reviewer forced it by hand, no shipped path writes one.
+- One invalid symbol could empty the batched price request: the engine only opens positions in the watchlist, a source constant; what Alpaca answers was not checked.
+- Realistic journals could give wrong API figures: 20 inputs (9 replays of generated bars, repeated replays, 9 random Alpaca bracket histories, one mix of legacy, tagged, replay and paper rows) had no difference from independent sums of P&L, costs, drawdown, day windows, open and closed positions, search results and outcomes; every answer was valid JSON.
+- Unusual price and clock answers (11 trade forms, 6 error codes, no JSON) all gave the right price or "unavailable".
 
 ## Rounds
 
 - r1 2026-12-25: fixed 6, parked 0, handed over 3, dropped 3. Stopped at the limit of 6, with two reproduced gaps left (G1, G2). Not checked: a real Alpaca answer, a real LLM provider, the pages in a browser, speed of the signal search on a journal of several years.
 - r2 2026-12-25: fixed 5, parked 0, handed over 1, dropped 2. Two gaps left (G3, G4). Lens: siblings of the r1 fixes. The review found two regressions in the alert notifications, both fixed. Not checked: a real browser, a real LLM provider, a real Alpaca answer, speed on a large journal, one invalid symbol in the batched price request.
+- r3 2026-12-26: fixed 1, parked 0, handed over 0, dropped 3. Lens: 20 varied inputs through the real replay, broker and API code. Settled G3, G4 and web-data/H4. The review found two regressions in the fix (closes not announced, old signals announced after the update) and a weakened test, all fixed. The Flask page was opened in Chromium on four of the journals, two of them again after the review fixes. Not checked: a real Alpaca answer, a real LLM provider, notifications in a real browser, the local live engine as a source of journals.

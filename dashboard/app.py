@@ -104,8 +104,15 @@ def create_app(
             return ReplayRuns(conn)
 
     def _recent(
-        table: str, limit: int = 50, source: str = None, *, only: str = None, newest: str = "id"
+        table: str,
+        limit: int = 50,
+        source: str = None,
+        *,
+        only: str = None,
+        newest: str = "id",
+        per: str = None,
     ):
+        """The newest rows, or with `per` the newest rows for each value of that column."""
         conn = sqlite3.connect(_db())
         conn.row_factory = sqlite3.Row
         sql = "SELECT * FROM %s" % table
@@ -119,9 +126,15 @@ def create_app(
             params += values
         if only:
             clauses.append(only)
-        if clauses:
-            sql += " WHERE " + " AND ".join(clauses)
-        sql += f" ORDER BY {newest} DESC LIMIT ?"
+        where = " WHERE " + " AND ".join(clauses) if clauses else ""
+        if per:
+            rank = f"ROW_NUMBER() OVER (PARTITION BY {per} ORDER BY {newest} DESC)"
+            sql += (
+                f" WHERE id IN (SELECT id FROM (SELECT id, {rank} AS rank FROM {table}{where})"
+                f" WHERE rank <= ?) ORDER BY {newest} DESC"
+            )
+        else:
+            sql += f"{where} ORDER BY {newest} DESC LIMIT ?"
         params.append(limit)
         try:
             rows = conn.execute(sql, params).fetchall()
@@ -296,17 +309,18 @@ def create_app(
     @app.route("/api/alerts")
     def api_alerts():
         # Unified, newest-first stream of alert-worthy events (actionable signals + trade
-        # opens/closes). The page filters by kind, so every kind has a limit of its own, and rows
-        # that raise no alert are left out before the limit.
+        # opens/closes). The page filters by kind and by confidence, so every kind has a limit of
+        # its own, signals have one for each of the few confidence values that the votes can give,
+        # and rows that raise no alert are left out before the limit.
         source = request.args.get("source", "live")
         actionable = "direction IN ({})".format(",".join(f"'{d}'" for d in ACTIONABLE))
-        signals = _recent("signals", ALERTS_PER_KIND, source, only=actionable)
+        signals = _recent("signals", ALERTS_PER_KIND, source, only=actionable, per="confidence")
         trades = _recent("trades", ALERTS_PER_KIND, source)
         trades += _recent("trades", ALERTS_PER_KIND, source, newest="closed_at")
         trades = {t["id"]: t for t in trades}.values()
         events = build_alert_events(signals, trades, limit=len(signals) + 2 * len(trades))
-        kept = []
-        for kind in ("signal", "open", "close"):
+        kept = [e for e in events if e["kind"] == "signal"]
+        for kind in ("open", "close"):
             kept += [e for e in events if e["kind"] == kind][:ALERTS_PER_KIND]
         return jsonify(sorted(kept, key=lambda e: e["order_ts"], reverse=True))
 

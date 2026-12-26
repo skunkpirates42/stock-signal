@@ -4,8 +4,9 @@ from dashboard.app import create_app
 from db.logger import close_trade, init_db, log_signal, log_trade_open
 
 
-def _signal(db, direction):
-    return log_signal({"ticker": "AAA", "direction": direction, "confidence": 0.7}, db_path=db)
+def _signal(db, direction, confidence=0.7):
+    values = {"ticker": "AAA", "direction": direction, "confidence": confidence}
+    return log_signal(values, db_path=db)
 
 
 def _open(db):
@@ -37,3 +38,12 @@ def test_a_close_stays_in_the_feed_behind_newer_signals_and_trades(tmp_path):
     keys = _alerts(db)
     assert keys[0] == f"sig:{newest}"
     assert f"close:{held}" in keys
+
+
+def test_weaker_signals_do_not_push_out_the_ones_above_the_readers_minimum(tmp_path):
+    """The page applies "Min conf" to this feed, so each confidence has a limit of its own."""
+    db = str(tmp_path / "journal.db")
+    init_db(db)
+    strong = _signal(db, "LONG", 0.95)
+    weak = [_signal(db, "SHORT", 0.6167) for _ in range(90)]
+    assert _alerts(db) == [f"sig:{n}" for n in [*weak[:-81:-1], strong]]
