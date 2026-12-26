@@ -219,3 +219,22 @@ def test_numbers_saved_as_text_replay_like_numbers(tmp_path, monkeypatch):
         trades.append([(t["entry_at"], t["shares"], t["exit_at"], t["pnl"]) for t in saved])
         assert json.loads((out / "bars.json").read_text()) == bars
     assert trades[0] and trades[0] == trades[1]
+
+
+@pytest.mark.parametrize("broken", ["empty", "null close"])
+def test_refused_dataset_names_the_symbol_at_fault(tmp_path, monkeypatch, capsys, broken):
+    bars = json.loads(FIXTURE.read_text())
+    if broken == "empty":
+        bars["QQQ"] = []
+    else:
+        bars["QQQ"][70]["close"] = None
+    dataset = tmp_path / "input.json"
+    dataset.write_text(json.dumps(bars))
+    with pytest.raises(SystemExit):
+        run_command(
+            monkeypatch, "--dataset", dataset, "--output", tmp_path / "out", "--db", tmp_path / "db"
+        )
+    error = capsys.readouterr().err
+    assert "QQQ" in error
+    # A symbol without bars is not a file with the wrong columns.
+    assert "columns" not in error

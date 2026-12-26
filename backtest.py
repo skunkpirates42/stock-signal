@@ -67,7 +67,12 @@ def check_replayable(bars):
         raise ValueError("Dataset has no symbols")
     gaps = []
     for symbol, df in sorted(bars.items()):
-        times = normalize_bars(df).timestamp
+        if df.empty:
+            raise ValueError(f"{symbol} has no bars")
+        try:
+            times = normalize_bars(df).timestamp
+        except ValueError as exc:
+            raise ValueError(f"{symbol}: {exc}") from exc
         if times.empty:
             first = pd.to_datetime(df["timestamp"], utc=True).min()
             raise ValueError(
