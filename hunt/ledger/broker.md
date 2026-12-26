@@ -15,6 +15,7 @@
 - An exit refused every tick for 2 hours left 1500 order rows; a tick then took about 0.1 s, and `/api/status` groups the rows. No problem at that size.
 - Since r4 an order still in `pending_submission` was never sent. An exit is dropped and `close_position` decides it again in the same tick; an entry is sent only within 5 minutes of its decision (`UNSENT_ENTRY_LIMIT`, the same as `MAX_ENTRY_DELAY` in `live/trader.py`, which this area cannot import without a circular import).
 - While the journal cannot be written nothing is canceled or sent, so resting stops and targets stay at Alpaca. The exception is a failure that starts between canceling the legs at session close and saving the exit: the position is bare until the journal can be written again.
+- An entry sent again after a journal failure and then refused by Alpaca leaves its signal without a reason; /signals then says that it may not have filled yet. Vague, not false, so left as it is.
 
 ## For other areas
 
@@ -26,6 +27,7 @@
 - H1 and H2 are fixed by live and api; their ledgers name the commits.
 - An entry saved just before the journal failed (locked for more than 30 seconds, disk full) or the engine stopped went out as soon as things worked again, 7 to 18 minutes after its decision in the simulated runs and without a limit in the code, with the old stop and target. It is now canceled after 5 minutes and its signal says why. d7c62f0, `test_entry_kept_back_by_a_locked_journal_is_not_sent_long_after_its_decision`.
 - An exit saved but not sent in the same way was sent later without checking the account: after the shares had been sold by hand, it opened a short of 100. a419060, `test_exit_kept_back_by_a_locked_journal_never_sells_shares_sold_by_hand_meanwhile`.
+- When the journal failed a second time while the engine took up such an unsent order, the order counted as uncertain: an exit without stop and target waited 5 minutes more. 29b6110, `test_exit_leaves_at_once_when_the_journal_works_after_a_second_failure`.
 - D1 (owner's answer) an order Alpaca has not known for 5 minutes is now recorded as rejected, 5354cd8.
 - D2 (owner's answer) a touching bar now sends a market exit once both bracket legs have ended, 686073b.
 - One order that Alpaca refused (HTTP 4xx, for example a stop beyond the current price or no short available) stopped all new entries for good, and a refused exit at session close was never sent again after the stop was canceled. Now stored as rejected. 5a7b0f9, `test_refused_entry_is_rejected_and_does_not_block_other_tickers`, `test_flatten_retries_an_exit_the_broker_refused`.
@@ -60,4 +62,4 @@
 - r1 2026-12-25: fixed 4, parked 2, handed over 2, dropped 5. Two owner decisions. Offline only, never run against Alpaca.
 - r2 2026-12-25: fixed 3, parked 0, handed over 0, dropped 2. Offline only, never run against Alpaca: the content of its open order list and the request limit are not verified there.
 - r3 2026-12-26: fixed 0, parked 1, handed over 0, dropped 2. Added a test of the SDK contract and one for a short account that differs from the journal; no product code changed. Offline only, never run against Alpaca: its JSON, refusals and leg states are invented after the SDK models and docs.
-- r4 2026-12-26: fixed 2, parked 0, handed over 0, dropped 2. Lens: failures. Offline only, never run against Alpaca. Not checked: a real power loss, macOS and its file system, the SQLite timeout of 30 seconds in real time (the runs used 0), positions without a bracket under these faults.
+- r4 2026-12-26: fixed 3, parked 0, handed over 0, dropped 2. Lens: failures. The review found the third bug. Offline only, never run against Alpaca. Not checked: a real power loss, macOS and its file system, the SQLite timeout of 30 seconds in real time (the runs used 0), positions without a bracket under these faults.
