@@ -1,11 +1,16 @@
 """The documented mapping of open positions that are older than execution scopes."""
 
+import json
 import sqlite3
+import subprocess
+import sys
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 import pytest
 
 import config
+from dashboard.app import create_app
 from dashboard.signal_search import SignalSearch, search_signals
 from db.logger import (
     _connect,
@@ -14,11 +19,13 @@ from db.logger import (
     log_signal,
     log_trade_open,
     replay_connection,
+    set_status,
 )
 from live.trader import LiveTrader
 from scripts.tag_existing_sources import tag
 
 ALPACA_ID = "904837e3-3b76-47ec-b432-046db621571b"
+OLDER_ALPACA_ID = "1b4e28ba-2fa1-41d2-883f-0016d3cca427"
 
 
 def legacy_open_trade(path, ticker="AAA", shares=10):
@@ -47,6 +54,7 @@ def mapping(trade_id, **scope):
     "scope",
     [
         {"backend": "paper", "account": "local"},
+        {"backend": "local", "account": "local", "source": "Live"},
         {"backend": "local", "account": "local "},
         {"backend": "local", "account": "Unknown"},
         {"backend": "local", "account": ""},
@@ -78,6 +86,44 @@ def test_mapping_to_a_scope_no_engine_restores_keeps_execution_blocked(
     assert "Legacy" in LiveTrader(["AAA"], db_path=path).broker.blocked
 
 
+def test_account_is_checked_when_the_backend_is_already_known(tmp_path):
+    """Evidence may arrive in steps; the second one names only the account."""
+    path = str(tmp_path / "journal.db")
+    trade_id = legacy_open_trade(path)
+    tag(path, mapping(trade_id, backend="local"), dry_run=False)
+
+    with pytest.raises(ValueError, match="local engine runs as"):
+        tag(path, mapping(trade_id, account="mine"), dry_run=False)
+    assert "Legacy" in LiveTrader(["AAA"], db_path=path).broker.blocked
+
+    tag(path, mapping(trade_id, account="local"), dry_run=False)
+    assert LiveTrader(["AAA"], db_path=path).broker.has_open("AAA")
+
+
+@pytest.mark.parametrize(
+    "outcome, scope",
+    [
+        # Paper account replaced since: the engine has only ever seen the new one.
+        ("OPEN", {"backend": "alpaca", "account": OLDER_ALPACA_ID}),
+        # Nothing has to manage a closed trade, so its account may be one that is gone.
+        ("WIN", {"backend": "local", "account": "last-year"}),
+    ],
+)
+def test_history_of_an_account_no_longer_in_use_can_be_mapped(tmp_path, outcome, scope):
+    path = str(tmp_path / "journal.db")
+    trade_id = legacy_open_trade(path)
+    init_db(path)
+    with _connect(path) as conn:
+        conn.execute("UPDATE trades SET outcome=?", (outcome,))
+        conn.execute("INSERT INTO broker_observations (account) VALUES (?)", (ALPACA_ID,))
+
+    tag(path, mapping(trade_id, **scope), dry_run=False)
+
+    with _connect(path) as conn:
+        [row] = conn.execute("SELECT backend, account FROM trades")
+    assert dict(row) == scope
+
+
 def test_position_saved_under_a_blank_account_can_be_mapped(tmp_path):
     path = str(tmp_path / "journal.db")
     init_db(path)
@@ -98,6 +144,7 @@ def test_position_saved_under_a_blank_account_can_be_mapped(tmp_path):
         ({}, "OPEN"),
         ({"backend": "alpaca", "account": "other"}, None),
         ({"ticker": "BBB"}, None),
+        ({"source": "backtest"}, None),
     ],
 )
 def test_mapped_trade_stays_linked_to_the_signal_that_opened_it(tmp_path, signal_values, outcome):
@@ -106,7 +153,8 @@ def test_mapped_trade_stays_linked_to_the_signal_that_opened_it(tmp_path, signal
     trade_id = legacy_open_trade(path)
     init_db(path)
     signal = {"ticker": "AAA", "direction": "LONG", "confidence": 0.8, **signal_values}
-    signal_id = log_signal(signal, "2026-01-05 15:00:00+00:00", path)
+    source = signal.pop("source", "live")
+    signal_id = log_signal(signal, "2026-01-05 15:00:00+00:00", path, source)
     with _connect(path) as conn:
         conn.execute("UPDATE trades SET signal_id=? WHERE id=?", (signal_id, trade_id))
 
@@ -120,10 +168,29 @@ def test_mapped_trade_stays_linked_to_the_signal_that_opened_it(tmp_path, signal
 
     tag(path, items, dry_run=False)
 
-    [found] = search_signals(path, SignalSearch.from_params({}))["items"]
+    [found] = search_signals(path, SignalSearch.from_params({"source": source}))["items"]
     assert found["outcome"] == outcome
     expected = "local" if outcome else signal_values.get("backend")
     assert found["backend"] == expected
+
+
+def test_mapping_command_changes_the_journal_only_without_dry_run(tmp_path):
+    path = str(tmp_path / "journal.db")
+    trade_id = legacy_open_trade(path)
+    items = tmp_path / "mapping.json"
+
+    def run(item, *options):
+        items.write_text(json.dumps([item]))
+        script = Path(__file__).parents[1] / "scripts" / "tag_existing_sources.py"
+        command = [sys.executable, str(script), "--db", path, "--mapping", str(items), *options]
+        code = subprocess.run(command, cwd=tmp_path, capture_output=True).returncode
+        with _connect(path) as conn:
+            return code, conn.execute("SELECT backend FROM trades").fetchone()["backend"]
+
+    [item] = mapping(trade_id, backend="local", account=config.ACCOUNT_NAMESPACE)
+    assert run({**item, "evidence": ""})[0] != 0
+    assert run(item, "--dry-run") == (0, None)
+    assert run(item) == (0, "local")
 
 
 def test_mapping_a_mistyped_database_creates_nothing(tmp_path):
@@ -162,3 +229,36 @@ def test_a_service_starts_while_a_replay_writes_to_the_same_journal(tmp_path, mo
         )
         with ThreadPoolExecutor() as pool:
             assert pool.submit(service).result() == []
+
+
+@pytest.mark.parametrize(
+    "older",
+    ["ALTER TABLE signals DROP COLUMN gate_json", "DROP TABLE broker_observations"],
+)
+def test_upgrade_adds_what_an_otherwise_complete_journal_lacks(tmp_path, older):
+    path = str(tmp_path / "journal.db")
+    init_db(path)
+    with _connect(path) as conn:
+        conn.execute(older)
+
+    init_db(path)
+
+    log_signal({"ticker": "AAA", "direction": "WAIT", "gate_json": "{}"}, db_path=path)
+    with _connect(path) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM broker_observations").fetchone()[0] == 0
+
+
+def test_heartbeat_keeps_the_time_of_the_newest_data(tmp_path):
+    """A heartbeat knows no data time; the status must not turn into unknown data age."""
+    path = str(tmp_path / "journal.db")
+    client = create_app(path).test_client()
+
+    def shown():
+        [status] = client.get("/api/status").get_json()["runtime"]
+        return status["status"], status["data_at"]
+
+    set_status("live:local:local", "running", data_at="2026-01-05T15:00:00+00:00", db_path=path)
+    set_status("live:local:local", "no data", db_path=path)
+    assert shown() == ("no data", "2026-01-05T15:00:00+00:00")
+    set_status("live:local:local", "running", data_at="2026-01-05T15:05:00+00:00", db_path=path)
+    assert shown() == ("running", "2026-01-05T15:05:00+00:00")
