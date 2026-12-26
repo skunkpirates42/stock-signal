@@ -90,8 +90,8 @@ def now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-_replay_connection: ContextVar[tuple[str, sqlite3.Connection] | None] = ContextVar(
-    "replay_connection", default=None
+_shared_connection: ContextVar[tuple[str, sqlite3.Connection] | None] = ContextVar(
+    "shared_connection", default=None
 )
 
 
@@ -100,7 +100,7 @@ DbPath = str | PathLike[str]
 
 @contextmanager
 def _connect(db_path: DbPath | None = None) -> Iterator[sqlite3.Connection]:
-    shared = _replay_connection.get()
+    shared = _shared_connection.get()
     if shared is not None and fspath(db_path or config.DB_PATH) == shared[0]:
         yield shared[1]
         return
@@ -114,17 +114,38 @@ def _connect(db_path: DbPath | None = None) -> Iterator[sqlite3.Connection]:
 
 
 @contextmanager
-def replay_connection(db_path: DbPath) -> Iterator[sqlite3.Connection]:
-    """Offline replay only: reuse one connection; caller commits completed sessions."""
+def _share_connection(db_path: DbPath) -> Iterator[sqlite3.Connection]:
     conn = sqlite3.connect(db_path, timeout=30)
     conn.row_factory = sqlite3.Row
-    token = _replay_connection.set((fspath(db_path), conn))
+    token = _shared_connection.set((fspath(db_path), conn))
     try:
         with conn:
             yield conn
     finally:
-        _replay_connection.reset(token)
+        _shared_connection.reset(token)
         conn.close()
+
+
+@contextmanager
+def replay_connection(db_path: DbPath) -> Iterator[sqlite3.Connection]:
+    """Offline replay only: reuse one connection; caller commits completed sessions."""
+    with _share_connection(db_path) as conn:
+        yield conn
+
+
+@contextmanager
+def transaction(db_path: DbPath | None = None) -> Iterator[sqlite3.Connection]:
+    """Everything this thread writes to the journal inside is saved together or not at all.
+
+    Inside a replay it joins that connection, whose sessions are committed by the caller.
+    """
+    path = db_path or config.DB_PATH
+    shared = _shared_connection.get()
+    if shared is not None and fspath(path) == shared[0]:
+        yield shared[1]
+        return
+    with _share_connection(path) as conn:
+        yield conn
 
 
 TABLES = """

@@ -73,7 +73,7 @@ def test_paid_batch_is_saved_although_a_replay_holds_the_write_lock(monkeypatch,
     replay = sqlite3.connect(db, isolation_level=None, check_same_thread=False)
     release = threading.Timer(0.5, lambda: replay.execute("ROLLBACK"))
 
-    def paid_batch(rows):
+    def paid_batch(rows, db_path):
         replay.execute("BEGIN IMMEDIATE")
         release.start()
         return [("Three votes each way.", "anthropic:model", row["id"]) for row in rows]

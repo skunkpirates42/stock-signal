@@ -4,6 +4,7 @@ The fakes follow the providers' documented rules: thinking counts against max_to
 accepts reasoning_effort only for its reasoning models, with values that differ per family.
 """
 
+import shlex
 from types import SimpleNamespace
 
 import anthropic
@@ -155,3 +156,49 @@ def test_backfill_saves_only_finished_text(journal, monkeypatch, refuses, expect
     backfill_reasoning.main()
     saved = create_app(db_path=journal).test_client().get("/api/signals/search").get_json()
     assert saved["items"][0]["reasoning"] == expected
+
+
+@pytest.mark.parametrize("explained_meanwhile", [False, True])
+def test_interrupted_backfill_collects_the_batch_it_already_paid_for(
+    journal, monkeypatch, capsys, explained_meanwhile
+):
+    submitted = {}
+    online = []
+
+    def create(requests):
+        submitted[f"msgbatch_{len(submitted)}"] = requests
+        return SimpleNamespace(id=f"msgbatch_{len(submitted) - 1}")
+
+    def retrieve(batch_id):
+        if not online:
+            raise ConnectionError("the computer went to sleep")
+        return SimpleNamespace(id=batch_id, processing_status="ended")
+
+    def results(batch_id):
+        for request in submitted[batch_id]:
+            message = thinking_model_answer(request["params"])
+            message.model = "model-of-the-batch"
+            result = SimpleNamespace(type="succeeded", message=message)
+            yield SimpleNamespace(custom_id=request["custom_id"], result=result)
+
+    batches = SimpleNamespace(create=create, retrieve=retrieve, results=results)
+    client = SimpleNamespace(messages=SimpleNamespace(batches=batches))
+    monkeypatch.setattr(anthropic, "Anthropic", lambda: client)
+    argv = ["backfill", "--db", journal]
+    monkeypatch.setattr("sys.argv", [*argv, "--provider", "anthropic", "--resynthesize-template"])
+    with pytest.raises(ConnectionError):
+        backfill_reasoning.main()
+    command = capsys.readouterr().out.strip().splitlines()[-1]
+    if explained_meanwhile:
+        use_groq(monkeypatch, "qwen/any", lambda params: groq_answer(params, ("none",)))
+        explain(journal)
+
+    online.append(True)
+    monkeypatch.setattr("sys.argv", shlex.split(command)[1:])
+    backfill_reasoning.main()
+    saved = create_app(db_path=journal).test_client().get("/api/signals/search").get_json()
+    signal = saved["items"][0]
+    assert signal["reasoning"] == ANSWER
+    expected = "groq:qwen/any" if explained_meanwhile else "anthropic:model-of-the-batch"
+    assert signal["synthesis_source"] == expected
+    assert len(submitted) == 1
