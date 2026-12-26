@@ -21,6 +21,9 @@
 - `pnpm dev` now works at localhost, 127.0.0.1 and [::1]. Next refuses its development scripts to any other address of the computer (D2). Hydration warnings show only in `pnpm dev`: twelve pages gave none in three locales and time zones.
 - `check-position-state.mjs` needs `CHROME_PATH` and the full address, `POSITION_TEST_URL=http://127.0.0.1:<port>/positions`. It passed in r3.
 
+- `web/next.config.ts` is a function of the phase. `next start` writes its process number to `.next/serving/`, `next build` empties that folder. `next typegen` loads the config in the build phase too, so the check looks at the process title `next-build`. After an upgrade of Next, check that both titles are still `next-server` and `next-build`.
+- In a browser probe, `text=Try again` matches the sentence above the button; use the button role.
+
 ## For other areas
 
 - H1 -> web-data: open `/signals`, go to Research, let a new signal arrive, press Back. Expected: the current list at once, or soon. Actual: the cached list, however old, stays for 15 s as if it were current ("552 matching signals", then 553 after 15.0 s), also on the Overview, whose figures use the same refresh. `useRouteRefresh` waits one interval after mounting because "navigation already fetched the page" (docs/frontend/polling-and-recovery.md); that does not hold for Back and Forward. A refresh at every mount would bring back the request that issue #148 removed; refresh at once only when the page came from the cache.
@@ -44,6 +47,8 @@
 - Back or Forward to a page that had failed showed "Something went wrong" again although the data loads by now. 32f7f3d, `loads the page again when Back returns to an old failure, but not after a new one`.
 - The 320 px width checks of the browser tests and of `check-position-state.mjs` could not fail: a 900 px wide child left the measured width at 320. f6ccc85; no page was too wide.
 
+- `pnpm build`, which README.md names as a check, broke a dashboard that ran from the same folder: a page opened or reloaded after that got 404 or 500 for its scripts, so its first figures stayed for good, no button worked and `/positions` stayed on "Loading". The build now stops with a message and leaves the files alone. 367a400, `refuses a build that would replace the files of a running dashboard, until it stops`; also seen with the real `next build` and `next start`.
+
 ## Parked
 
 ## Rejected
@@ -61,8 +66,13 @@
 - The edit hook skips files in a checkout whose path has `[`, `*` or a backslash: unusual names, and it did so before.
 - Back, Forward and a scope switch during an API failure: each loads at most three times, no loop, and the page recovers.
 
+- A filter on `/signals` followed at once by the All switch, while the API is slow, loses the filter: the form shows the empty filter too, so list and form agree.
+- A build killed after 1.5, 4 or 8 s, or stale types of `pnpm dev` for a page that no longer exists: the next build and type check pass.
+- A page that stays open across a new build and a server restart: links, refresh, "Try again", hover and "Queue historical replay" all reached the new version, in seven cases.
+
 ## Rounds
 
 - r1 2026-12-25: fixed 5, parked 0, handed over 0, dropped 4. Not checked: Firefox and WebKit, `global-error.tsx` in a browser, the large performance fixture, `pnpm dev`, a populated live account.
 - r2 2026-12-25: fixed 2, parked 0, handed over 1, dropped 3. The reviewer found no bug in the fixes. Not checked: Firefox (the new width check also runs there in CI) and WebKit, `pnpm dev`, a populated live account.
 - r3 2026-12-26: fixed 2, parked 0, handed over 0, dropped 3. Ran 31 addresses at three widths, six kinds of API failure, a large journal with long values at 15 widths, 57 inputs for the lint rules and 11 for the edit hook. Not checked: Firefox and WebKit, the performance budgets, [::1] in a browser (the session has no IPv6), macOS. The reviewer broke neither fix; it found that the new hook test could change the real repository's git config when git runs it, now fixed.
+- r4 2026-12-26: fixed 1, parked 0, handed over 0, dropped 3. Lens: failures. In Chromium with the built app and the sample API behind a proxy that delays, hangs, refuses or answers 500: retry, navigation, scope switch, Back and Forward during a slow retry, API lost during a cancel, double click on the queue button, hover while the server is away, browser tests stopped with SIGINT and SIGTERM (no server or folder left). REVIEW
