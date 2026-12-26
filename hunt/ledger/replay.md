@@ -13,6 +13,9 @@
 - An independent simulator written from the documented rules reproduced every trade, signal direction, regime and closing balance of 22 invented datasets in r3, two of them three months long. Replaying an exported `bars.json` gives the same trades and dataset hash, and cutting off later bars changes no earlier trade.
 - `check_replayable` runs only for `--dataset`; bars from `get_bars` are trusted to be five-minute bars.
 
+- r5 mutated 16 lines of `backtest.py`; the area's tests now catch all but three: the write-access check (root can write anywhere, see S6), the count of pending candidates at the end of the data, and slippage left out of the costs note.
+- The manifest field `session_exit_policy` is a constant and names the flatten rule under both policies; `session_policy` says which one ran. Nothing reads the constant.
+
 ## For other areas
 
 - H2 -> api: run `backtest.py` on `tests/fixtures/bars.json` twice with one `--db`, then `GET /api/metrics?source=backtest`. Expected: 28 closed trades, +732.78, as after one run; actual: 56 trades, +1465.56, drawdown 628.58 instead of 314.29, because replay runs are added together. Unfinished runs are added too.
@@ -44,6 +47,8 @@
 - S16 Of two replays at once with one output, the default included, the slower one ended in a traceback without showing its result. It now shows the result, names the run in the database and exits with an error. 0cb1d18, `test_output_taken_by_another_replay_meanwhile_is_kept_and_the_result_shown`.
 
 - S15 and S13 were corrected after the review: printing before saving lost the files when a pipe such as `| head` closed early, and any tracked file counted as this code. `test_closed_pipe_does_not_cost_the_saved_result`.
+- journal/H2 is settled by S14 (c6e7189). Checked in r5 with eight symbols and four sessions: beside a replay every `set_status` heartbeat was saved, the slowest after 11.5 seconds. A writer that gives up after 5 seconds still fails whenever a day computes for longer; a retry gets through.
+- S17 `report.txt` said "Session exits: observed close before session end" under the default overnight policy too, where nothing exits at the close: the fixture holds a QQQ trade from 9 to 10 June. It now says that there are none and positions are held overnight. Sibling of S8. 7d88481, `test_report_describes_the_session_policy_that_was_replayed`.
 
 ## Parked
 
@@ -59,6 +64,8 @@
 - A full disk under the database ends the replay with "database or disk is full": there is no complete result to show, the run stays marked unfinished, and a retry after freeing space gives the normal result.
 - A replay killed with SIGKILL harms the database or the next replay: after three kills the integrity check passed, the runs were marked unfinished and the next run gave the usual trades.
 - Deleting the replay database during a run ends that run with "attempt to write a readonly database": nothing wrong is saved or shown.
+- A symbol for which Alpaca returns only extended-hours bars is exported without bars, and `--dataset` then refuses that export with "META has no bars": such a symbol would need ten days without one regular-hours IEX trade.
+- `backtest.py` without `--dataset` ends in a traceback when Alpaca has no bars for one watchlist symbol, and so does a `--db` in a missing folder: both stop before the replay, and the last line says why.
 
 ## Rounds
 
@@ -66,3 +73,4 @@
 - r2 2026-12-25: fixed 4, parked 0, handed over 1, dropped 2. Lens: siblings of S1 to S5. No sibling of S5 found. An independent review found that the first form of S7 named symbols that do trade; corrected. Not checked: a dataset fetched from Alpaca, a run of several months, the browser pages.
 - r3 2026-12-26: fixed 3, parked 0, handed over 0, dropped 4. D1 still has no answer. Lens: 20 invented but realistic datasets (early closes, clock changes, gaps, halts, a split, extended hours, no index, costs, flatten, a crash, 22 symbols), two of three months, and 17 file shapes. An independent review found that S10 changed the dataset hash and that S12 missed prices reached after the warmup; both corrected. Not checked: bars really fetched from Alpaca, the browser pages.
 - r4 2026-12-26: fixed 4, parked 0, handed over 0, dropped 3. D1 still has no answer. Lens: failures: two replays at once with one database and with one output, kills, a full disk under the output and under the database, a deleted database, a closed pipe. An independent review found two faults in the fixes; both corrected. Not checked: a wide watchlist whose day computes for over 30 seconds, the live engine beside a replay on one `DB_PATH` (only a plain waiting writer), bars fetched from Alpaca, the browser pages.
+- r5 2026-12-26: fixed 1, parked 0, handed over 0, dropped 2. Settled journal/H2. D1 still has no answer. Lens: untested paths. New tests without a bug behind them (05bbbf8): the replay without `--dataset`, a newest-first dataset with repeated bars, an impossible price range. Also ran the command on invented Alpaca answers through the real SDK models (300 and 1200 bars, a thin index, `BROKER=alpaca` with flatten and costs); every exported dataset replayed to the same trades and hash. Not checked: bars really fetched from Alpaca, the browser pages, the accounting events, which only tests reach.
