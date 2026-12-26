@@ -434,43 +434,49 @@ def test_requested_dataset_dates_do_not_block_an_import(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "metadata, symbols, bounds_known",
+    "notes, symbols",
     [
-        ({"symbols": "SPY,AAA"}, ["AAA"], False),
-        ({"symbols": ["SPY", "AAA", "SPY"]}, ["AAA"], False),
-        ({"symbols": None}, ["AAA"], False),
-        ({"requested_start": "n/a", "requested_end_exclusive": "2026-08-31"}, ["AAA"], False),
-        ({"requested_start": "first bar", "requested_end_exclusive": "now"}, ["AAA"], False),
+        ("SPY", ["AAA"]),
+        (["SPY", "AAA", "SPY"], ["AAA"]),
+        (["SPY", None], ["AAA"]),
+        (None, ["AAA"]),
+        (["SPY", "AAA"], ["SPY", "AAA"]),
+    ],
+)
+def test_noted_symbols_do_not_block_an_import(tmp_path, notes, symbols):
+    assert _imported_dataset(tmp_path, {"symbols": notes})["symbols"] == symbols
+
+
+@pytest.mark.parametrize(
+    "start, end, shown",
+    [
+        (1767312000, 1788134400, None),
+        ("2026-01-02", "today", None),
+        ("2026-01-02 09:30 ET", "2026-08-31", None),
+        ("2026-08-31", "2026-01-02", None),
         (
-            {"requested_start": 1767312000, "requested_end_exclusive": 1788134400},
-            ["AAA"],
-            False,
-        ),
-        (
-            {
-                "symbols": ["SPY", "AAA"],
-                "requested_start": "2026-01-02",
-                "requested_end_exclusive": "2026-08-31",
-            },
-            ["SPY", "AAA"],
-            True,
+            "2026-01-02",
+            "2026-08-31T00:00-04:00",
+            {"start": "2026-01-02T00:00:00+00:00", "end_exclusive": "2026-08-31T04:00:00+00:00"},
         ),
     ],
 )
-def test_hand_written_dataset_notes_do_not_block_an_import(
-    tmp_path, metadata, symbols, bounds_known
-):
-    # research.py keeps bars.meta.json as written and reads only its feed.
+def test_noted_request_dates_are_known_only_when_unambiguous(tmp_path, start, end, shown):
+    dataset = _imported_dataset(
+        tmp_path, {"requested_start": start, "requested_end_exclusive": end}
+    )
+    assert dataset["requested_bounds"]["value"] == shown
+
+
+def _imported_dataset(tmp_path, notes):
+    """Import a bundle with these bars.meta.json notes, which research.py keeps as written."""
     source = artifact_tree(tmp_path)
     protocol = json.loads((source / "protocol.json").read_text())
-    protocol["dataset_metadata"].update(metadata)
+    protocol["dataset_metadata"].update(notes)
     _write_json(source / "protocol.json", protocol)
     index = ArtifactIndex(tmp_path / "demo.db")
     assert index.import_directory(source, synthetic=True).imported
-
     row = json.loads((source / "comparison.json").read_text())[0]
     manifest = json.loads((source / "fixture/baseline/manifest.json").read_text())
     records = index._contract_module().normalize(protocol, row, manifest, None, "notes", True)
-    dataset = records[1]["data"]
-    assert dataset["symbols"] == symbols
-    assert (dataset["requested_bounds"]["availability"] == "available") is bounds_known
+    return records[1]["data"]

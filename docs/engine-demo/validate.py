@@ -60,17 +60,20 @@ def dataset_symbols(metadata, manifest):
 
 
 def requested_bounds(metadata):
-    """The noted request dates; research.py never reads them, so they can be any text."""
+    """The noted request dates. research.py never reads them, so they can be any text."""
     noted = [metadata.get(key) for key in ("requested_start", "requested_end_exclusive")]
     if not all(noted):
         return unavailable()
     try:
-        times = [utc_text(value) for value in noted]
+        for value in noted:
+            datetime.fromisoformat(value)  # pandas would also guess at "today" or "09:30 ET"
+        start, end = (utc_text(value) for value in noted)
+        ordered = pd.Timestamp(start) < pd.Timestamp(end)
     except (TypeError, ValueError):
-        times = ["NaT"]
-    if "NaT" in times:  # pandas reads notes such as "n/a" as a missing time
-        return unavailable("unverified", "The saved request dates are not readable as times.")
-    return available(dict(zip(("start", "end_exclusive"), times)))
+        ordered = False
+    if not ordered:
+        return unavailable("unverified", "The saved request dates are not a readable range.")
+    return available({"start": start, "end_exclusive": end})
 
 
 def envelope(data):
