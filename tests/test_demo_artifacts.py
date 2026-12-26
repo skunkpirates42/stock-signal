@@ -234,6 +234,15 @@ def test_synthetic_label_must_match_explicit_source_evidence(tmp_path):
         ArtifactIndex(tmp_path / "demo.db").import_directory(source, synthetic=False)
 
 
+def test_an_unreviewed_market_comparison_is_not_imported_as_reviewed(tmp_path):
+    source = artifact_tree(tmp_path)
+    protocol = json.loads((source / "protocol.json").read_text())
+    _write_json(source / "protocol.json", dict(protocol, synthetic=False))
+
+    with pytest.raises(ArtifactImportError, match="reviewed v2"):
+        ArtifactIndex(tmp_path / "demo.db").import_directory(source)
+
+
 def test_saved_provenance_must_be_backtest_local(tmp_path):
     source = artifact_tree(tmp_path)
     manifest_path = source / "fixture/baseline/manifest.json"
