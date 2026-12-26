@@ -1,6 +1,7 @@
 """Gate comparison and review must report the evidence they actually hold."""
 
 import json
+import resource
 from pathlib import Path
 
 import pandas as pd
@@ -237,3 +238,29 @@ def test_result_without_the_best_ticker_leaves_out_its_open_position(tmp_path, m
         others = sum(total for ticker, total in totals.items() if ticker != best)
         assert row["removal"]["without_best_ticker"] == pytest.approx(others, abs=0.01)
     assert open_gains
+
+
+def test_review_stopped_by_a_full_disk_can_be_repeated(tmp_path):
+    out = tmp_path / "out"
+    run_comparison(FIXTURES / "bars.json", FIXTURES / "windows.json", out, allow_synthetic=True)
+    before = {path.name for path in out.iterdir()}
+
+    # Like a full disk, a file size limit cuts a write halfway with an OSError.
+    limits = resource.getrlimit(resource.RLIMIT_FSIZE)
+    resource.setrlimit(resource.RLIMIT_FSIZE, (8192, limits[1]))
+    try:
+        with pytest.raises(OSError):
+            review(out)
+    finally:
+        resource.setrlimit(resource.RLIMIT_FSIZE, limits)
+    assert not (out / "marked-review.json").exists()
+
+    report = review(out)
+    saved = json.loads((out / "marked-review.json").read_text())
+    assert (saved["trials"], saved["decision"]) == (report["trials"], report["decision"])
+    memo = (out / "decision-memo.md").read_text()
+    assert all(reason in memo for reason in report["decision"]["reasons"])
+    assert {path.name for path in out.iterdir()} == before | {
+        "marked-review.json",
+        "decision-memo.md",
+    }
