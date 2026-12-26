@@ -1,6 +1,6 @@
-## 2026-12-25
-- Fixed: 52 bugs, 14 card branches merged into bug-hunt.
-- Handed over: 24 items between areas.
-- Given up: none now; signals-r1 and market-data-r1 gave up once on a stale web build cache, were reopened and merged.
-- Usage: five-hour 3%, weekly 21% at 10:04 EST.
-- Questions: 23 decisions, 7 answered, 16 open.
+## 2026-12-26
+- Fixed: 191 bugs in total, 80 card branches merged into bug-hunt.
+- Handed over: 28 items between areas are listed in the ledgers, some already settled.
+- Given up: none now.
+- Usage: five-hour 22%, weekly 72%. Four sessions allowed, one running, 3 open work items.
+- Questions: 7 answered and implemented; the others are waiting for the owner.
