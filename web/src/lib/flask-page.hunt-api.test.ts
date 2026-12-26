@@ -127,12 +127,29 @@ it("does not repeat the alerts of a long feed on the next visit", async () => {
   expect(notified).toEqual([]);
 });
 
-it("limits what a long absence announces, and keeps the newest", async () => {
+it("does not repeat an alert that stayed in the feed behind many others", async () => {
+  const { notified, open, poll } = visitor();
+  const old = signal(1, "OLD");
+  await open([old]);
+  for (let start = 2; start < 5000; start += 1000)
+    await poll([...Array.from({ length: 1000 }, (_, i) => signal(start + i, "SPY")), old]);
+  notified.length = 0;
+  await open([old]);
+  expect(notified).toEqual([]);
+});
+
+it("limits what a long absence announces, without losing strong signals or closes", async () => {
   const { notified, open } = visitor();
   await open([signal(1, "SEEN")]);
-  const missed = Array.from({ length: 600 }, (_, i) => signal(600 - i, i ? "MISSED" : "NEWEST"));
-  await open(missed);
-  expect(notified).toHaveLength(80);
+  const weak = Array.from({ length: 100 }, (_, i) => ({
+    ...signal(900 - i, "WEAK"),
+    confidence: 0.55,
+  }));
+  const missed = Array.from({ length: 600 }, (_, i) => signal(700 - i, i ? "MISSED" : "NEWEST"));
+  const close = { ...signal(1, "HELD"), key: "close:1", kind: "close", outcome: "WIN", pnl: 40 };
+  await open([...weak, ...missed, close]);
+  expect(notified).toHaveLength(81);
+  expect(notified[0]).toBe("HELD WIN");
   expect(notified.at(-1)).toBe("NEWEST LONG");
 });
 
