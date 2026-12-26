@@ -173,6 +173,7 @@ def test_report_says_what_costs_the_pnl_contains(tmp_path, monkeypatch, capsys):
 
 def test_finished_replay_is_not_called_empty_when_another_wrote_last(tmp_path, monkeypatch, capsys):
     replays = str(tmp_path / "replays.db")
+    init_db(replays)
     first = _replay(replays, 10.0)
     _replay(replays, 20.0)
     _closed(replays, 5.0, "backtest", run_id=first)
