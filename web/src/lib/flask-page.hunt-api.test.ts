@@ -116,14 +116,24 @@ it("does not notify a backlog, also after a visit without alerts", async () => {
   expect(notified).toEqual(["NEW LONG"]);
 });
 
-it("does not repeat an alert that stayed in the feed behind many others", async () => {
+it("does not repeat the alerts of a long feed on the next visit", async () => {
   const { notified, open, poll } = visitor();
   const old = signal(1, "OLD");
+  const feed = [...Array.from({ length: 1200 }, (_, i) => signal(1201 - i, "SPY")), old];
   await open([old]);
-  await poll([...Array.from({ length: 900 }, (_, i) => signal(i + 2, "SPY")), old]);
+  await poll(feed);
   notified.length = 0;
-  await open([old]);
+  await open(feed);
   expect(notified).toEqual([]);
+});
+
+it("limits what a long absence announces, and keeps the newest", async () => {
+  const { notified, open } = visitor();
+  await open([signal(1, "SEEN")]);
+  const missed = Array.from({ length: 600 }, (_, i) => signal(600 - i, i ? "MISSED" : "NEWEST"));
+  await open(missed);
+  expect(notified).toHaveLength(80);
+  expect(notified.at(-1)).toBe("NEWEST LONG");
 });
 
 it("does not present figures of a journal without closed trades", async () => {

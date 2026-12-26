@@ -176,7 +176,9 @@ let dismissed = new Set();   // in-memory "Clear" — hides current feed until n
 let allAlerts = [];
 
 const saveSettings = () => localStorage.setItem(AK, JSON.stringify(settings));
-const saveSeen = () => localStorage.setItem(SK, JSON.stringify([...seen].slice(-800)));
+// More than the feed holds, or its newest alerts would be announced again on the next visit.
+const SEEN_KEPT = 4000, MAX_ANNOUNCED = 80;
+const saveSeen = () => localStorage.setItem(SK, JSON.stringify([...seen].slice(-SEEN_KEPT)));
 
 function passes(a) {
   if (a.kind === "signal" && !settings.signal) return false;
@@ -215,11 +217,9 @@ function fireNotification(a) {
 function processAlerts(list) {
   allAlerts = list;
   const fresh = list.filter(a => !seen.has(a.key));
-  // API is newest-first; notify oldest→newest so the latest ends up most recent.
-  fresh.slice().reverse().forEach(a => {
-    if (!firstVisit && passes(a))  // don't spam the whole backlog on first ever load
-      fireNotification(a);
-  });
+  // API is newest-first; notify oldest→newest so the latest ends up most recent. Don't spam the
+  // whole backlog on first ever load, nor everything missed in weeks away.
+  if (!firstVisit) fresh.filter(passes).slice(0, MAX_ANNOUNCED).reverse().forEach(fireNotification);
   // Only the last keys are stored, so the ones still in the feed go to the end.
   list.forEach(a => { seen.delete(a.key); seen.add(a.key); });
   firstVisit = false;
