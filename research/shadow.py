@@ -326,7 +326,7 @@ class ShadowRunner:
                     (self.run_id, pd.Timestamp.now(tz="UTC").isoformat()),
                 )
                 self._save(conn)
-        except Exception:
+        except BaseException:  # Ctrl-C must not leave half a batch in memory either.
             self._restore(snapshot)
             raise
 
@@ -512,7 +512,7 @@ class ShadowRunner:
                 if ts + pd.Timedelta(minutes=POLICY["bar_minutes"]) == session_bounds(ts)[1]:
                     self._complete_session(conn, day, received)
                 self._save(conn)
-        except Exception:
+        except BaseException:  # Ctrl-C must not leave half a batch in memory either.
             self._restore(snapshot)
             raise
         return {"processed": True, "event_sha256": digest, "stale": stale}

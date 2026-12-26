@@ -443,3 +443,27 @@ def test_history_cannot_be_added_after_another_runner_started_the_run(tmp_path, 
     with pytest.raises(ValueError, match="locked"):
         second.initialize_history(history, completed_sessions=days)
     assert len(_saved(first)[0]["windows"]["AAA"]) == 1
+
+
+def test_batch_stopped_with_ctrl_c_can_be_retried(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "WARMUP_BARS", 1)
+    batches = [{"AAA": value} for value in session_bars("2026-06-10")[:4]]
+    alone = _runner(tmp_path / "alone.db")
+    for batch in batches:
+        alone.process_completed_batch(batch)
+
+    stop = []
+
+    def interrupted(symbol, window):
+        if stop:
+            raise stop.pop()
+        return _hold(symbol, window)
+
+    runner = _runner(tmp_path / "stopped.db", factory=interrupted)
+    runner.process_completed_batch(batches[0])
+    stop.append(KeyboardInterrupt())
+    with pytest.raises(KeyboardInterrupt):
+        runner.process_completed_batch(batches[1])
+    for batch in batches[1:]:
+        assert runner.process_completed_batch(batch)["processed"]
+    assert _saved(runner) == _saved(alone)
