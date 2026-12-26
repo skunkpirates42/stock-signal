@@ -253,7 +253,7 @@ def test_review_stopped_by_a_full_disk_can_be_repeated(tmp_path):
             review(out)
     finally:
         resource.setrlimit(resource.RLIMIT_FSIZE, limits)
-    assert not (out / "marked-review.json").exists()
+    assert {path.name for path in out.iterdir()} == before | {"decision-memo.md"}
 
     report = review(out)
     saved = json.loads((out / "marked-review.json").read_text())

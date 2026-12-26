@@ -161,7 +161,6 @@ class ShadowRunner:
 
     def _load(self, stored):
         value = json.loads(stored) if stored else {}
-        self.stored = stored
         self.windows = {
             s: deque(value.get("windows", {}).get(s, []), maxlen=self.window_size)
             for s in self.symbols
@@ -181,6 +180,8 @@ class ShadowRunner:
                 "pending": raw.get("pending", {}),
                 "count": raw.get("count", {s: 0 for s in self.symbols}),
             }
+        # Last, so that a load stopped with Ctrl-C is repeated before the next batch.
+        self.stored = stored
 
     def _sync(self, conn):
         """Continue from the saved state when another runner has advanced this run."""

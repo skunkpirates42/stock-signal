@@ -415,7 +415,12 @@ def _saved(runner):
 
 def test_two_runners_on_one_run_keep_one_portfolio(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "WARMUP_BARS", 1)
-    batches = [{"AAA": value} for value in session_bars("2026-06-10")[:8]]
+    # The third price reaches the target, so the first runner closes a trade.
+    prices = [100, 100, 125, 125, 125, 126, 127, 128]
+    batches = [
+        {"AAA": bar(value["timestamp"], close=price)}
+        for value, price in zip(session_bars("2026-06-10"), prices, strict=False)
+    ]
     alone = _runner(tmp_path / "alone.db")
     for batch in batches:
         alone.process_completed_batch(batch)
@@ -424,6 +429,7 @@ def test_two_runners_on_one_run_keep_one_portfolio(tmp_path, monkeypatch):
     second = _runner(tmp_path / "shared.db", first.run_id)
     for batch in batches[:4]:
         first.process_completed_batch(batch)
+    assert first.artifact()["variants"]["baseline"]["capital"] > config.STARTING_CAPITAL
     assert second.artifact() == first.artifact()
     assert second.process_completed_batch(batches[3])["duplicate"]
     for batch in batches[4:]:
@@ -467,3 +473,45 @@ def test_batch_stopped_with_ctrl_c_can_be_retried(tmp_path, monkeypatch):
     for batch in batches[1:]:
         assert runner.process_completed_batch(batch)["processed"]
     assert _saved(runner) == _saved(alone)
+
+
+def test_artifact_stopped_with_ctrl_c_does_not_lose_the_portfolio(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "WARMUP_BARS", 1)
+    batches = [{"AAA": value} for value in session_bars("2026-06-10")[:6]]
+    alone = _runner(tmp_path / "alone.db")
+    for batch in batches:
+        alone.process_completed_batch(batch)
+    first = _runner(tmp_path / "shared.db")
+    second = _runner(tmp_path / "shared.db", first.run_id)
+    for batch in batches[:4]:
+        first.process_completed_batch(batch)
+
+    def stop(**_kwargs):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr("research.shadow.PaperBroker", stop)
+        with pytest.raises(KeyboardInterrupt):
+            second.artifact()
+    for batch in batches[4:]:
+        second.process_completed_batch(batch)
+    assert _saved(second) == _saved(alone)
+
+
+def test_history_stopped_with_ctrl_c_can_be_loaded_again(tmp_path):
+    # One session is shorter than the window, so a bar loaded twice would show.
+    history = {"AAA": session_bars("2026-06-09")}
+    loaded = _runner(tmp_path / "alone.db")
+    loaded.initialize_history(history, completed_sessions=["2026-06-09"])
+    runner = _runner(tmp_path / "stopped.db")
+    save = runner._save
+
+    def stop(_conn):
+        raise KeyboardInterrupt
+
+    runner._save = stop
+    with pytest.raises(KeyboardInterrupt):
+        runner.initialize_history(history, completed_sessions=["2026-06-09"])
+    runner._save = save
+    runner.initialize_history(history, completed_sessions=["2026-06-09"])
+    assert _saved(runner) == _saved(loaded)
