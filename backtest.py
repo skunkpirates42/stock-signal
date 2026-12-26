@@ -25,7 +25,7 @@ from db.logger import (
     start_run,
 )
 from live.trader import MAX_ENTRY_DELAY, LiveTrader
-from trades.executor import PaperBroker
+from trades.executor import FillPolicy, PaperBroker
 
 
 def normalize_bars(df):
@@ -41,6 +41,12 @@ def normalize_bars(df):
     df = df.drop_duplicates("timestamp").sort_values("timestamp").reset_index(drop=True)
     import numpy as np
 
+    # A dataset made from CSV holds its numbers as text; the checks and the replay need numbers.
+    for column in required[1:]:
+        if not pd.api.types.is_numeric_dtype(df[column]):
+            # Whole numbers stay whole, so the dataset hash equals that of the same numbers.
+            whole = pd.api.types.is_integer_dtype(pd.to_numeric(df[column]))
+            df[column] = df[column].astype(int if whole else float)
     values = df[required[1:]].to_numpy(dtype=float)
     if (
         not np.isfinite(values).all()
@@ -63,7 +69,12 @@ def check_replayable(bars):
         raise ValueError("Dataset has no symbols")
     gaps = []
     for symbol, df in sorted(bars.items()):
-        times = normalize_bars(df).timestamp
+        if df.empty:
+            raise ValueError(f"{symbol} has no bars")
+        try:
+            times = normalize_bars(df).timestamp
+        except ValueError as exc:
+            raise ValueError(f"{symbol}: {exc}") from exc
         if times.empty:
             first = pd.to_datetime(df["timestamp"], utc=True).min()
             raise ValueError(
@@ -472,17 +483,31 @@ def result_notes(result):
         notes = ["Costs: none modeled; P&L is before any trading cost."]
     # Mirrors the entry rule in LiveTrader.process_batch: decide on a full window, then fill
     # at a bar of the same session that opens in time and is not the session's last.
-    step, idle = pd.Timedelta(minutes=5), []
+    step, idle, unaffordable = pd.Timedelta(minutes=5), [], []
+    traded = {t["ticker"] for t in result["trades"]}
+    # Entries are sized from realized equity, so this is the most that one ever could spend.
+    budget = settings["POSITION_PCT"] * max(p["equity"] for p in result["metrics"]["equity"])
+    costs = FillPolicy(*(settings[k] for k in ("SPREAD_BPS", "SLIPPAGE_BPS", "FEE_PER_SHARE")))
     start = result["manifest"].get("evaluation_start")
     for symbol, rows in sorted(result["dataset"].items()):
-        times = [utc(r["timestamp"]) for r in rows[config.WARMUP_BARS - 1 :]]
+        usable = [(utc(r["timestamp"]), r["open"]) for r in rows[config.WARMUP_BARS - 1 :]]
         if start:
-            times = [t for t in times if t >= utc(start)]
-        if not any(
-            fill - (decided + step) <= MAX_ENTRY_DELAY and fill + step < session_bounds(decided)[1]
-            for decided, fill in zip(times, times[1:])
-        ):
+            usable = [bar for bar in usable if bar[0] >= utc(start)]
+        prices = [
+            price + costs.cost(price, 1)
+            for (decided, _), (fill, price) in zip(usable, usable[1:])
+            if fill - (decided + step) <= MAX_ENTRY_DELAY
+            and fill + step < session_bounds(decided)[1]
+        ]
+        if not prices:
             idle.append(symbol)
+        elif symbol not in traded and min(prices) > budget:
+            unaffordable.append(symbol)
+    if unaffordable:
+        notes.append(
+            f"No trade was possible in {', '.join(unaffordable)}: one share costs more than "
+            f"a position may, which is {settings['POSITION_PCT']:.0%} of capital."
+        )
     if idle:
         notes.append(
             f"No trade was possible in {', '.join(idle)}: an entry needs {config.WARMUP_BARS} "

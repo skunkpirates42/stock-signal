@@ -201,3 +201,60 @@ def test_result_without_costs_does_not_claim_modeled_costs(
         (line,) = [line for line in text.splitlines() if line.startswith("Costs")]
         assert ("modeled, not measured" in line) == modeled
         assert ("before any trading cost" in line) != modeled
+
+
+def test_numbers_saved_as_text_replay_like_numbers(tmp_path, monkeypatch):
+    # csv.DictReader gives every value as text, which crashed the command.
+    bars = {"SPY": json.loads(FIXTURE.read_text())["SPY"]}
+    text = {"SPY": [{k: str(v) for k, v in row.items()} for row in bars["SPY"]]}
+    trades, hashes = [], set()
+    for name, data in (("numbers", bars), ("text", text)):
+        dataset = tmp_path / f"{name}.json"
+        dataset.write_text(json.dumps(data))
+        out = tmp_path / name
+        run_command(
+            monkeypatch, "--dataset", dataset, "--output", out, "--db", tmp_path / f"{name}.db"
+        )
+        saved = json.loads((out / "trades.json").read_text())
+        trades.append([(t["entry_at"], t["shares"], t["exit_at"], t["pnl"]) for t in saved])
+        assert json.loads((out / "bars.json").read_text()) == bars
+        hashes.add(json.loads((out / "manifest.json").read_text())["dataset_sha256"])
+    assert len(hashes) == 1
+    assert trades[0] and trades[0] == trades[1]
+
+
+@pytest.mark.parametrize("broken", ["empty", "null close"])
+def test_refused_dataset_names_the_symbol_at_fault(tmp_path, monkeypatch, capsys, broken):
+    bars = json.loads(FIXTURE.read_text())
+    if broken == "empty":
+        bars["QQQ"] = []
+    else:
+        bars["QQQ"][70]["close"] = None
+    dataset = tmp_path / "input.json"
+    dataset.write_text(json.dumps(bars))
+    with pytest.raises(SystemExit):
+        run_command(
+            monkeypatch, "--dataset", dataset, "--output", tmp_path / "out", "--db", tmp_path / "db"
+        )
+    error = capsys.readouterr().err
+    assert "QQQ" in error
+    # A symbol without bars is not a file with the wrong columns.
+    assert "columns" not in error
+
+
+def test_share_price_above_the_position_size_is_named(tmp_path, monkeypatch, capsys):
+    bars = json.loads(FIXTURE.read_text())
+    prices = ("open", "high", "low", "close")
+    bars["BRK.A"] = [{**r, **{k: r[k] * 100 for k in prices}} for r in bars["SPY"]]
+    bars["BRK.A"][0].update(open=5000, low=5000)  # affordable only before any entry can happen
+    bars["FLAT"] = [{**r, **dict.fromkeys(prices, 100)} for r in bars["SPY"]]  # never a signal
+    dataset = tmp_path / "input.json"
+    dataset.write_text(json.dumps(bars))
+    out = tmp_path / "out"
+    run_command(monkeypatch, "--dataset", dataset, "--output", out, "--db", tmp_path / "replay.db")
+    traded = {t["ticker"] for t in json.loads((out / "trades.json").read_text())}
+    assert traded == {"AAA", "QQQ", "SPY"}
+    for text in (capsys.readouterr().out, (out / "report.txt").read_text()):
+        (line,) = [line for line in text.splitlines() if "BRK.A" in line]
+        assert "one share" in line
+        assert not any(name in line for name in [*traded, "FLAT"])
