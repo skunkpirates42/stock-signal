@@ -19,7 +19,7 @@ def provider(monkeypatch):
         "is_open": True,
         "trades": {"SPY": {"p": 105, "t": "2026-01-02T15:00:00Z"}},
     }
-    provider = Mock(silent=False, asked=threading.Event())
+    provider = Mock(silent=False, asked=threading.Event(), released=released)
 
     def answer(*_, **__):
         if provider.silent:
@@ -40,7 +40,7 @@ def ask_twice(provider, ask):
     started = time.monotonic()
     answer = ask()
     # The web app gives up after five seconds; until then the request keeps a server thread.
-    assert time.monotonic() - started < 4
+    assert time.monotonic() - started < 5
     return answer
 
 
@@ -62,3 +62,12 @@ def test_second_request_gets_the_last_market_status_with_its_age(provider):
 
 def test_market_status_is_unknown_while_the_first_answer_is_missing(provider):
     assert ask_twice(provider, MarketStatus().get)["market_open"] is None
+
+
+def test_second_request_waits_for_a_slow_provider_that_answers(provider):
+    provider.silent = True
+    prices = PositionPrices()
+    threading.Thread(target=prices.get, args=(["SPY"],), daemon=True).start()
+    assert provider.asked.wait(5)
+    threading.Timer(1.5, provider.released.set).start()
+    assert prices.get(["SPY"])["prices"]["SPY"]["price"] == 105

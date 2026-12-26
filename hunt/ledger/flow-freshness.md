@@ -8,7 +8,7 @@
 - A silence that starts less than about six minutes before the close is not reported.
 - The heartbeat alone never says anything about market data; `latest data` in the details is the time of the last batch.
 - `unresolved` also covers a position that the flatten policy should have closed in an earlier session (engine off, or policy changed later). It lasts until the exit in the next session.
-- `dashboard/prices.py` lets one request at a time ask the provider. Others wait one second, then get the last answer with its old times, or "unavailable". A hanging name lookup therefore holds at most one server thread each for prices and for the clock; waitress has four.
+- `dashboard/prices.py` lets one request at a time ask the provider. Others wait 3.5 seconds (longer than the provider's timeout, shorter than the web app's limit), then get the last answer with its old times, or "unavailable". A hanging name lookup therefore holds at most one server thread each for prices and for the clock; waitress has four. During such a hang `/positions` may show the last price without "Price service unavailable" until its trade is 60 seconds old, as after any provider error that Flask answers with 200.
 
 ## For other areas
 

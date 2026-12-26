@@ -15,7 +15,8 @@ CLOCK_TOLERANCE = timedelta(seconds=5)
 
 # `timeout` does not cover a name lookup, which can hang for much longer. Requests that queued
 # behind it would hold every server thread, and /api/status could not answer any more.
-WAIT_FOR_OTHER_REQUEST_SECONDS = 1
+# Longer than `timeout`, so a slow answer still reaches them; shorter than the web app's 5 seconds.
+WAIT_FOR_OTHER_REQUEST_SECONDS = 3.5
 
 
 def _now():
