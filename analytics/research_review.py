@@ -375,14 +375,72 @@ def marked_metrics(trades, bars, start, end, capital=100000, cashflows=()):
     }
 
 
-def _marked_net_by_ticker(trades, bars, start, end, capital):
-    """Net contribution of each traded ticker, with its open position valued at the last mark."""
+def _cashflow_ticker(flow):
+    """Return a posting's explicit ticker, or None when its evidence is insufficient."""
+    payload = flow.get("payload_json")
+    if isinstance(payload, str):
+        try:
+            payload = json.loads(payload)
+        except (TypeError, ValueError):
+            return None
+    if not isinstance(payload, dict):
+        payload = {}
+    identities = [
+        value
+        for value in (
+            flow.get("ticker"),
+            flow.get("symbol"),
+            payload.get("ticker"),
+            payload.get("symbol"),
+        )
+        if value not in (None, "")
+    ]
+    if not identities or len({str(value) for value in identities}) != 1:
+        return None
+    return str(identities[0])
+
+
+def _cashflows_by_ticker(cashflows):
+    """Group deduplicated, attributable postings without assigning unknown flows."""
+    by_ticker = {}
+    seen = set()
+    attributable = True
+    for flow in cashflows:
+        logical_key = flow.get("logical_key")
+        if logical_key is not None:
+            if logical_key in seen:
+                continue
+            seen.add(logical_key)
+        if flow.get("unavailable_reason"):
+            attributable = False
+            continue
+        ticker = _cashflow_ticker(flow)
+        if ticker is None:
+            attributable = False
+            continue
+        by_ticker.setdefault(ticker, []).append(flow)
+    return by_ticker, attributable
+
+
+def _marked_net_by_ticker(trades, bars, start, end, capital, cashflows=()):
+    """Ticker contributions using the same marks and cash-flow timeline as total equity."""
     by_ticker = {}
     for trade in trades:
         by_ticker.setdefault(trade["ticker"], []).append(trade)
+    cashflows_by_ticker, attributable = _cashflows_by_ticker(cashflows)
+    if not attributable:
+        return None
+    tickers = set(by_ticker) | set(cashflows_by_ticker)
     return {
-        ticker: marked_metrics(rows, {ticker: bars[ticker]}, start, end, capital)["marked_net_pnl"]
-        for ticker, rows in by_ticker.items()
+        ticker: marked_metrics(
+            by_ticker.get(ticker, ()),
+            bars,
+            start,
+            end,
+            capital,
+            cashflows_by_ticker.get(ticker, ()),
+        )["marked_net_pnl"]
+        for ticker in sorted(tickers)
     }
 
 
@@ -636,6 +694,7 @@ def review(root, *, min_sessions=60):
             row["window"]["start"],
             row["window"]["end"],
             manifest["settings"]["STARTING_CAPITAL"],
+            cashflows,
         )
         # Summed per ticker, as the shares are: over single trades, wins and losses that cancel
         # within a ticker would make even a lone ticker look like a small part of the closed P&L.
@@ -711,7 +770,9 @@ def review(root, *, min_sessions=60):
                         default=0,
                     ),
                     "without_best_ticker": marked["marked_net_pnl"]
-                    - max(marked_by_ticker.values(), default=0),
+                    - max(marked_by_ticker.values(), default=0)
+                    if marked_by_ticker is not None
+                    else None,
                 },
             }
         )

@@ -8,7 +8,7 @@ import pandas as pd
 import pytest
 
 import config
-from analytics.research_review import marked_metrics, review
+from analytics.research_review import _marked_net_by_ticker, marked_metrics, review
 from data.sessions import session_bounds
 from research import run_comparison
 
@@ -238,6 +238,63 @@ def test_result_without_the_best_ticker_leaves_out_its_open_position(tmp_path, m
         others = sum(total for ticker, total in totals.items() if ticker != best)
         assert row["removal"]["without_best_ticker"] == pytest.approx(others, abs=0.01)
     assert open_gains
+
+
+def test_ticker_removal_includes_attributable_cashflows_on_mark_timeline():
+    start, end = "2026-06-09T13:30Z", "2026-06-09T13:35Z"
+    trades = [{"ticker": "ONE", "direction": "LONG", "entry_at": start, "entry": 100, "shares": 1}]
+    bars = {"ONE": [{"timestamp": start, "close": 110}]}
+    cashflows = [
+        {
+            "logical_key": "dividend-1",
+            "occurred_at": end,
+            "receivable_delta": 2,
+            "payload_json": json.dumps({"symbol": "ONE"}),
+        }
+    ]
+
+    total = marked_metrics(trades, bars, start, end, 100000, cashflows)["marked_net_pnl"]
+    by_ticker = _marked_net_by_ticker(trades, bars, start, end, 100000, cashflows)
+
+    assert total == pytest.approx(12)
+    assert total - max(by_ticker.values()) == pytest.approx(0)
+
+
+def test_ticker_removal_is_unavailable_for_unattributed_cashflow():
+    start, end = "2026-06-09T13:30Z", "2026-06-09T13:35Z"
+    trades = [{"ticker": "ONE", "direction": "LONG", "entry_at": start, "entry": 100, "shares": 1}]
+    bars = {"ONE": [{"timestamp": start, "close": 110}]}
+    cashflows = [{"logical_key": "dividend-1", "occurred_at": end, "receivable_delta": 2}]
+
+    assert _marked_net_by_ticker(trades, bars, start, end, 100000, cashflows) is None
+
+
+def test_ticker_contribution_uses_portfolio_timeline_and_keeps_flow_only_ticker():
+    start, end = "2026-06-09T13:30Z", "2026-06-09T13:40Z"
+    trades = [{"ticker": "ONE", "direction": "LONG", "entry_at": start, "entry": 100, "shares": 1}]
+    bars = {
+        "ONE": [{"timestamp": start, "close": 110}],
+        "OTHER": [{"timestamp": "2026-06-09T13:35Z", "close": 50}],
+    }
+    cashflows = [
+        {
+            "logical_key": "dividend-1",
+            "occurred_at": end,
+            "receivable_delta": 2,
+            "payload_json": json.dumps({"symbol": "ONE"}),
+        },
+        {
+            "logical_key": "adjustment-1",
+            "occurred_at": end,
+            "cash_delta": 3,
+            "payload_json": json.dumps({"ticker": "FLOW_ONLY"}),
+        },
+    ]
+
+    by_ticker = _marked_net_by_ticker(trades, bars, start, end, 100000, cashflows)
+
+    assert by_ticker["ONE"] == pytest.approx(12)
+    assert by_ticker["FLOW_ONLY"] == pytest.approx(3)
 
 
 def test_review_stopped_by_a_full_disk_can_be_repeated(tmp_path):
