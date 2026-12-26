@@ -46,7 +46,7 @@ BARS_PER_SESSION = 78
 # An entry is executable only this long after the bar that decided it.
 MAX_ENTRY_DELAY = pd.Timedelta(minutes=5)
 
-# Once failed requests took this long, a batch asks REST for no further symbol: stop checks
+# Once failed requests took this long, a batch or the start asks REST for no further symbol: stop checks
 # and decisions wait for these requests, and an unanswered one alone takes 10 seconds.
 FAILED_FILL_SECONDS = 10
 
@@ -151,14 +151,41 @@ class LiveTrader:
         return broker
 
     def seed(self):
-        for s in self.symbols:
-            records = self._completed_history(s)
+        """Load the history. A symbol whose request fails is filled with its first live bar."""
+        failed = None
+        lost = 0.0
+        # Open positions first: a stop may have been touched while the engine was off.
+        for s in sorted(self.symbols, key=lambda s: (not self.broker.has_open(s), s)):
+            if lost >= FAILED_FILL_SECONDS:
+                self.incomplete.add(s)
+                continue
+            started = time.monotonic()
+            try:
+                records = self._completed_history(s)
+            except Exception as exc:
+                failed = exc
+                lost += time.monotonic() - started
+                self.incomplete.add(s)
+                self._log_unfilled(s)
+                continue
             self._exit_on_missed_bars(s, records)
             self.windows[s] = deque(records, maxlen=self.window_size)
             if records:
                 self.last_closed[s] = records[-1]["timestamp"]
+        if failed and self.incomplete.issuperset(self.symbols):
+            raise failed  # nothing works: say so instead of starting without any history
         self.seeded = True
         self.unfilled_gaps = set(self.symbols)
+
+    def _log_unfilled(self, symbol):
+        log_event(
+            logger,
+            "bar_gap_unfilled",
+            logging.WARNING,
+            exc_info=True,
+            scope=self.scope,
+            ticker=symbol,
+        )
 
     def _completed_history(self, symbol):
         cutoff = utc(datetime.now(timezone.utc)) - pd.Timedelta(seconds=config.BAR_LATENESS_SECONDS)
@@ -224,14 +251,7 @@ class LiveTrader:
         try:
             history = self._completed_history(symbol)
         except Exception:
-            log_event(
-                logger,
-                "bar_gap_unfilled",
-                logging.WARNING,
-                exc_info=True,
-                scope=self.scope,
-                ticker=symbol,
-            )
+            self._log_unfilled(symbol)
             return False
         self.unfilled_gaps.discard(symbol)
         window = self.windows[symbol]
@@ -303,7 +323,20 @@ class LiveTrader:
         if kind in ("open", "close"):
             self._log_position_event(kind, payload)
         if self.on_event:
-            self.on_event(kind, payload)
+            try:
+                self.on_event(kind, payload)
+            except Exception:
+                # Console output and alerts only report. Without a terminal every print fails,
+                # and that must not stop the other symbols' exits or the order of this signal.
+                log_event(
+                    logger,
+                    "event_not_shown",
+                    logging.WARNING,
+                    exc_info=True,
+                    scope=self.scope,
+                    kind=kind,
+                    ticker=payload.get("ticker"),
+                )
 
     def _log_position_event(self, kind, payload):
         fields = dict(

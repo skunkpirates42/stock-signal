@@ -26,6 +26,10 @@ logger = logging.getLogger("run_live")
 
 
 def on_event(kind: str, payload) -> None:
+    # Fire a native desktop notification (best-effort; no-op off macOS or on error). First,
+    # because printing fails once the terminal is gone, and then only the banner is left.
+    notify_event(kind, payload)
+
     # flush=True so output appears immediately when piped/redirected (e.g. `| tee live.log`).
     if kind == "signal":
         s = payload
@@ -49,9 +53,6 @@ def on_event(kind: str, payload) -> None:
             f"pnl={t['pnl']:+.2f} bars={t['bars_held']}",
             flush=True,
         )
-
-    # Fire a native desktop notification (best-effort; no-op off macOS or on error).
-    notify_event(kind, payload)
 
 
 def _stop_on_terminate(*_) -> None:
@@ -110,6 +111,8 @@ def main() -> None:
 
     print(f"Seeding {len(config.WATCHLIST)} watchlist windows from REST history...")
     trader.seed()
+    if trader.incomplete:
+        print(f"No history yet for {', '.join(sorted(trader.incomplete))}; asking again later.")
     print("Seeded. Subscribing to 1-min IEX bars, aggregating to 5-min. Ctrl-C to stop.\n")
 
     worker = TradingWorker(trader)
