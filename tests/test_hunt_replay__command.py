@@ -420,3 +420,21 @@ def test_dataset_saved_newest_first_with_repeated_bars_gives_the_same_result(tmp
         results.append((manifest["dataset_sha256"], metrics))
     assert results[0] == results[1]
     assert results[0][1]["n_closed"] > 0
+
+
+@pytest.mark.parametrize("policy,held_overnight", [("overnight", True), ("flatten", False)])
+def test_report_describes_the_session_policy_that_was_replayed(
+    tmp_path, monkeypatch, policy, held_overnight
+):
+    monkeypatch.setattr(backtest.config, "SESSION_POLICY", policy)
+    out = tmp_path / "out"
+    run_command(monkeypatch, "--dataset", FIXTURE, "--output", out, "--db", tmp_path / "replay.db")
+    trades = [t for t in json.loads((out / "trades.json").read_text()) if t["exit_at"]]
+    assert any(t["entry_at"][:10] < t["exit_at"][:10] for t in trades) == held_overnight
+    (line,) = [
+        line
+        for line in (out / "report.txt").read_text().splitlines()
+        if line.startswith("Session exits")
+    ]
+    assert ("none" in line) == held_overnight
+    assert ("before session end" in line) != held_overnight

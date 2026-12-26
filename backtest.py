@@ -532,6 +532,10 @@ def _result_files(result):
     def pretty(key):
         return json.dumps(result[key], indent=2, sort_keys=True, allow_nan=False) + "\n"
 
+    if result["manifest"]["session_policy"] == "flatten":
+        session_exits = "observed close before session end, otherwise pending next executable close"
+    else:
+        session_exits = "none; positions are held overnight until their stop or target"
     report = (
         format_report(result["metrics"])
         + "\n\n"
@@ -540,7 +544,7 @@ def _result_files(result):
         + f"{result['accounting']['postings']} postings; unavailable inputs {result['accounting']['unavailable_count']}.\n"
         + "Entry fill policy: next observed five-minute open; signal levels retained; crossed levels reject entry.\n"
         + "Exit policy: touching bar stop/target level or gap open; stop wins ties, including gaps.\n"
-        + "Session exits: observed close before session end, otherwise pending next executable close.\n"
+        + f"Session exits: {session_exits}.\n"
         + "\n".join(result_notes(result))
         + "\n"
         + f"Feed: {result['manifest']['feed']}. Dataset: {result['manifest']['dataset_sha256']}\n"
