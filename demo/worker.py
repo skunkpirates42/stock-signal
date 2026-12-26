@@ -577,8 +577,8 @@ def main(argv: Optional[List[str]] = None) -> int:
             outcome = worker.run_once()
         except (OSError, sqlite3.OperationalError) as exc:
             # A full disk or a locked job database often passes. A worker that ended here would
-            # leave every later run waiting. Nothing is lost: an unsettled run is recovered once
-            # its lease lapses.
+            # leave every later run waiting. An unsettled run is recovered once its lease
+            # lapses.
             if args.once:
                 raise
             if not failing:
