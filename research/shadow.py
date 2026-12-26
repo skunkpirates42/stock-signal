@@ -26,8 +26,9 @@ from trades.executor import FillPolicy, PaperBroker
 from trades.tracker import check_exit
 
 VARIANTS = ("baseline", "rvol")
-# Secrets, and settings of the dashboard, the alerts, the LLM text and the live broker. No shadow
-# decision or fill reads them, so a run may resume after they change.
+# Parts of the names of secrets and of settings that only the dashboard, the alerts, the LLM text,
+# the live broker or the replay use. No shadow decision or fill reads them, so a run may resume
+# after they change.
 UNUSED_SETTINGS = (
     "KEY",
     "SECRET",
@@ -38,6 +39,9 @@ UNUSED_SETTINGS = (
     "URL",
     "DASHBOARD",
     "ALERT",
+    "ORDER_",
+    "BACKTEST_",
+    "ACCOUNT_",
 )
 
 

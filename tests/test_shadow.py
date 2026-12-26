@@ -307,7 +307,13 @@ def test_restart_rejects_config_change_and_future_events_do_not_change_prior_can
 
 @pytest.mark.parametrize(
     "name,value",
-    [("LLM_MODEL", "other"), ("GROQ_MODEL", "other"), ("DASHBOARD_PORT", 8123)],
+    [
+        ("LLM_MODEL", "other"),
+        ("DASHBOARD_PORT", 8123),
+        ("ALERT_SOUND", ""),
+        ("BACKTEST_BARS", 500),
+        ("ACCOUNT_NAMESPACE", "other"),
+    ],
 )
 def test_run_resumes_after_a_setting_that_no_shadow_decision_reads_has_changed(
     tmp_path, monkeypatch, name, value
@@ -318,13 +324,14 @@ def test_run_resumes_after_a_setting_that_no_shadow_decision_reads_has_changed(
 
 
 @pytest.mark.parametrize(
-    "name", ["SPREAD_BPS", "SLIPPAGE_BPS", "FEE_PER_SHARE", "CONFIDENCE_THRESHOLD", "WARMUP_BARS"]
+    "name,value",
+    [("SESSION_POLICY", "flatten"), ("SPREAD_BPS", 7.0), ("ATR_STOP_MULT", 9.0), ("MIN_RR", 9.0)],
 )
 def test_run_refuses_a_changed_setting_that_its_decisions_or_fills_read(
-    tmp_path, monkeypatch, name
+    tmp_path, monkeypatch, name, value
 ):
     runner = _runner(tmp_path / "shadow.db")
-    monkeypatch.setattr(config, name, getattr(config, name) + 1)
+    monkeypatch.setattr(config, name, value)
     with pytest.raises(ValueError, match="frozen shadow"):
         _runner(tmp_path / "shadow.db", runner.run_id)
 
