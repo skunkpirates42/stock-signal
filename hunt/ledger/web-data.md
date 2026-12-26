@@ -2,7 +2,6 @@
 
 ## Remaining gaps
 
-- G2 On a very small screen (640x320 for a label in the middle, 320x256 more often) a metric explanation with no room above, below or beside its label still starts above the screen edge. Moving it over the label would swallow taps, so `MetricTerm.tsx` (web-views) would need a scrolling panel first.
 
 ## Worth knowing
 
@@ -14,6 +13,8 @@
 
 ## For other areas
 
+- H5 -> web-views: on `/signals`, press "Explain with AI", then click another page, or apply a filter, while the provider is still answering. Expected: the page or list opens at once. Actual: nothing happens until the explanation is there; with a provider that took 20 seconds, Positions opened after 20.6 s and the filter answered after 20.6 s. The page allows 60 seconds. `SignalReasoning.tsx` awaits the request inside `startTransition`, and React holds every other transition, so also every navigation, until that one ends. With a plain `useState` flag instead of `useTransition` the same clicks took 0.2 and 0.3 s (built app in Chromium, invented journal, stubbed answer; the change was tried in a copy, not committed). The refresh every 15 seconds still waits with that change, because Next runs it after a pending server action.
+- H6 -> web-views: a metric explanation 280 wide and 242 high, for a label at top 150, bottom 170, left 200, right 440 on a 640x320 screen (400% zoom is similar). Expected: all of the text can be read. Actual: `toggletipPosition` gives top -92, so the first 92 pixels are cut off. There is no room above, below or beside, and a panel over the label would swallow taps, so `MetricTerm.tsx` needs a panel that scrolls; then `toggletip.ts` can limit its height. This was G2.
 
 ## Decisions for the owner
 
@@ -46,9 +47,13 @@
 - Two running workers of two accounts can switch the default on `/positions` if one beat comes over 30 seconds late: needs two engines on one journal, and a choice by the user is kept.
 - `formatCurrency` shows "-$0.00" for less than half a cent: P&L is stored in cents.
 - `/?from=2026-07-01&to=2026-06-01` shows an empty period instead of an error: the figures say 0 closed and the dates stay visible in the form.
+- While the web server is down, the refresh replaces the Overview, `/signals` and `/runs` with the browser's own error page until a reload, seen again in Chromium: rejected by flow-freshness in r3, because it says plainly that nothing is current. `/positions` stays and recovers.
+- Back, a filter, or leaving and returning while a slow refresh is still running could stop the refresh for good or keep the old list: in Chromium with answers after 4 seconds, all four orders of clicks showed the newest signals and kept refreshing.
+- A trade without a direction would make `/positions` unreadable: only a hand-made row in `test_correctness.py` has none.
 
 ## Rounds
 
 - r1 2026-12-25: fixed 6, parked 0, handed over 3, dropped 4. Stopped at the limit of 6, with G1 left. Not checked: the pages in a browser, a real Alpaca answer, the engine running next to the web app.
 - r2 2026-12-25: fixed 1, parked 0, handed over 1, dropped 3. One owner decision. Went through each fix of r1 and of the flows for the same assumption: fields dropped by a reader, old accounts and engines in the journal, sources other than live and replay, texts under a date filter, clocks, and empty against missing values. The two findings ran against the real Flask app on an invented journal. Not checked: the pages in a browser, a real Alpaca answer.
 - r3 2026-12-26: fixed 2, parked 0, handed over 0, dropped 1. 22 journals written by the real loggers and brokers (Alpaca behind the fake client of the tests) went through the real Flask app into the Overview, Signals, Positions and status components, and the shown text was compared with the journal; 20 addresses with odd filters and 6 failing or stale answers went through the built app in Chromium. Not checked: a real Alpaca answer, the engine running next to the web app, Firefox and Safari.
+- r4 2026-12-26: fixed 0, parked 0, handed over 2, dropped 3. No bug confirmed inside this area; no code changed. Lens: failures. In Chromium with the built app and the real API on an invented journal: a slow explanation next to clicks and refreshes, a slow API next to Back and filters, the web server killed and restarted, and stopped for 27 seconds and continued (the status line and `/positions` said so, and both recovered). The broker, engine and journal tests ran with a hook that asked the real API after journal commits, as if the process had died there: 937 different answers, all accepted by the readers except the hand-made row above. `test_demo_worker.py` did not finish under that hook within 100 seconds, so its states are missing. Not checked: a real provider or Alpaca answer, a disk that is really full, real computer sleep, Firefox and Safari.
