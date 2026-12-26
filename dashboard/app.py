@@ -8,6 +8,8 @@ numbers match report.py exactly.
 Run:  python3 run_dashboard.py   (then open http://127.0.0.1:8000)
 """
 
+import functools
+import logging
 import os
 import sqlite3
 from contextlib import closing
@@ -41,6 +43,8 @@ from demo.read_service import (
 from demo.replay_catalog import ReplayRequestRejected, replay_catalog
 from signals.llm_synthesis import signal_from_row, synthesize
 from trades.alpaca_broker import TERMINAL_ORDER_STATES
+
+logger = logging.getLogger(__name__)
 
 MAX_RUN_REQUEST_BYTES = 4096
 ALERTS_PER_KIND = 80
@@ -77,7 +81,17 @@ def create_app(
     )
     init_db(app.config["DB_PATH"])
     demo = DemoReadService(app.config["DEMO_DB_PATH"], owner_id=app.config["DEMO_OWNER_ID"])
-    jobs = JobStore(app.config["DEMO_JOB_DB_PATH"])
+
+    @functools.cache  # an error is not kept, so the next request tries again
+    def jobs() -> JobStore:
+        return JobStore(app.config["DEMO_JOB_DB_PATH"])
+
+    try:
+        jobs()
+    except sqlite3.OperationalError as exc:
+        # A full disk, for example. Only the replay pages need this store; the positions must stay
+        # visible, and start-live.sh stops the engine when the dashboard does not start.
+        logger.error("Job database unavailable, replay runs cannot be shown: %s", exc)
 
     prices = PositionPrices()
     market = MarketStatus()
@@ -462,7 +476,7 @@ def create_app(
         if body is None:
             return _demo_error(400, "invalid_request", "Run request body is not valid JSON.")
         try:
-            job_id, _ = jobs.submit(app.config["DEMO_OWNER_ID"], body)
+            job_id, _ = jobs().submit(app.config["DEMO_OWNER_ID"], body)
         except ReplayRequestRejected as exc:
             return _demo_error(400, exc.code, str(exc))
         except IdempotencyConflict as exc:
@@ -471,7 +485,7 @@ def create_app(
             if not _is_lock_timeout(exc):
                 raise
             return _demo_error(503, "job_store_busy", "The job store is busy; try again.")
-        response = _demo_run_json(lambda: jobs.job_detail(app.config["DEMO_OWNER_ID"], job_id))
+        response = _demo_run_json(lambda: jobs().job_detail(app.config["DEMO_OWNER_ID"], job_id))
         if response.status_code == 200:
             response.status_code = 202
             response.headers["Location"] = "/api/demo/v1/runs/" + job_id
@@ -480,7 +494,7 @@ def create_app(
     @app.route("/api/demo/v1/runs")
     def api_demo_runs():
         return _demo_run_json(
-            lambda: jobs.list_jobs(
+            lambda: jobs().list_jobs(
                 app.config["DEMO_OWNER_ID"],
                 limit=request.args.get("limit"),
                 cursor=request.args.get("cursor"),
@@ -489,12 +503,12 @@ def create_app(
 
     @app.route("/api/demo/v1/runs/<run_id>")
     def api_demo_run(run_id):
-        return _demo_run_json(lambda: jobs.job_detail(app.config["DEMO_OWNER_ID"], run_id))
+        return _demo_run_json(lambda: jobs().job_detail(app.config["DEMO_OWNER_ID"], run_id))
 
     @app.route("/api/demo/v1/runs/<run_id>/artifacts/<artifact_id>")
     def api_demo_run_artifact(run_id, artifact_id):
         try:
-            artifact = jobs.artifact_content(app.config["DEMO_OWNER_ID"], run_id, artifact_id)
+            artifact = jobs().artifact_content(app.config["DEMO_OWNER_ID"], run_id, artifact_id)
         except DemoNotFound:
             return _demo_error(404, "not_found", "No artifact with this ID for this run.")
         except DemoContentTooLarge:
@@ -517,7 +531,7 @@ def create_app(
             return _demo_error(
                 415, "unsupported_media_type", "Cancel requests must be application/json."
             )
-        return _demo_run_json(lambda: jobs.request_cancel(app.config["DEMO_OWNER_ID"], run_id))
+        return _demo_run_json(lambda: jobs().request_cancel(app.config["DEMO_OWNER_ID"], run_id))
 
     return app
 
