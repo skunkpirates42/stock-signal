@@ -224,7 +224,7 @@ def _saved_v2_bundle(root):
             "variant": row["variant"],
             "marked": {"marked_net_pnl": -5.0},
         }
-        for row in reversed(rows)
+        for row in rows
     ]
     for name, value in files.items():
         path = directory / name
@@ -233,12 +233,39 @@ def _saved_v2_bundle(root):
     return directory
 
 
-def test_saved_check_accepts_a_consistent_bundle_and_refuses_a_changed_amount(tmp_path):
-    directory = _saved_v2_bundle(tmp_path)
-    report = contract.check_saved(directory)
+def test_saved_check_accepts_a_consistent_bundle(tmp_path):
+    report = contract.check_saved(_saved_v2_bundle(tmp_path))
     assert (report["validated_rows"], report["unchanged_files"]) == (8, 27)
 
-    path = directory / "holdout/rvol/metrics.json"
-    path.write_text(json.dumps(dict(json.loads(path.read_text()), total_pnl=1000)))
-    with pytest.raises(ValueError, match="does not match saved per-run values"):
+
+@pytest.mark.parametrize(
+    "name, change, reason",
+    [
+        ("metrics", {"total_pnl": 1000}, "per-run values"),
+        ("diagnostics", {"sessions": 9}, "per-run values"),
+        ("manifest", {"input_dataset_sha256": "b" * 64}, "Dataset identities"),
+        ("manifest", {"window": {"name": "holdout"}}, "window definitions"),
+        ("manifest", {"gate": "baseline"}, "provenance"),
+        (
+            "manifest",
+            {"settings": {"SPREAD_BPS": 5.0, "SLIPPAGE_BPS": 1.0, "FEE_PER_SHARE": 0.0}},
+            "cost policies",
+        ),
+    ],
+)
+def test_saved_check_refuses_a_run_that_differs_from_the_comparison(tmp_path, name, change, reason):
+    directory = _saved_v2_bundle(tmp_path)
+    path = directory / "holdout/rvol" / (name + ".json")
+    path.write_text(json.dumps(dict(json.loads(path.read_text()), **change)))
+    with pytest.raises(ValueError, match=reason):
+        contract.check_saved(directory)
+
+
+def test_saved_check_refuses_a_marked_review_of_other_runs(tmp_path):
+    directory = _saved_v2_bundle(tmp_path)
+    path = directory / "marked-review.json"
+    marked = json.loads(path.read_text())
+    marked[7]["variant"] = "regime"
+    path.write_text(json.dumps(marked))
+    with pytest.raises(ValueError, match="Marked rows"):
         contract.check_saved(directory)
