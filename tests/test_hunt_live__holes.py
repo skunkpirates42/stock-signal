@@ -53,10 +53,10 @@ def running(tmp_path, monkeypatch):
     return trader, rest
 
 
-def open_long(trader):
+def open_long(trader, symbol="AAA"):
     """A long at 100 (stop 98, target 104) that enters on the 14:05 bar."""
-    trader.pending["AAA"] = {
-        "ticker": "AAA",
+    trader.pending[symbol] = {
+        "ticker": symbol,
         "direction": "LONG",
         "entry": 100.0,
         "stop": 98.0,
@@ -64,8 +64,8 @@ def open_long(trader):
         "signal_id": 1,
         "decision_at": "2026-06-10T14:05:00+00:00",
     }
-    trader.process_batch({"AAA": bar("2026-06-10T14:05Z")})
-    assert trader.broker.has_open("AAA")
+    trader.process_batch({s: bar("2026-06-10T14:05Z") for s in trader.symbols})
+    assert trader.broker.has_open(symbol)
 
 
 def journaled_exit(trader):
@@ -188,3 +188,33 @@ def test_hole_that_could_not_be_filled_stays_visible(running):
     rest.down = False
     trader.process_batch({"AAA": bar("2026-06-10T14:20Z")})
     assert reported()[0] == "running"
+
+
+def test_dead_rest_server_delays_a_batch_only_briefly(tmp_path, monkeypatch):
+    # Every request waits out its 10 second limit, as when the network died after connecting.
+    symbols = ["AAA", "BBB", "CCC", "DDD", "EEE", "FFF", "GGG", "HHH"]
+    rest = Rest(monkeypatch, "2026-06-10T13:30Z", 6)
+    trader = LiveTrader(symbols, str(tmp_path / "journal.db"))
+    trader.seed()
+    trader.process_batch({s: bar("2026-06-10T14:00Z") for s in symbols})
+    open_long(trader, "HHH")
+    clock, asked = [0.0], []
+
+    def unanswered(symbol, limit):
+        clock[0] += 10
+        asked.append(symbol)
+        raise ConnectionError("read timed out")
+
+    monkeypatch.setattr("time.monotonic", lambda: clock[0])
+    monkeypatch.setattr("live.trader.get_bars", unanswered)
+    ts = "2026-06-10T14:15Z"
+    trader.process_batch({s: bar(ts) for s in symbols})
+    assert clock[0] <= 20
+    assert asked[0] == "HHH"  # an open position may have a missed stop
+    assert trader.incomplete == set(symbols)
+
+    monkeypatch.setattr("live.trader.get_bars", rest.get)
+    rest.bars |= {t: bar(t) for t in pd.date_range("2026-06-10T14:00Z", ts, freq=STEP)}
+    trader.process_batch({s: bar("2026-06-10T14:20Z") for s in symbols})
+    assert not trader.incomplete
+    assert {len(trader.windows[s]) for s in symbols} == {11}
