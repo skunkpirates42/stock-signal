@@ -71,6 +71,16 @@ def test_catalog_and_research_responses_are_versioned_and_descriptive(tmp_path):
     research = _assert_envelope(client.get("/api/demo/v1/research?limit=1"))
     detail = _assert_envelope(client.get("/api/demo/v1/results/%s" % result_id))
 
+    records = [
+        *strategies["data"],
+        *datasets["data"]["datasets"],
+        *research["data"]["results"],
+        *(detail["data"][name] for name in ("result", "run", "status")),
+        *detail["data"]["artifacts"],
+    ]
+    ArtifactIndex._contract_module().validate(
+        [{"schema_version": 1, "data": record, "warnings": []} for record in records]
+    )
     assert strategies["data"][0]["record_type"] == "strategy"
     assert strategies["data"][0]["editable_fields"] == []
     assert datasets["data"]["datasets"][0]["approved_windows"] == []
@@ -215,3 +225,30 @@ def test_missing_dataset_provenance_is_not_defaulted_to_non_synthetic(tmp_path):
     body = _assert_envelope(client.get("/api/demo/v1/datasets"))
     assert body["data"]["datasets"] == []
     assert any("missing provenance evidence" in warning for warning in body["warnings"])
+
+
+def test_research_pages_list_every_result_once_in_import_order(tmp_path):
+    source = artifact_tree(tmp_path)
+    row = json.loads((source / "comparison.json").read_text())[0]
+    manifest = json.loads((source / "fixture/baseline/manifest.json").read_text())
+    variants = ["baseline", "strength", "rvol", "both", "regime"]
+    _write_json(source / "comparison.json", [dict(row, variant=name) for name in variants])
+    for name in variants:
+        folder = source / "fixture" / name
+        _write_json(folder / "manifest.json", dict(manifest, gate=name))
+        _write_json(folder / "metrics.json", row["metrics"])
+        _write_json(folder / "diagnostics.json", row["diagnostics"])
+    demo_db = tmp_path / "demo-artifacts.db"
+    ArtifactIndex(demo_db).import_directory(source, synthetic=True)
+    client = create_app(
+        db_path=str(tmp_path / "operational.db"), demo_db_path=str(demo_db)
+    ).test_client()
+
+    pages, query = [], ""
+    while query is not None and len(pages) < 5:
+        page = _assert_envelope(client.get("/api/demo/v1/research?limit=2" + query))["data"]
+        pages.append([result["variant"] for result in page["results"]])
+        query = "&cursor=" + page["next_cursor"] if page["next_cursor"] else None
+    assert pages == [["baseline", "strength"], ["rvol", "both"], ["regime"]]
+    # A bookmark from before the index was replaced must not show the first page again.
+    assert client.get("/api/demo/v1/research?cursor=%s" % uuid.uuid4()).status_code == 404

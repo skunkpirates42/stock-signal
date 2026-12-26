@@ -234,6 +234,19 @@ def test_synthetic_label_must_match_explicit_source_evidence(tmp_path):
         ArtifactIndex(tmp_path / "demo.db").import_directory(source, synthetic=False)
 
 
+@pytest.mark.parametrize("synthetic, reason", [(False, "reviewed v2"), (True, "declaration")])
+def test_an_unreviewed_market_comparison_gets_no_label(tmp_path, synthetic, reason):
+    source = artifact_tree(tmp_path)
+    protocol = json.loads((source / "protocol.json").read_text())
+    _write_json(source / "protocol.json", dict(protocol, synthetic=False))
+    db = tmp_path / "demo.db"
+
+    with pytest.raises(ArtifactImportError, match=reason):
+        ArtifactIndex(db).import_directory(source, synthetic=synthetic)
+    with sqlite3.connect(db) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM demo_artifact_results").fetchone()[0] == 0
+
+
 def test_saved_provenance_must_be_backtest_local(tmp_path):
     source = artifact_tree(tmp_path)
     manifest_path = source / "fixture/baseline/manifest.json"

@@ -2,6 +2,7 @@
 
 import copy
 import importlib.util
+import json
 from pathlib import Path
 
 import pytest
@@ -183,3 +184,61 @@ def test_saved_v2_sources_validate_without_changes(scenario):
         "evaluation": "retrospective",
         "accounting": "incomplete",
     }
+
+
+def _saved_v2_bundle(root):
+    """An invented bundle in the shape that the --saved check reads."""
+    source = json.loads((ROOT / "docs/engine-demo/fixtures/synthetic-source.json").read_text())
+    directory, digest = root / "alpaca-iex-2026-base-v2", "a" * 64
+    windows = [
+        {"name": "development", "role": "development", "start": "2026-01-02", "end": "2026-05-01"},
+        {"name": "holdout", "role": "holdout", "start": "2026-05-01", "end": "2026-09-01"},
+    ]
+    metadata = {"feed": "iex", "dataset_file_sha256": digest}
+    rows, files = [], {}
+    for window in windows:
+        for variant in ("baseline", "strength", "rvol", "both"):
+            row = dict(source["comparison"][0], window=window, variant=variant)
+            rows.append(row)
+            folder = window["name"] + "/" + variant
+            files[folder + "/metrics.json"] = row["metrics"]
+            files[folder + "/diagnostics.json"] = row["diagnostics"]
+            files[folder + "/manifest.json"] = dict(
+                source["manifest"],
+                window=window,
+                gate=variant,
+                input_dataset_sha256=digest,
+                dataset_metadata=metadata,
+                settings={"SPREAD_BPS": 2.0, "SLIPPAGE_BPS": 1.0, "FEE_PER_SHARE": 0.0},
+            )
+    files["comparison.json"] = rows
+    files["protocol.json"] = dict(
+        source["protocol"],
+        windows=windows,
+        dataset_metadata=metadata,
+        dataset_file_sha256=digest,
+    )
+    files["marked-review.json"] = [
+        {
+            "window": row["window"]["name"],
+            "variant": row["variant"],
+            "marked": {"marked_net_pnl": -5.0},
+        }
+        for row in reversed(rows)
+    ]
+    for name, value in files.items():
+        path = directory / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(value))
+    return directory
+
+
+def test_saved_check_accepts_a_consistent_bundle_and_refuses_a_changed_amount(tmp_path):
+    directory = _saved_v2_bundle(tmp_path)
+    report = contract.check_saved(directory)
+    assert (report["validated_rows"], report["unchanged_files"]) == (8, 27)
+
+    path = directory / "holdout/rvol/metrics.json"
+    path.write_text(json.dumps(dict(json.loads(path.read_text()), total_pnl=1000)))
+    with pytest.raises(ValueError, match="does not match saved per-run values"):
+        contract.check_saved(directory)
