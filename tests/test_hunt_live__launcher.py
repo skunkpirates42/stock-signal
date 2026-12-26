@@ -21,7 +21,7 @@ case "$*" in
   *run_live.py*)
     trap '$ENGINE_STOP; echo stopped > "$RECORD/stopped"; exit 0' TERM
     echo $$ > "$RECORD/engine"
-    while true; do sleep 0.1; done ;;
+    while [ ! -e "$RECORD/end" ]; do sleep 0.1; done ;;
   *run_dashboard.py*) exec sleep 60 ;;
   *) echo 5059 ;;
 esac
@@ -181,4 +181,19 @@ def test_second_ctrl_c_does_not_cut_off_the_engine_shutdown(launch):
     os.write(launcher.terminal, b"\x03")
     launcher.wait_for_exit()
     assert launcher.stopped.exists()
+    assert launcher.alive() == []
+
+
+@pytest.mark.parametrize(
+    "curl,shown", [("exit 1", b"Started web"), ("exit 0", b"Ctrl-C stops all services")]
+)  # while the launcher waits for the API, and after everything is ready
+def test_engine_that_ends_takes_the_dashboard_down_with_it(launch, tmp_path, curl, shown):
+    # A dashboard that stays up would show the last signals and positions of a dead engine.
+    launcher = launch(curl=curl)
+    launcher.wait_for_output(shown)
+    launcher.wait_for_engine()
+    (tmp_path / "end").touch()
+    launcher.wait_for_output(b"engine exited. Check ")
+    launcher.wait_for_exit()
+    assert launcher.process.returncode == 1
     assert launcher.alive() == []
