@@ -151,29 +151,42 @@ class ShadowRunner:
                     "frozen shadow code, configuration, feed, or registration differs from existing run"
                 )
             self.run_id = run_id
-            state = conn.execute(
-                "SELECT state_json FROM shadow_state WHERE run_id=?", (run_id,)
-            ).fetchone()
-            value = json.loads(state["state_json"]) if state else {}
-            self.windows = {
-                s: deque(value.get("windows", {}).get(s, []), maxlen=self.window_size)
-                for s in self.symbols
+            self._load(self._stored_state(conn))
+
+    def _stored_state(self, conn):
+        row = conn.execute(
+            "SELECT state_json FROM shadow_state WHERE run_id=?", (self.run_id,)
+        ).fetchone()
+        return row["state_json"] if row else None
+
+    def _load(self, stored):
+        value = json.loads(stored) if stored else {}
+        self.stored = stored
+        self.windows = {
+            s: deque(value.get("windows", {}).get(s, []), maxlen=self.window_size)
+            for s in self.symbols
+        }
+        self.watermark = utc(value["watermark"]) if value.get("watermark") else None
+        self.current_day = value.get("current_day")
+        self.variants = {}
+        for variant in VARIANTS:
+            raw = value.get("variants", {}).get(variant, {})
+            broker = PaperBroker(policy=FillPolicy.configured())
+            broker.account = f"shadow:{self.run_id}:{variant}"
+            broker.capital = raw.get("capital", broker.capital)
+            broker.open_positions = raw.get("open_positions", {})
+            broker.closed_trades = raw.get("closed_trades", [])
+            self.variants[variant] = {
+                "broker": broker,
+                "pending": raw.get("pending", {}),
+                "count": raw.get("count", {s: 0 for s in self.symbols}),
             }
-            self.watermark = utc(value["watermark"]) if value.get("watermark") else None
-            self.current_day = value.get("current_day")
-            self.variants = {}
-            for variant in VARIANTS:
-                raw = value.get("variants", {}).get(variant, {})
-                broker = PaperBroker(policy=FillPolicy.configured())
-                broker.account = f"shadow:{run_id}:{variant}"
-                broker.capital = raw.get("capital", broker.capital)
-                broker.open_positions = raw.get("open_positions", {})
-                broker.closed_trades = raw.get("closed_trades", [])
-                self.variants[variant] = {
-                    "broker": broker,
-                    "pending": raw.get("pending", {}),
-                    "count": raw.get("count", {s: 0 for s in self.symbols}),
-                }
+
+    def _sync(self, conn):
+        """Continue from the saved state when another runner has advanced this run."""
+        stored = self._stored_state(conn)
+        if stored != self.stored:
+            self._load(stored)
 
     def _manifest(self):
         settings = {
@@ -224,10 +237,6 @@ class ShadowRunner:
     def initialize_history(self, bars_by_symbol, *, completed_sessions, feed_identity=None):
         if feed_identity is not None and str(feed_identity) != self.feed_identity:
             raise ValueError("history feed identity mismatch")
-        if self.watermark is not None:
-            raise ValueError(
-                "history initialization is locked after completed-event capture begins"
-            )
         complete = {str(day) for day in completed_sessions}
         start = utc(self.registration["prospective_start"])
         if set(bars_by_symbol) != set(self.symbols):
@@ -255,6 +264,12 @@ class ShadowRunner:
         snapshot = self._snapshot()
         try:
             with self._connect() as conn:
+                conn.execute("BEGIN IMMEDIATE")
+                self._sync(conn)
+                if self.watermark is not None:
+                    raise ValueError(
+                        "history initialization is locked after completed-event capture begins"
+                    )
                 if (
                     conn.execute(
                         "SELECT 1 FROM shadow_history_initializations WHERE run_id=?",
@@ -362,10 +377,12 @@ class ShadowRunner:
             )
 
     def _snapshot(self):
-        return copy.deepcopy((self.windows, self.watermark, self.current_day, self.variants))
+        return copy.deepcopy(
+            (self.stored, self.windows, self.watermark, self.current_day, self.variants)
+        )
 
     def _restore(self, snapshot):
-        self.windows, self.watermark, self.current_day, self.variants = snapshot
+        self.stored, self.windows, self.watermark, self.current_day, self.variants = snapshot
 
     def _rvol(self, conn, symbol, ts):
         pair, day = session_bounds(ts), _day(ts)
@@ -452,6 +469,8 @@ class ShadowRunner:
         snapshot = self._snapshot()
         try:
             with self._connect() as conn:
+                conn.execute("BEGIN IMMEDIATE")
+                self._sync(conn)
                 prior = conn.execute(
                     "SELECT event_sha256 FROM shadow_events WHERE run_id=? AND timestamp=?",
                     (self.run_id, ts.isoformat()),
@@ -640,25 +659,20 @@ class ShadowRunner:
             }
             for name, x in self.variants.items()
         }
-        conn.execute(
-            "INSERT OR REPLACE INTO shadow_state VALUES (?,?)",
-            (
-                self.run_id,
-                _json(
-                    {
-                        "windows": {s: list(w) for s, w in self.windows.items()},
-                        "watermark": self.watermark.isoformat()
-                        if self.watermark is not None
-                        else None,
-                        "current_day": self.current_day,
-                        "variants": variants,
-                    }
-                ),
-            ),
+        self.stored = _json(
+            {
+                "windows": {s: list(w) for s, w in self.windows.items()},
+                "watermark": self.watermark.isoformat() if self.watermark is not None else None,
+                "current_day": self.current_day,
+                "variants": variants,
+            }
         )
+        conn.execute("INSERT OR REPLACE INTO shadow_state VALUES (?,?)", (self.run_id, self.stored))
 
     def artifact(self):
         with self._connect() as conn:
+            conn.execute("BEGIN")
+            self._sync(conn)
             return {
                 "run_id": self.run_id,
                 "events": conn.execute(

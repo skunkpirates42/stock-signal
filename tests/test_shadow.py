@@ -383,3 +383,63 @@ def test_full_prospective_session_is_counted_without_next_day(tmp_path, monkeypa
     artifact = runner.artifact()
     assert artifact["completed_sessions"] == 1
     assert artifact["seeded_history_sessions"] == 0
+
+
+def _hold(symbol, _window):
+    return {"ticker": symbol, "direction": "LONG", "entry": 100, "stop": 90, "target": 120}
+
+
+def _runner(path, run_id=None, factory=_hold):
+    return ShadowRunner(
+        ["AAA"],
+        db_path=str(path),
+        feed_identity="fixture:IEX",
+        registration=REGISTRATION,
+        candidate_factory=factory,
+        candidate_factory_identity="fixture-v1",
+        run_id=run_id,
+    )
+
+
+def _saved(runner):
+    with sqlite3.connect(runner.db_path) as conn:
+        state = conn.execute(
+            "SELECT state_json FROM shadow_state WHERE run_id=?", (runner.run_id,)
+        ).fetchone()[0]
+        opened = conn.execute(
+            "SELECT variant,timestamp,payload_json FROM shadow_positions WHERE run_id=?",
+            (runner.run_id,),
+        ).fetchall()
+    return json.loads(json.dumps([json.loads(state), opened]).replace(runner.run_id, "run"))
+
+
+def test_two_runners_on_one_run_keep_one_portfolio(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "WARMUP_BARS", 1)
+    batches = [{"AAA": value} for value in session_bars("2026-06-10")[:8]]
+    alone = _runner(tmp_path / "alone.db")
+    for batch in batches:
+        alone.process_completed_batch(batch)
+
+    first = _runner(tmp_path / "shared.db")
+    second = _runner(tmp_path / "shared.db", first.run_id)
+    for batch in batches[:4]:
+        first.process_completed_batch(batch)
+    assert second.artifact() == first.artifact()
+    assert second.process_completed_batch(batches[3])["duplicate"]
+    for batch in batches[4:]:
+        second.process_completed_batch(batch)
+    assert first.process_completed_batch(batches[7])["duplicate"]
+
+    assert _saved(second) == _saved(alone)
+    assert len(first.windows["AAA"]) == len(batches)
+
+
+def test_history_cannot_be_added_after_another_runner_started_the_run(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "WARMUP_BARS", 1)
+    days, history = prior_history("2026-06-10")
+    first = _runner(tmp_path / "shared.db")
+    second = _runner(tmp_path / "shared.db", first.run_id)
+    first.process_completed_batch({"AAA": bar("2026-06-10T13:30Z")})
+    with pytest.raises(ValueError, match="locked"):
+        second.initialize_history(history, completed_sessions=days)
+    assert len(_saved(first)[0]["windows"]["AAA"]) == 1
