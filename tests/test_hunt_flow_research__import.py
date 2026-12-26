@@ -3,6 +3,7 @@
 import hashlib
 import json
 import shutil
+import subprocess
 from pathlib import Path
 
 import pandas as pd
@@ -154,27 +155,32 @@ def test_files_changed_during_a_comparison_do_not_change_what_it_says_it_ran(tmp
     (tmp_path / "bars.meta.json").write_text('{"feed": "synthetic:copy"}')
     digest = hashlib.sha256(dataset.read_bytes()).hexdigest()
     code.mkdir()
+
+    def commit():
+        identity = ["-c", "user.name=t", "-c", "user.email=t@example.com"]
+        for command in (["add", "."], [*identity, "commit", "-qm", "x", "--no-gpg-sign"]):
+            subprocess.run(["git", *command], cwd=code, check=True)
+
+    subprocess.run(["git", "init", "-q"], cwd=code, check=True)
     (code / "engine.py").write_text("LOADED = 1\n")
+    commit()
     monkeypatch.setattr(backtest, "__file__", str(code / "backtest.py"))
-    source = backtest.manifest_for({}, "fixture")["source_sha256"]
+    loaded = backtest.manifest_for({}, "fixture")
+    check = research.check_replayable
 
-    check, replay = research.check_replayable, research.run_portfolio
-
-    def refetch_after_loading(bars):
+    def work_on_while_it_loads(bars):
         dataset.write_text("{}")
+        (code / "engine.py").write_text("LOADED = 2\n")
+        commit()
+        (code / "engine.py").write_text("LOADED = 3\n")
         check(bars)
 
-    def edit_after_a_replay(*args, **kwargs):
-        result = replay(*args, **kwargs)
-        (code / "engine.py").write_text("LOADED = 2\n")
-        return result
-
-    monkeypatch.setattr(research, "check_replayable", refetch_after_loading)
-    monkeypatch.setattr(research, "run_portfolio", edit_after_a_replay)
+    monkeypatch.setattr(research, "check_replayable", work_on_while_it_loads)
     compare(tmp_path / "out", dataset=dataset)
-    runs = [detail["run"] for detail in saved_details(tmp_path, tmp_path / "out").values()]
-    assert {run["dataset_sha256"]["value"] for run in runs} == {digest}
-    assert {run["code"]["source_sha256"]["value"] for run in runs} == {source}
+    for detail in saved_details(tmp_path, tmp_path / "out").values():
+        assert detail["run"]["dataset_sha256"]["value"] == digest
+        for name, saved in detail["run"]["code"].items():
+            assert saved["value"] == loaded[name]
 
 
 def test_pages_answer_after_the_index_is_deleted_under_a_running_dashboard(tmp_path, monkeypatch):
