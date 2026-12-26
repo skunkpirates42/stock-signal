@@ -15,10 +15,15 @@
 - A mapping applied while the engine runs lifts the entry block only at the engine's next start. The local engine manages the position from its next start or worker recovery.
 - On a full disk every write to the journal ends with "database or disk is full", nothing is half saved, and a start on a journal with the current schema still works. A new journal needs about 112 KB. After space is free the same process goes on.
 
+- r5: the Turso contract also passes with the real `libsql` 0.1.11 driver on local files (three runs, each with a resume). The remote service is still untested.
+- r5: a journal of one year (156,000 signals, 2,800 trades, 160 MB) is fast enough: the slowest page request took 0.3 seconds.
+- r5: beside a replay on the same journal the mapping tool can still end with "database is locked", because it waits only 5 seconds. Nothing is changed and a repeat works.
+- r5: these lines can be broken without a failing journal test, for a reason: `remaining_shares` and `account` defaults in `trade_values` and `remaining_shares=0` in `close_values` (the local broker supplies the same values), the `WHERE` of `trade_entry_order` (SQLite treats NULLs as distinct), `os.access` in `init_db` (root ignores file modes). `transaction` is covered by `test_hunt_flow_signal__interrupted.py`.
+
 ## For other areas
 
 - H1 -> broker: settled by flow-order in 0d866c8 (flow-order.md names it).
-- H2 -> replay: `backtest.py --db X` with 8 invented symbols and 47 sessions of five-minute bars, while another process writes to the same X. Expected: the writer gets its turn at one of the commits between sessions; actual: `set_status`, the engine's heartbeat, failed 2 of 2 times after 30 seconds with "database is locked" although 11 sessions were committed meanwhile, and the mapping tool failed 4 of 4 times after 5 seconds. In the r4 review a live engine lost a pending entry this way (one failed batch, no trade). The replay takes the lock again at once after `conn.commit()` in `run_portfolio`. It needs `--db` or `BACKTEST_DB_PATH` set to the live journal; the default files are separate, so weigh that first (signals rejected the same symptom in `poc.py` for it). Possible fix: a pause after each commit longer than SQLite's 0.1 second retry interval, or refuse the live journal.
+- H2 -> replay: settled by replay in c6e7189 (its S14): it pauses after each day's commit. Checked again in r5 with 8 invented symbols and about 7 weeks: 17 of 17 heartbeats were saved, the longest wait was 6.9 seconds.
 
 ## Decisions for the owner
 
@@ -53,6 +58,7 @@
 - (r4) Writers with short transactions could lose a write, deadlock or fail with "database is locked" (a replay is different, see H2): two engine-like writers, the mapping tool and a starting service on one file for 35 seconds, no error, no signal without its trade, longest wait 4.1 seconds.
 - (r4) A replay killed, stopped with Ctrl-C or out of disk space could spoil the next one: 8 interrupted runs and one full disk stayed marked unfinished, and each of the 8 repeats in the same file gave 30 trades and +732.78.
 - (r4) A killed Turso client could block or duplicate a job: killed before each statement of migrate, submit, claim and complete (29) on local files; after one kill, repeating the call or recovering the lease finished the job once. Two expired attempts end a job as failed, as documented.
+- (r5) A mapping that gives an open position a wrong account and no backend cannot be corrected later, because a known value is never replaced: an account without its backend is no realistic evidence, and entries stay blocked meanwhile.
 
 ## Rounds
 
@@ -60,3 +66,4 @@
 - r2 2026-12-25: fixed 5, parked 0, handed over 0, dropped 3. Settled G1 and signals/H4. Assumptions traced: a check and its write are safe apart, a valid-looking scope is one an engine restores, each row is mapped alone, a missing value is NULL. Not checked: remote Turso, a real old journal file, disk-full behavior, a real Alpaca account, the pages in a browser.
 - r3 2026-12-26: fixed 1, parked 0, handed over 0, dropped 3. Settled api/H4. Lens: 20+ real inputs: seven historical journals, eight data sets through replay and live simulation with random restarts, unusual paths, nine mapping files, 60 starts at once, a start beside a real replay, the local Turso probe. Not checked: remote Turso, the owner's own journal, disk-full behavior, a real Alpaca account, the pages in a browser.
 - r4 2026-12-26: fixed 0, parked 0, handed over 1, dropped 4. Lens: failures. No open gaps or handovers were waiting. Ran kills, a real full disk (a small tmpfs), competing processes and an engine that cannot save an exit until space returns. Not checked: remote Turso, a real power loss, the owner's own journal, a real Alpaca account. The review corrected three entries and found H2.
+- r5 2026-12-26: fixed 0, parked 0, handed over 0, dropped 1. Settled H2. Lens: untested branches. Branch coverage of the whole backend suite, then 31 deliberate breaks of reachable lines: 14 that no journal test noticed are now caught (upgrade of a nearly complete journal, data time across heartbeats, the mapping command, mapping in steps and for old accounts, refusals of the remote Turso probe). Not checked: remote Turso, the owner's own journal, a real Alpaca account, the pages in a browser, accounting branches that no shipped feature reaches.
