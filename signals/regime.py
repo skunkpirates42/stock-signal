@@ -15,6 +15,8 @@ If QQQ isn't available, SPY alone decides (UP→BULL, DOWN→BEAR, FLAT→CHOPPY
 
 import math
 
+from signals.engine import above
+
 BULL = "BULL"
 BEAR = "BEAR"
 CHOPPY = "CHOPPY"
@@ -59,9 +61,9 @@ def _index_direction(ind: dict) -> str:
         for value in (close, sma20, sma50)
     ):
         raise ValueError("index indicators are incomplete")
-    if close > sma20 > sma50:
+    if above(close, sma20) and above(sma20, sma50):
         return "up"
-    if close < sma20 < sma50:
+    if above(sma20, close) and above(sma50, sma20):
         return "down"
     return "flat"
 

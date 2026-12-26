@@ -18,6 +18,11 @@ BEAR = "bear"
 NEUTRAL = "neutral"
 
 
+def above(a: float, b: float) -> bool:
+    """a > b, unless the two are equal but for the rounding error of an average."""
+    return a > b and not math.isclose(a, b, rel_tol=1e-12)
+
+
 def vote(ind: dict) -> dict:
     """Return a per-indicator directional vote ('bull' | 'bear' | 'neutral').
 
@@ -34,13 +39,13 @@ def vote(ind: dict) -> dict:
         votes["rsi"] = NEUTRAL
 
     # Price vs SMA20.
-    votes["price_vs_sma20"] = BULL if ind["close"] > ind["sma20"] else BEAR
+    votes["price_vs_sma20"] = BULL if above(ind["close"], ind["sma20"]) else BEAR
 
     # SMA20 vs SMA50 (trend).
-    votes["sma20_vs_sma50"] = BULL if ind["sma20"] > ind["sma50"] else BEAR
+    votes["sma20_vs_sma50"] = BULL if above(ind["sma20"], ind["sma50"]) else BEAR
 
     # Price vs VWAP.
-    votes["price_vs_vwap"] = BULL if ind["close"] > ind["vwap"] else BEAR
+    votes["price_vs_vwap"] = BULL if above(ind["close"], ind["vwap"]) else BEAR
 
     # MACD line sign.
     votes["macd"] = BULL if ind["macd"] > 0 else BEAR

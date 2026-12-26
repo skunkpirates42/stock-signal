@@ -11,6 +11,10 @@
 - Indicators and votes equal an independent recomputation from the definitions (408 windows of synthetic bars, no mismatch).
 - With 30% of the index bars missing, the `regime` column and the regime gate named the same regime on all 697 candidates (the column is empty where the gate says UNKNOWN).
 - In `config.py` a blank `BROKER`, `ACCOUNT_NAMESPACE`, `LLM_PROVIDER`, `SESSION_POLICY` or number stops the start with an error; other blank settings mean unset.
+- `above()` in `signals/engine.py` compares a price with an average; votes and regimes both use it. A plain `>` lets float noise decide an exact tie.
+- `tests/test_signals.py` pins ties as bearish in three tests (search "tie", "equal"); change them if D2 is answered with neutral.
+- The rvol and strength gates equal an independent oracle on 1,980 decisions (no exact tie among them) across DST changes, early closes, holidays and 30% missing bars.
+- A replay can hold the write lock of its journal for nearly its whole run (13.8 of 14.3 seconds with eight symbols and five sessions).
 
 ## For other areas
 
@@ -30,6 +34,8 @@
 - A bar whose indicators could not be computed (a replay session that opens on a zero-volume bar has no VWAP) was explained as "indicators are split (0 / 0 / 6 neutral)", and the LLM was asked which votes disagreed. Fixed in 00c4a12, test `test_missing_vwap_is_not_explained_as_a_split_vote`.
 - A blank `ACCOUNT_NAMESPACE=` in `.env` stored positions without an account; after the next restart the local engine refused every entry with "Legacy open positions have unknown execution scope". Now every program refuses a blank name at start; falling back to `local` would silently orphan positions and P&L already saved under the blank name. A blank `LLM_MODEL` or `GROQ_MODEL` means the default model (no test). 16ab89d and "Refuse a blank account namespace instead of renaming it", `test_blank_account_namespace_is_refused_before_a_position_is_saved_under_it`.
 - `scripts/backfill_reasoning.py` with a mistyped `--db`, or before the first live run, ended in a traceback "no such table: signals" and left an empty database file. c09378c, `test_missing_database_is_refused_without_creating_it`.
+- A close exactly equal to its average (a session's first bar that traded at one price, repeating cent prices) could cast a bull vote, or name a BULL or BEAR regime, through float noise alone, and turn a WAIT into a LONG or a SHORT into a WAIT. Ties now always count as not above, as the rule says. Rare on liquid prices (2 false SMA votes in 60,600 synthetic decisions), frequent on thin or low-priced symbols. cb4e244, `test_rounding_noise_on_an_exact_tie_does_not_open_a_long`, `test_equal_averages_are_no_trend_whatever_way_the_float_sum_rounds`, `test_close_equal_to_its_average_is_not_above_or_below_it`.
+- `scripts/backfill_reasoning.py` ended in "database is locked" and lost the texts of a paid batch when a replay into the same journal held the write lock for over 5 seconds. It now waits. "Keep a paid backfill when a replay holds the journal's write lock", `test_paid_batch_is_saved_although_a_replay_holds_the_write_lock`. Sibling of the api fix ea8acee.
 
 ## Parked
 
@@ -43,8 +49,13 @@
 - `--resynthesize-template` skips template rows without a `synthesis_source`, although a comment in the script mentions them: their origin is unknown and must not be overwritten.
 - Raw bars across a stock split distort votes and ATR (ATR near 70% of the price on the first bar): already market-data/D2.
 - `classify(None)` returns CHOPPY for a missing SPY: no caller passes None; the engine stores no regime and the gate says UNKNOWN.
+- A `~` or an unbraced `$HOME` in `DB_PATH` inside `.env` stays literal: `.env.example` asks for an absolute path.
+- A byte order mark before the first `.env` line hides that setting: the shipped file starts with a comment, and the usual editors write none.
+- The strength gate can accept exactly equal returns through float noise (AAPL 208.08 to 209.10 against SPY 675.24 to 678.55), although equality should fail: the review found 2 cases in 20 million simulated pairs, and the gate is opt-in.
+- The backfill replaces an explanation that "Explain with AI" saved while the batch ran: both texts come from the same prompt, so the reader gets an equivalent explanation.
 
 ## Rounds
 
 - r1 2026-12-25: fixed 2, parked 0, handed over 3, dropped 3. Restarted twice after failed merges, which needed no code change (H3), and a third time when the coordinator reopened the card: merged the newest bug-hunt, reread the area and its callers in live, api and research, found no new bug. The two fixes are unchanged since their independent review, so it was not repeated. Not checked: real provider responses, real market data, the pages in a browser, the network of the machine that ran the merge.
 - r2 2026-12-25: fixed 2, parked 0, handed over 1, dropped 5. Looked for the assumptions behind the r1 fixes and the r1 handovers (configured path, missing value read as a real one, confidence equal to agreement) in every file of the area and its callers. Not checked: real provider responses, real market data, the pages in a browser.
+- r3 2026-12-26: fixed 2, parked 0, handed over 0, dropped 4. Ran the real code on 20 bar shapes (quiet, crash, gap, halt, thin, penny, pinned, DST, early close, zero volume and others) against exact arithmetic, 24 `.env` variants, and the backfill with the real SDKs against a local fake provider. All bars were synthetic. Not checked: real market data, real provider responses, live against replay on the same bars, the pages in a browser.
