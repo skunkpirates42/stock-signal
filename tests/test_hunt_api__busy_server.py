@@ -6,6 +6,7 @@ from unittest.mock import Mock
 
 import pytest
 import waitress
+from waitress import wasyncore
 
 import run_dashboard
 from dashboard import app as dashboard_app
@@ -55,17 +56,26 @@ def served_port(monkeypatch, tmp_path, hanging_providers):
     serve = Mock()
     monkeypatch.setattr(run_dashboard, "serve", serve)
     run_dashboard.main()
-    server = waitress.create_server(*serve.call_args.args, **{**serve.call_args.kwargs, "port": 0})
-    loop = threading.Thread(target=server.run, daemon=True)
+    sockets = {}
+    options = {**serve.call_args.kwargs, "port": 0}
+    server = waitress.create_server(*serve.call_args.args, map=sockets, **options)
+    stopped = threading.Event()
+
+    def run():
+        while not stopped.is_set():
+            wasyncore.loop(timeout=0.1, map=sockets, count=1)
+
+    loop = threading.Thread(target=run, daemon=True)
     loop.start()
     yield server.effective_port
     # In this order, or a late handler writes to a descriptor that the next test's file has reused.
     hanging_providers.released.set()
     server.task_dispatcher.shutdown(timeout=10)
     assert not server.task_dispatcher.threads
-    server.trigger.pull_trigger(server.close)
+    stopped.set()
     loop.join(10)
     assert not loop.is_alive()
+    wasyncore.close_all(sockets)
 
 
 def test_status_answers_while_every_provider_hangs(served_port, hanging_providers):
