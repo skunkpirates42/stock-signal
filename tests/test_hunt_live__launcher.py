@@ -21,6 +21,7 @@ case "$*" in
   *run_live.py*)
     trap '$ENGINE_STOP; echo stopped > "$RECORD/stopped"; exit 0' TERM
     echo $$ > "$RECORD/engine"
+    $ENGINE_START
     while true; do sleep 0.1; done ;;
   *run_dashboard.py*) exec sleep 60 ;;
   *) echo 5059 ;;
@@ -44,7 +45,7 @@ def wait_until(condition, seconds=15):
 class Launcher:
     """start-live.sh with invented services, in the foreground of its own terminal."""
 
-    def __init__(self, tmp_path, curl="exit 0", engine_stop=":"):
+    def __init__(self, tmp_path, curl="exit 0", engine_start=":", engine_stop=":"):
         shutil.copy(ROOT / "start-live.sh", tmp_path)
         (tmp_path / "web/node_modules").mkdir(parents=True)
         executable(tmp_path / ".venv/bin/python", PYTHON)
@@ -65,6 +66,7 @@ class Launcher:
             env={
                 **os.environ,
                 "RECORD": str(tmp_path),
+                "ENGINE_START": engine_start,
                 "ENGINE_STOP": engine_stop,
                 "PATH": f"{tmp_path}/bin:{os.environ['PATH']}",
             },
@@ -181,4 +183,14 @@ def test_second_ctrl_c_does_not_cut_off_the_engine_shutdown(launch):
     os.write(launcher.terminal, b"\x03")
     launcher.wait_for_exit()
     assert launcher.stopped.exists()
+    assert launcher.alive() == []
+
+
+@pytest.mark.parametrize("curl", ["exit 1", "exit 0"])  # before and after the API answers
+def test_engine_that_ends_takes_the_dashboard_down_with_it(launch, curl):
+    # A dashboard that stays up would show the last signals and positions of a dead engine.
+    launcher = launch(curl=curl, engine_start="eval sleep 2; exit 0")
+    launcher.wait_for_output(b"engine exited. Check ")
+    launcher.wait_for_exit()
+    assert launcher.process.returncode == 1
     assert launcher.alive() == []
