@@ -9,6 +9,7 @@
 - The pinned Playwright finds the browser of a cloud container only with `executablePath: "/opt/pw-browsers/chromium"`, set in a config outside the repository.
 - A field of a server-rendered form can differ from React's state on the first render: Back restores it, or the user is faster than the scripts. `SignalList` takes over what the fields show; the Overview form is uncontrolled. Both ask the browser not to restore them.
 - `/positions` lists the positions of one paper account plus local, replay and unknown ones. `OpenPositions` names what is left out: broker shares without an open journal position, and other paper accounts with open positions.
+- Real input for these pages without a broker: `backtest.py` on an invented dataset, and `AlpacaBroker` with `BracketClient` from `tests/test_alpaca_brackets.py`, give journals for every order stage. Serve one with `create_app(db_path=...)` and start the web server with `FLASK_API_URL`.
 
 ## For other areas
 
@@ -29,6 +30,7 @@
 - Sibling: /signals showed restored filters, or filters changed before the page was interactive, and "Apply filters" ignored them. 66b9d78, `are applied when they were made before the page became interactive`, `reach the search even when the form is sent before the page is interactive`.
 - /positions said "No open positions." while the broker reported shares that the journal does not know, after a failed update, and while another paper account had open positions. 1cef40b and c40652e, `does not report an empty account while the broker holds shares or cannot be asked`.
 - G1 (a LONG or SHORT without a trade gave no reason): done by flow-signal, e390d98.
+- web-runs/H3 (the scope links on the Overview dropped the closed dates): done by flow-pnl, f043b65; `page.tsx` passes `range`.
 
 ## Parked
 
@@ -41,8 +43,14 @@
 - A WAIT whose confidence reaches the threshold: volume lifts at most 3 of 6 votes to 0.55.
 - Dates typed on the Overview could be lost at the refresh every 15 seconds: they stay.
 - "Closed from" after "Closed to" shows no trades instead of an error: the page shows both dates and no figures.
+- Closed Alpaca trades without an account are missing in "Recent fills" on /positions, although the Overview counts them (seen with three trades mapped by `tag_existing_sources.py`): this is the open owner decision web-data/D1.
+- "Avg bars held" would show 0.00 if no closed trade had a recorded number: the old journals have the column, and no such journal is known.
+- A vote can read "159.07 vs 159.07 bear", because prices show two decimals: about 0.3% of the comparisons at normal prices, and the vote itself is right. Tickers below one dollar are not in the watchlist.
+- The equity axis repeats "$100,000" when all closes together move equity by about a dollar: a stop costs about $40.
+- A replay signal says that no reason was recorded for a missing trade: on purpose, see flow-signal.
 
 ## Rounds
 
 - r1 2026-12-25: fixed 6, parked 0, handed over 0, dropped 3. Stopped at the limit of 6, with G1 left. Checked in Chromium against the sample API. Not checked: Firefox, phone sizes, a real Alpaca account, a real LLM provider.
 - r2 2026-12-25: fixed 3, parked 0, handed over 0, dropped 4. One owner decision. Settled flow-run/H1 and G1. Checked in Chromium with the real API on an invented journal, also at 390 pixels width. Not checked: Firefox and Safari, a real Alpaca account, live prices, a real LLM provider.
+- r3 2026-12-26: fixed 0, parked 0, handed over 0, dropped 5. No bug confirmed; no code changed. Lens: real input. In Chromium with the real API: 15 invented replays (trend, crash, thin, quiet, March clock change, winter time, year end, 17 tickers), live, legacy and mixed-account journals, 17 order stages from the real broker code with a fake client. Compared with SQL: 24 filter searches through the form, P&L, counts, average win and loss and drawdown of 12 account and date views. About 15,000 signal panels rendered from 10 journals: no malformed value, levels agree with their formula. Also prices beyond stop and target, stale and missing; new signals while a row is open and between pages; three time zones; no sideways scrolling at 390 and 768 pixels. Not checked: Firefox and Safari, a real Alpaca account or price feed, a real LLM provider.
