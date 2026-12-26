@@ -207,3 +207,45 @@ def test_replay_that_finishes_during_the_report_is_not_shown_half(tmp_path, monk
     monkeypatch.setattr(report, "load_closed_trades", load)
     out = _report(monkeypatch, capsys, tmp_path / "journal.db", replays)
     assert _totals(out) == ["+732.00"]
+
+
+def test_replays_without_a_recorded_run_are_not_called_the_latest_run(
+    tmp_path, monkeypatch, capsys
+):
+    # Until September 2026 backtest.py wrote replays to the live journal without a run ID, so two
+    # of them cannot be told apart and are added together.
+    journal = str(tmp_path / "journal.db")
+    init_db(journal)
+    for _ in range(2):
+        _closed(journal, 100.0, "backtest", backend=None, account=None)
+
+    out = _report(monkeypatch, capsys, journal, tmp_path / "none.db")
+
+    assert _totals(out) == ["+200.00"]
+    assert "several replays" in out and "latest run" not in out
+
+    _replay(journal, 30.0)
+    out = _report(monkeypatch, capsys, journal, tmp_path / "none.db")
+    assert _totals(out) == ["+30.00"]
+    assert "several replays" not in out
+
+
+def test_trades_without_a_source_are_not_presented_as_one_portfolio(tmp_path, monkeypatch, capsys):
+    # The first version journaled live trades and every backtest without a source.
+    journal = str(tmp_path / "journal.db")
+    init_db(journal)
+    _closed(journal, 100.0, "live", backend=None, account=None)
+    assert "may add up" not in _report(monkeypatch, capsys, journal, tmp_path / "none.db")
+
+    _closed(journal, 40.0, None, backend=None, account=None)
+    out = _report(monkeypatch, capsys, journal, tmp_path / "none.db")
+    assert "may add up live trades and several replays" in out
+
+
+def test_one_database_for_live_and_replays_is_reported_once(tmp_path, monkeypatch, capsys):
+    journal = str(tmp_path / "journal.db")
+    init_db(journal)
+    _closed(journal, 100.0, "live")
+    _replay(journal, 30.0)
+
+    assert _totals(_report(monkeypatch, capsys, journal, journal)) == ["+100.00", "+30.00"]
