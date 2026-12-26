@@ -135,6 +135,23 @@ async function changeVisibility(next: DocumentVisibilityState) {
   });
 }
 
+it.each(["completed", "cancel_requested"] as const)(
+  "drops the message of a failed cancel once the run is %s",
+  async (state) => {
+    fetchResponse.mockResolvedValueOnce(
+      Response.json({ error: { code: "job_store_busy" } }, { status: 503 }),
+    );
+    const view = render(<JobActions status={status("running")} />);
+    fireEvent.click(screen.getByRole("button", { name: "Cancel run" }));
+    await advanceTime(0);
+    expect(screen.getByRole("alert")).toBeTruthy();
+    view.rerender(<JobActions status={status(state)} />);
+    expect(screen.queryByRole("alert")).toBeNull();
+    view.rerender(<JobActions status={status(state)} workerSilent />);
+    expect(screen.queryByRole("alert")).toBeNull();
+  },
+);
+
 it("retries failed cancellation, disables duplicate requests, and refreshes after success", async () => {
   fetchResponse.mockRejectedValueOnce(new Error("offline"));
   const view = render(<JobActions status={status("running")} />);
