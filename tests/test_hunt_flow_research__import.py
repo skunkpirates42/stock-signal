@@ -66,6 +66,20 @@ def test_reviewed_comparison_reaches_the_research_api(tmp_path):
             assert record["accounting"]["version"]["value"] == str(manifest["accounting_version"])
 
 
+def test_concentration_shows_how_much_of_the_result_one_ticker_made(tmp_path):
+    compare(tmp_path / "out")
+    checked = 0
+    for trial in review(tmp_path / "out")["trials"]:
+        shares = trial["concentration"]["ticker_abs_pnl_share"]
+        nets = {name: row["net_pnl"] for name, row in trial["subgroups"]["ticker"].items()}
+        assert sum(shares.values()) == pytest.approx(1)
+        first = max(nets, key=lambda name: abs(nets[name]))
+        for name, net in nets.items():
+            assert shares[name] / shares[first] == pytest.approx(abs(net / nets[first]))
+        checked += len(nets) > 1
+    assert checked  # one ticker alone would hide a wrong split
+
+
 @pytest.mark.parametrize(
     "development, holdout",
     [

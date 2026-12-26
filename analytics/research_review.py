@@ -637,7 +637,9 @@ def review(root, *, min_sessions=60):
             row["window"]["end"],
             manifest["settings"]["STARTING_CAPITAL"],
         )
-        total_abs = sum(abs(float(t.get("pnl") or 0)) for t in closed)
+        # Summed per ticker, as the shares are: over single trades, wins and losses that cancel
+        # within a ticker would make even a lone ticker look like a small part of the result.
+        total_abs = sum(abs(row["net_pnl"]) for row in concentration.values())
         coverage = artifact["accounting"]["coverage"]
         coverage_complete = (
             coverage.get("verified", 0)
