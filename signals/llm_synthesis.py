@@ -11,6 +11,7 @@ deterministic template, so the pipeline always produces reasoning and runs fully
 
 import json
 import os
+import re
 
 import config
 
@@ -155,7 +156,12 @@ def _groq_reasoning(signal: dict):
     )
     if resp.choices[0].finish_reason != "stop":
         raise ValueError("unfinished response: %s" % resp.choices[0].finish_reason)
-    text = (resp.choices[0].message.content or "").strip()
+    # Other reasoning models may put their scratchpad in front of the answer.
+    text = re.sub(
+        r"^\s*<think>.*?</think>", "", resp.choices[0].message.content or "", flags=re.S
+    ).strip()
+    if text.startswith("<think>"):
+        raise ValueError("unfinished response: no answer after the scratchpad")
     if not text:
         raise ValueError("empty response")
     return text, "groq:%s" % config.GROQ_MODEL

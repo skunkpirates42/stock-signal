@@ -7,11 +7,13 @@
 - `signals.skip_reason` is written when the signal is journaled and, for live signals only, again when its entry is dropped later. Replay signals whose entry was dropped keep an empty reason, because research reports count them as "eligible".
 - A paper order that Alpaca accepts first and rejects or expires later leaves its signal without a reason; the page then says that the entry has not filled or was dropped, and the status line lists today's refusals.
 - The codes of `skip_reason` come from `live/trader.py`; `web/src/lib/skipReason.ts` turns them into text and shows an unknown code as it is.
+- H1 below is settled: live fixed it in 8f7cbfe and c3bc157.
+- A backfilled row whose answer was refused or cut stays selected, so the next `backfill_reasoning.py` run asks, and pays, for it again.
 - An explanation written by a provider is final: `/api/signals/<id>/explain` never asks again. So `signals/llm_synthesis.py` must raise for anything that is not a finished answer; the row then keeps its template text and the button.
 
 ## For other areas
 
-- H1 -> live (settled by live in 8f7cbfe and c3bc157): the stream is silent for an hour while the engine keeps running (computer sleep, network outage), then bars arrive again. Expected: the missing bars are fetched from REST before the next decision, as D2 in your ledger already decided for a restart. Actual: the hole stays in every window, the status returns to "running" with the first complete bar, and the votes use wrong averages and a wrong VWAP. On synthetic bars, an hour without data in the morning changed the votes in 107 of 288 later decisions of that day and the direction in 60. Build it together with your D1 and D2.
+- H1 -> live: the stream is silent for an hour while the engine keeps running (computer sleep, network outage), then bars arrive again. Expected: the missing bars are fetched from REST before the next decision, as D2 in your ledger already decided for a restart. Actual: the hole stays in every window, the status returns to "running" with the first complete bar, and the votes use wrong averages and a wrong VWAP. On synthetic bars, an hour without data in the morning changed the votes in 107 of 288 later decisions of that day and the direction in 60. Build it together with your D1 and D2.
 
 ## Decisions for the owner
 
@@ -23,7 +25,7 @@
 - web-data/G1 and web-views/G1: /signals showed a LONG or SHORT that was never traded without saying so. In a simulated live run of two sessions 802 of 890 trade signals were not traded, 742 because the ticker already had a position. e390d98, `skipReason.hunt-flow-signal.test.tsx`.
 - A local entry that was dropped on the next bar, or a paper entry that placed no order, left its signal in the journal without any reason. e390d98, `tests/test_hunt_flow_signal__skip_reason.py`.
 - With `LLM_MODEL` set to a model that thinks first (Claude Haiku 5.5, Sonnet 5 and newer), "Explain with AI" could show a text cut off mid-sentence, which was then saved for good, or fail. The limit of 300 tokens includes the thinking. Unfinished or refused answers are now never saved, here and in `scripts/backfill_reasoning.py`. c10f017, `test_model_that_thinks_first_still_explains_the_signal`, `test_unfinished_text_is_not_saved_as_the_explanation`, `test_backfill_saves_only_finished_text`.
-- With `GROQ_MODEL` set to a model outside the qwen family (gpt-oss, Llama), every explanation failed, because `reasoning_effort="none"` was sent to all. c10f017, `test_groq_models_of_other_families_explain_too`.
+- With `GROQ_MODEL` set to a model outside the qwen family (gpt-oss, Llama), every explanation failed, because `reasoning_effort="none"` was sent to all. c10f017, `test_groq_models_of_other_families_explain_too`, `test_groq_scratchpad_is_not_saved_as_the_explanation`.
 
 ## Parked
 

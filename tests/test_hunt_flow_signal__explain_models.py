@@ -79,11 +79,13 @@ def test_model_that_thinks_first_still_explains_the_signal(journal, monkeypatch)
     assert saved["synthesis_source"] == "anthropic:claude-haiku-5-5"
 
 
-@pytest.mark.parametrize("stop_reason", ["max_tokens", "refusal"])
-def test_unfinished_text_is_not_saved_as_the_explanation(journal, monkeypatch, stop_reason):
+@pytest.mark.parametrize(
+    "stop_reason,text", [("max_tokens", "Four votes"), ("refusal", "Four votes"), ("end_turn", "")]
+)
+def test_unfinished_text_is_not_saved_as_the_explanation(journal, monkeypatch, stop_reason, text):
     # A saved explanation is final: the page offers no second try.
     cut = SimpleNamespace(
-        content=[SimpleNamespace(type="text", text="Four votes")], stop_reason=stop_reason
+        content=[SimpleNamespace(type="text", text=text)], stop_reason=stop_reason
     )
     use_anthropic(monkeypatch, lambda params: cut)
     answer, saved = explain(journal)
@@ -94,7 +96,6 @@ def test_unfinished_text_is_not_saved_as_the_explanation(journal, monkeypatch, s
 @pytest.mark.parametrize(
     "model,supported",
     [
-        ("qwen/qwen3.6-27b", ("none", "default")),
         ("openai/gpt-oss-120b", ("low", "medium", "high")),
         ("llama-3.3-70b-versatile", ()),
     ],
@@ -104,6 +105,20 @@ def test_groq_models_of_other_families_explain_too(journal, monkeypatch, model, 
     answer, saved = explain(journal)
     assert answer["reasoning"] == saved["reasoning"] == ANSWER
     assert saved["synthesis_source"] == f"groq:{model}"
+
+
+@pytest.mark.parametrize(
+    "content,expected",
+    [
+        (f"<think>\nOkay, the user wants\n</think>\n\n{ANSWER}", ANSWER),
+        ("<think>\nOkay, the user wants", "template text"),
+    ],
+)
+def test_groq_scratchpad_is_not_saved_as_the_explanation(journal, monkeypatch, content, expected):
+    message = SimpleNamespace(content=content)
+    done = SimpleNamespace(choices=[SimpleNamespace(message=message, finish_reason="stop")])
+    use_groq(monkeypatch, "some/other-reasoning-model", lambda params: done)
+    assert explain(journal)[1]["reasoning"] == expected
 
 
 def test_groq_text_cut_at_the_limit_is_not_saved(journal, monkeypatch):
