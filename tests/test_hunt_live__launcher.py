@@ -55,7 +55,9 @@ class Launcher:
         self.terminal, side = pty.openpty()
 
         def take_terminal():
-            signal.signal(signal.SIGHUP, signal.SIG_DFL)  # also under nohup
+            # nohup and `&` in a script start the tests with these ignored; bash keeps that.
+            for number in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
+                signal.signal(number, signal.SIG_DFL)
             fcntl.ioctl(0, termios.TIOCSCTTY, 0)
 
         self.process = subprocess.Popen(
