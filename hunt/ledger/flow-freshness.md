@@ -11,6 +11,7 @@
 - `dashboard/prices.py` lets one request at a time ask the provider. Others wait 3.5 seconds (longer than the provider's timeout, shorter than the web app's limit), then get the last answer with its old times, or "unavailable". A hanging name lookup therefore holds at most one server thread each for prices and for the clock; waitress has four. During such a hang `/positions` may show the last price without "Price service unavailable" until its trade is 60 seconds old, as after any provider error that Flask answers with 200.
 - While a worker error is outstanding, `runtime_status.detail` names it first and then the broker's own block, if that is another one ("Also blocked: ..."). For Alpaca the error stays until the broker reconciles, as `docs/execution/issue-98-worker-errors.md` asks.
 - A new batch or incomplete bucket writes "running" or "incomplete" over "unresolved" until the next heartbeat, at most about five seconds. Read in the code, not run.
+- While a worker error is outstanding, `live.log` gets no new `execution_blocked` line when the broker's own reason changes, because equal lines are recognized by the text before the first colon. The status line shows the new reason.
 
 ## For other areas
 

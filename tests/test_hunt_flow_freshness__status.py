@@ -132,7 +132,7 @@ def test_worker_error_does_not_hide_why_the_broker_stays_blocked(tmp_path):
     worker.on_minute_bar("IGNORED", "2026-06-10T14:00Z", 1, 1, 1, 1, 1)
     worker.stopping = True
     worker._run()  # one heartbeat fails
-    assert "disk is full" in reported(trader)["detail"]
+    assert reported(trader)["detail"].count("disk is full") == 1
     trader.recover_worker_error()
     minutes(trader, "2026-06-10T14:00Z", 5, ["NVDA"])
     trader.tick("2026-06-10T14:05:36Z")  # a batch without an error
