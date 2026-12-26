@@ -140,16 +140,22 @@ class DemoReadService:
     ) -> Dict[str, Any]:
         page_size = self._limit(limit)
         cursor_id = self._opaque_id(cursor) if cursor is not None else None
+        # Import order (rowid) keeps the results of one comparison together; IDs are random.
         sql = """SELECT id, result_json FROM demo_artifact_results
                  WHERE owner_id=?"""
         params: List[Any] = [self.owner_id]
-        if cursor_id is not None:
-            sql += " AND id>?"
-            params.append(cursor_id)
-        sql += " ORDER BY id LIMIT ?"
-        params.append(page_size + 1)
         with self._connect() as conn:
-            rows = conn.execute(sql, params).fetchall()
+            if cursor_id is not None:
+                after = conn.execute(
+                    "SELECT rowid FROM demo_artifact_results WHERE id=? AND owner_id=?",
+                    (cursor_id, self.owner_id),
+                ).fetchone()
+                if after is None:
+                    raise DemoNotFound("Unknown cursor")
+                sql += " AND rowid>?"
+                params.append(after["rowid"])
+            params.append(page_size + 1)
+            rows = conn.execute(sql + " ORDER BY rowid LIMIT ?", params).fetchall()
 
         has_more = len(rows) > page_size
         rows = rows[:page_size]
