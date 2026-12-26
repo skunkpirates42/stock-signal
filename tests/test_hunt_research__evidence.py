@@ -195,3 +195,33 @@ def test_review_values_every_bar_the_window_traded(end):
     assert marked["marked_net_pnl"] == 40 - 30
     assert marked["open_position_net_contribution"] == 40
     assert marked["max_marked_drawdown"] == 20 - 10
+
+
+def test_result_without_the_best_ticker_leaves_out_its_open_position(tmp_path, monkeypatch):
+    # The window ends while positions are open, and part of the best ticker's gain is unrealized.
+    windows = json.loads((FIXTURES / "windows.json").read_text())
+    windows[1]["end"] = "2026-06-10T19:30Z"
+    (tmp_path / "windows.json").write_text(json.dumps(windows))
+    out = tmp_path / "out"
+    run_comparison(FIXTURES / "bars.json", tmp_path / "windows.json", out, allow_synthetic=True)
+    open_gains = 0
+    for row in review(out)["trials"]:
+        folder = out / row["window"] / row["variant"]
+        last = {
+            symbol: rows[-1]["close"]
+            for symbol, rows in json.loads((folder / "bars.json").read_text()).items()
+        }
+        by_ticker = {}
+        for trade in json.loads((folder / "trades.json").read_text()):
+            pnl = trade["pnl"]
+            if trade["outcome"] == "OPEN":
+                sign = 1 if trade["direction"] == "LONG" else -1
+                pnl = sign * (last[trade["ticker"]] - trade["entry"]) * trade["shares"]
+                pnl -= trade["entry_cost"]
+            by_ticker.setdefault(trade["ticker"], {}).setdefault(trade["outcome"], []).append(pnl)
+        totals = {t: sum(map(sum, outcomes.values())) for t, outcomes in by_ticker.items()}
+        best = max(totals, key=totals.get, default=None)
+        open_gains += abs(sum(by_ticker.get(best, {}).get("OPEN", []))) > 1
+        others = sum(total for ticker, total in totals.items() if ticker != best)
+        assert row["removal"]["without_best_ticker"] == pytest.approx(others, abs=0.01)
+    assert open_gains

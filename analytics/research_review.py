@@ -364,6 +364,17 @@ def marked_metrics(trades, bars, start, end, capital=100000, cashflows=()):
     }
 
 
+def _marked_net_by_ticker(trades, bars, start, end, capital):
+    """Net contribution of each traded ticker, with its open position valued at the last mark."""
+    by_ticker = {}
+    for trade in trades:
+        by_ticker.setdefault(trade["ticker"], []).append(trade)
+    return {
+        ticker: marked_metrics(rows, {ticker: bars[ticker]}, start, end, capital)["marked_net_pnl"]
+        for ticker, rows in by_ticker.items()
+    }
+
+
 def paired_interval(candidate, baseline, block=5, draws=2000):
     if block != UNCERTAINTY["block_sessions"] or draws != UNCERTAINTY["draws"]:
         raise ValueError("uncertainty settings are registered and immutable")
@@ -608,6 +619,13 @@ def review(root, *, min_sessions=60):
         eligible_sessions = inventory.get("eligible", sorted(marked["marked_pnl_by_session"]))
         closed = [t for t in trades if t.get("outcome") in CLOSED]
         concentration = _subgroups(trades)["ticker"]
+        marked_by_ticker = _marked_net_by_ticker(
+            trades,
+            bars,
+            row["window"]["start"],
+            row["window"]["end"],
+            manifest["settings"]["STARTING_CAPITAL"],
+        )
         total_abs = sum(abs(float(t.get("pnl") or 0)) for t in closed)
         coverage = artifact["accounting"]["coverage"]
         coverage_complete = (
@@ -680,7 +698,7 @@ def review(root, *, min_sessions=60):
                         default=0,
                     ),
                     "without_best_ticker": marked["marked_net_pnl"]
-                    - max((value["net_pnl"] for value in concentration.values()), default=0),
+                    - max(marked_by_ticker.values(), default=0),
                 },
             }
         )
