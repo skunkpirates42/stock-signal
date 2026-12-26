@@ -134,6 +134,11 @@ const fmt = (n,d=2) => (n===null||n===undefined) ? "—" : Number(n).toFixed(d);
 const pct = n => (n===null||n===undefined) ? "—" : (n*100).toFixed(1)+"%";
 const known = (count, n) => count ? n : null;   // an average over no trades is not zero
 const sign = n => n>0 ? "pos" : n<0 ? "neg" : "";
+const localTime = iso => {   // with the day: the feed can reach back weeks
+  const at = new Date(iso);
+  return isNaN(at) ? "" : at.toLocaleString([], { month:"short", day:"numeric",
+    hour:"2-digit", minute:"2-digit", second:"2-digit" });
+};
 const cls = v => `<span class="badge ${v}">${v}</span>`;
 
 function card(k, v, extra="") { return `<div class="card"><div class="k">${k}</div>
@@ -242,7 +247,7 @@ function renderAlerts() {
     const icon = a.kind === "signal" ? (a.direction === "LONG" ? "▲" : "▼")
                : a.kind === "open"   ? "↗" : "✔";
     const badgeCls = a.kind === "close" ? a.outcome : a.direction;
-    const time = (a.order_ts || "").slice(11, 19);
+    const time = localTime(a.order_ts);
     return `<div class="alertrow">
       <span class="badge ${badgeCls}">${icon} ${a.ticker}</span>
       <span class="atext"><b>${t.title}</b> <span class="muted">${t.body}</span></span>

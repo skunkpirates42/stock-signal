@@ -12,6 +12,7 @@ const page = readFileSync(
 afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
 });
 
 function openPage(responses: Record<string, unknown>, stored = new Map<string, string>()) {
@@ -180,4 +181,19 @@ it("does not present figures of a journal without closed trades", async () => {
   expect(card("Expectancy / trade")).toBe("—");
   expect(card("Profit factor")).toBe("—");
   expect(card("Avg win / loss")).toBe("— / —");
+});
+
+it("dates each alert in the reader's time, so that an old one does not look like today's", async () => {
+  vi.stubEnv("TZ", "America/New_York");
+  openPage({
+    "/api/metrics": { n_closed: 0 },
+    "/api/alerts": [
+      { ...signal(2, "SPY"), order_ts: "2026-03-10T15:00:00.123456+00:00" },
+      { ...signal(1, "SPY"), order_ts: "2026-03-05T15:00:00.123456+00:00" },
+    ],
+  });
+  await vi.waitFor(() => expect(document.querySelectorAll(".alertrow")).toHaveLength(2));
+  const [newer, older] = [...document.querySelectorAll(".atime")].map((e) => e.textContent!);
+  expect(newer).toMatch(/\b10\b.*\b11:00/);
+  expect(older).toMatch(/\b5\b.*\b10:00/);
 });
