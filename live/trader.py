@@ -797,7 +797,8 @@ class LiveTrader:
             signal["skip_reason"] = reason
             synthesize(signal, provider="template")
             pending = None
-            # One transaction: a journaled signal without a reason has its entry on record.
+            # One transaction: a local signal without a reason has its entry on record. A paper
+            # order commits its own intent before it is sent, so it stays outside.
             with transaction(self.db_path) as conn:
                 sid = log_signal(signal, ts, self.db_path, self.source)
                 if not reason and not self.is_alpaca:

@@ -17,6 +17,7 @@ because Groq's batch endpoint is a paid-plan feature.
 
 import argparse
 import os
+import shlex
 import sqlite3
 import sys
 import time
@@ -70,22 +71,25 @@ def load_blank(db_path, limit=None, sql=SELECT_BLANK):
 
 
 def save(db_path, updates):
+    """Save the texts and return how many rows took one. A provider's explanation is final, so
+    a row that got one while these were on their way keeps it."""
     # The texts may be paid for, and a replay into the same journal can hold the write lock
     # for longer than any one timeout, so wait for it.
     while True:
         try:
             with closing(sqlite3.connect(db_path, timeout=30)) as conn, conn:
-                conn.executemany(
-                    "UPDATE signals SET reasoning = ?, synthesis_source = ? WHERE id = ?", updates
-                )
-            return
+                return conn.executemany(
+                    "UPDATE signals SET reasoning = ?, synthesis_source = ? WHERE id = ? "
+                    "AND (reasoning IS NULL OR reasoning = '' OR synthesis_source = 'template')",
+                    updates,
+                ).rowcount
         except sqlite3.OperationalError as exc:
             if "locked" not in str(exc):
                 raise
             print("  the journal is locked by another program, still waiting to save...")
 
 
-def run_anthropic_batch(rows):
+def run_anthropic_batch(rows, db_path):
     from anthropic import Anthropic
     from anthropic.types.message_create_params import MessageCreateParamsNonStreaming
     from anthropic.types.messages.batch_create_params import Request
@@ -105,7 +109,13 @@ def run_anthropic_batch(rows):
 
     batch = client.messages.batches.create(requests=requests)
     print("batch %s submitted with %d requests" % (batch.id, len(requests)))
-    print("  if this stops early, run it again with --batch %s: it is already paid" % batch.id)
+    # Flushed, because a killed process would take the only record of the paid batch with it.
+    print(
+        "if this stops early, save the paid answers with:\n"
+        "  python3 scripts/backfill_reasoning.py --db %s --batch %s"
+        % (shlex.quote(os.path.abspath(db_path)), batch.id),
+        flush=True,
+    )
     return collect_anthropic_batch(batch.id, "anthropic:%s" % config.LLM_MODEL)
 
 
@@ -214,8 +224,7 @@ def main():
 
     if args.batch:
         updates = collect_anthropic_batch(args.batch)
-        save(args.db, updates)
-        print("updated %d rows" % len(updates))
+        print("updated %d of %d rows" % (save(args.db, updates), len(updates)))
         return 0
 
     if args.resynthesize_template:
@@ -241,7 +250,7 @@ def main():
 
     print("provider: %s" % args.provider)
     if args.provider == "anthropic":
-        updates = run_anthropic_batch(rows)
+        updates = run_anthropic_batch(rows, args.db)
     else:
         updates = run_groq_sequential(rows, args.db)
 

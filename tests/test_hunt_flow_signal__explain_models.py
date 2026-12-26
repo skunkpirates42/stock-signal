@@ -4,6 +4,7 @@ The fakes follow the providers' documented rules: thinking counts against max_to
 accepts reasoning_effort only for its reasoning models, with values that differ per family.
 """
 
+import shlex
 from types import SimpleNamespace
 
 import anthropic
@@ -157,7 +158,10 @@ def test_backfill_saves_only_finished_text(journal, monkeypatch, refuses, expect
     assert saved["items"][0]["reasoning"] == expected
 
 
-def test_interrupted_backfill_collects_the_batch_it_already_paid_for(journal, monkeypatch, capsys):
+@pytest.mark.parametrize("explained_meanwhile", [False, True])
+def test_interrupted_backfill_collects_the_batch_it_already_paid_for(
+    journal, monkeypatch, capsys, explained_meanwhile
+):
     submitted = {}
     online = []
 
@@ -184,13 +188,17 @@ def test_interrupted_backfill_collects_the_batch_it_already_paid_for(journal, mo
     monkeypatch.setattr("sys.argv", [*argv, "--provider", "anthropic", "--resynthesize-template"])
     with pytest.raises(ConnectionError):
         backfill_reasoning.main()
-    resume = capsys.readouterr().out.split("run it again with ")[1].split(":")[0]
+    command = capsys.readouterr().out.strip().splitlines()[-1]
+    if explained_meanwhile:
+        use_groq(monkeypatch, "qwen/any", lambda params: groq_answer(params, ("none",)))
+        explain(journal)
 
     online.append(True)
-    monkeypatch.setattr("sys.argv", [*argv, *resume.split()])
+    monkeypatch.setattr("sys.argv", shlex.split(command)[1:])
     backfill_reasoning.main()
     saved = create_app(db_path=journal).test_client().get("/api/signals/search").get_json()
     signal = saved["items"][0]
     assert signal["reasoning"] == ANSWER
-    assert signal["synthesis_source"] == "anthropic:model-of-the-batch"
+    expected = "groq:qwen/any" if explained_meanwhile else "anthropic:model-of-the-batch"
+    assert signal["synthesis_source"] == expected
     assert len(submitted) == 1
