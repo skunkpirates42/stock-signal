@@ -17,6 +17,7 @@
 - A replay can hold the write lock of its journal for nearly its whole run (13.8 of 14.3 seconds with eight symbols and five sessions).
 - `scripts/backfill_reasoning.py` with the real SDKs against a local fake provider keeps every saved text and can be continued: killed halfway, a full disk, two runs at once, cut results, a batch with failed answers, and 429, 503 and dropped connections. A second Groq run asks only for rows that were not saved, so it pays again for up to 24 lost answers; an Anthropic batch must be collected with `--batch`, because a plain second run pays for all of it again.
 - Reading the journal works while a replay of the eight watchlist symbols writes to it (2,145 reads of the backfill's selection during a 48-second replay, none failed or took over 0.01 seconds). The replay commits once per session; in the review's simulation, a session of 24 or more symbols outgrew SQLite's cache and readers got "database is locked" after 5 seconds.
+- The regime gate and the engine's `regime` column agree on 648 synthetic decisions with QQQ absent, too short, stopped or full of holes. They differ only when a QQQ close is missing inside a bar, which replay refuses and the live path never builds.
 
 ## For other areas
 
@@ -38,6 +39,7 @@
 - `scripts/backfill_reasoning.py` with a mistyped `--db`, or before the first live run, ended in a traceback "no such table: signals" and left an empty database file. c09378c, `test_missing_database_is_refused_without_creating_it`.
 - A close exactly equal to its average (a session's first bar that traded at one price, repeating cent prices) could cast a bull vote, or name a BULL or BEAR regime, through float noise alone, and turn a WAIT into a LONG or a SHORT into a WAIT. Ties now always count as not above, as the rule says. Rare on liquid prices (2 false SMA votes in 60,600 synthetic decisions), frequent on thin or low-priced symbols. cb4e244, `test_rounding_noise_on_an_exact_tie_does_not_open_a_long`, `test_equal_averages_are_no_trend_whatever_way_the_float_sum_rounds`, `test_close_equal_to_its_average_is_not_above_or_below_it`.
 - `scripts/backfill_reasoning.py` ended in "database is locked" and lost the texts of a paid batch when a replay into the same journal held the write lock for over 5 seconds. It now waits. "Keep a paid backfill when a replay holds the journal's write lock", `test_paid_batch_is_saved_although_a_replay_holds_the_write_lock`. Sibling of the api fix ea8acee.
+- `scripts/backfill_reasoning.py --provider groq` with the blank `GROQ_API_KEY=` of `.env.example` told the user for every signal to set `OPENAI_API_KEY`, which does not help. It now names `GROQ_API_KEY`. 7ac6f55, `test_missing_groq_key_is_named`; the Groq loop (rate limit, checkpoint, second run) got its first test, `test_rate_limit_is_waited_out_and_an_interrupt_keeps_the_checkpoint`.
 
 ## Parked
 
@@ -60,6 +62,8 @@
 - Two backfills at once pay twice, and the second says "updated 60 of 60 rows" although the first had saved them: nobody needs a second run, and every row ends with one complete text.
 - A full disk stops a Groq backfill at its next save and loses up to 25 paid texts: they cannot be saved then, and the limit is the one the script chose (flow-signal rejected it for Ctrl-C). An Anthropic batch is collected with the printed command.
 - `--resynthesize-template` skips live rows marked "template (fell back from ...)": the engine wrote those only between 2026-08-26 (6d45d79) and 2026-08-28 (cb18543), and "Explain with AI" still works on them.
+- A blank `ANTHROPIC_API_KEY` gives "Could not resolve authentication method": generic, but it names the right kind of setting and nothing is saved wrongly.
+- A blank `GROQ_API_KEY` beside a filled `OPENAI_API_KEY` does not send the OpenAI key to Groq: checked against a local fake server, no request leaves.
 
 ## Rounds
 
@@ -67,3 +71,4 @@
 - r2 2026-12-25: fixed 2, parked 0, handed over 1, dropped 5. Looked for the assumptions behind the r1 fixes and the r1 handovers (configured path, missing value read as a real one, confidence equal to agreement) in every file of the area and its callers. Not checked: real provider responses, real market data, the pages in a browser.
 - r3 2026-12-26: fixed 2, parked 0, handed over 0, dropped 4. Ran the real code on 20 bar shapes (quiet, crash, gap, halt, thin, penny, pinned, DST, early close, zero volume and others) against exact arithmetic, 24 `.env` variants, and the backfill with the real SDKs against a local fake provider. All bars were synthetic. Not checked: real market data, real provider responses, live against replay on the same bars, the pages in a browser.
 - r4 2026-12-26: fixed 0, parked 0, handed over 0, dropped 5. Lens: failures. Ran the backfill through eight interruptions, `poc.py` and the backfill's reads beside a real replay, and the gates on 560 decisions over bars with holes: a new gate that knows only the past, a reused one and a repeated call agreed. No open gaps or handovers were waiting. Not checked: a real provider, Alpaca, real market data, a power loss, `poc.py` on a full disk, the pages in a browser.
+- r5 2026-12-26: fixed 1, parked 0, handed over 0, dropped 2. Lens: untested. Measured branch coverage of the area, then ran the branches no test reached: refused settings in `config.py`, the Groq loop, provider keys left blank, the regime gate without a usable QQQ. No open gaps or handovers were waiting. Coverage excludes four slow test files that hit the time limit of the measurement. Not checked: a real provider, Alpaca, real market data, the pages in a browser.
