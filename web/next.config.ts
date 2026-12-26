@@ -8,6 +8,9 @@ const securityHeaders = [
 
 const nextConfig: NextConfig = {
   poweredByHeader: false,
+  // `next dev` refuses its own scripts to a page opened at another name than localhost, which
+  // leaves that page without refreshes and buttons.
+  allowedDevOrigins: ["127.0.0.1", "[::1]"],
   async headers() {
     return [{ source: "/:path*", headers: securityHeaders }];
   },
