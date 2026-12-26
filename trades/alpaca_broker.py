@@ -257,6 +257,13 @@ class AlpacaBroker:
             if bracket
             else {}
         )
+        if row["purpose"] == "entry":
+            decided = utc(payload.get("decision_at") or row["created_at"])
+            if utc(now()) - decided > UNSENT_ENTRY_LIMIT:
+                self._drop_unsent(
+                    row, "Not sent: the entry was decided too long ago", "stale_decision"
+                )
+                return
         try:
             order = self._client.submit_order(
                 order_data=MarketOrderRequest(
@@ -360,6 +367,7 @@ class AlpacaBroker:
                         row,
                         payload,
                         applied,
+                        qty,
                         price,
                         fill_at,
                         state if applied == qty else "filled",  # it had shares to spare
@@ -477,7 +485,8 @@ class AlpacaBroker:
         conn: sqlite3.Connection,
         row: Mapping[str, Any],
         payload: Mapping[str, Any],
-        qty: int,
+        applied_qty: int,
+        filled_qty: int,
         price: float,
         fill_at: str,
         state: str,
@@ -488,9 +497,12 @@ class AlpacaBroker:
         # record before that of the partly filled order whose place it took.
         if state != "filled" and trade["exit_at"]:
             fill_at, reason = utc(trade["exit_at"]).isoformat(), trade["exit_reason"]
-        delta = qty - row["applied_qty"]
-        # Cumulative notional handles partial fills at different prices.
-        notional = qty * price - row["applied_qty"] * (row["fill_price"] or 0)
+        delta = applied_qty - row["applied_qty"]
+        new_shares = filled_qty - row["filled_qty"]
+        notional = filled_qty * price - row["filled_qty"] * (row["fill_price"] or 0)
+        if delta < new_shares:
+            # The broker reports a cumulative average. Prorate only the new fills on overfill.
+            notional *= delta / new_shares
         signed = 1 if trade["direction"] == "LONG" else -1
         gross = (trade["gross_pnl"] or 0) + signed * (notional - delta * trade["entry"])
         remaining = _remaining_shares(trade) - delta
@@ -629,7 +641,7 @@ class AlpacaBroker:
             # The legs of a fill, also one not seen yet, protect a position: close_position
             # cancels them, once the account confirms the quantity to exit.
             if self._is_bracket_leg(row) and (
-                entry["applied_qty"] > 0 or entry["state"] == "unresolved"
+                entry["applied_qty"] > 0 or entry["state"] not in TERMINAL_ORDER_STATES
             ):
                 continue
             if not row["broker_id"]:
@@ -816,10 +828,6 @@ class AlpacaBroker:
         if _is_bracket(row) and payload.get("pending_exit"):
             self._drop_unsent(row)
             return
-        decided = utc(payload.get("decision_at") or row["created_at"])
-        if utc(now()) - decided > UNSENT_ENTRY_LIMIT:
-            self._drop_unsent(row, "Not sent: the entry was decided too long ago", "stale_decision")
-            return
         self._submit(row["id"])
 
     def _drop_unsent(
@@ -982,7 +990,9 @@ class AlpacaBroker:
             if o["state"] not in TERMINAL_ORDER_STATES
             and (o["trade_id"] == position["db_id"] or o["id"] == entry_id)
         ]
-        for row in active:
+        # A partial entry can still fill for more than the exposure just confirmed.
+        active_entry = [row for row in active if row["id"] == entry_id]
+        for row in active_entry or active:
             if not self._is_bracket_leg(row) and row["purpose"] == "exit":
                 return False
             log_event(

@@ -389,7 +389,9 @@ def test_session_flatten_resolves_lost_entry_response_without_resubmitting(tmp_p
     monkeypatch.setattr(config, "SESSION_POLICY", "flatten")
     trader = LiveTrader(["NVDA"], b.db_path, broker=b)
     trader.tick("2026-10-28T19:56:00Z")
+    assert c.cancels == [c.submitted[0]]
     trader.tick("2026-10-28T19:56:01Z")
+    trader.tick("2026-10-28T19:56:02Z")
     assert len(c.submitted) == 1 and c.submitted[0] in c.cancels
     assert not b.has_open("NVDA")
 
@@ -538,3 +540,82 @@ def test_no_market_exit_when_the_broker_does_not_hold_the_shares(tmp_path):
     end_both_legs(c, b)
     assert b.close_position("NVDA", 98, "LOSS", 1, exit_reason="stop") is None
     assert c.submitted == [parent]
+
+
+@pytest.mark.parametrize("times_out", [False, True])
+def test_parent_fill_during_cancel_keeps_protection_until_exposure_is_confirmed(
+    tmp_path, monkeypatch, times_out
+):
+    import config
+    from live.trader import LiveTrader
+
+    monkeypatch.setattr(config, "SESSION_POLICY", "flatten")
+    client = BracketClient()
+    client.next_state = "new"
+    broker = AlpacaBroker(client=client, db_path=str(tmp_path / "orders.db"))
+    broker.open_position(LONG, 0)
+    parent = client.submitted[0]
+    cancel = client.cancel_order_by_id
+
+    def fill_during_cancel(key):
+        if key != parent:
+            return cancel(key)
+        client.fill(key, 100, 100.5)
+        client.fail = "positions"
+        if times_out:
+            raise TimeoutError("cancel timed out")
+
+    monkeypatch.setattr(client, "cancel_order_by_id", fill_during_cancel)
+    trader = LiveTrader(["NVDA"], broker.db_path, broker=broker)
+    trader.tick("2026-10-28T19:56:00Z")
+    trader.tick("2026-10-28T19:56:05Z")
+    assert client.positions["NVDA"] == 100
+    assert [client.orders[parent + leg].status for leg in ("-stop", "-limit")] == ["new", "new"]
+
+    client.fail = None
+    client.next_state = "filled"
+    for second in (10, 15, 20):
+        trader.tick(f"2026-10-28T19:56:{second}Z")
+    assert client.positions["NVDA"] == 0
+    assert len(client.submitted) == 2
+
+
+def test_overfill_allocates_only_the_new_fills_to_the_remaining_shares(tmp_path):
+    client, broker = setup(tmp_path)
+    parent = client.submitted[0]
+    client.fill(parent + "-limit", 60, 104, "canceled")
+    client.fill(parent + "-stop", 20, 98, "partially_filled")
+    broker.reconcile()
+    client.fill(parent + "-stop", 100, (20 * 98 + 80 * 96) / 100)
+    assert not broker.reconcile()
+    client.positions["NVDA"] = 0
+    assert broker.reconcile()
+    with _connect(broker.db_path) as conn:
+        trade = conn.execute("SELECT pnl, exit_price FROM trades").fetchone()
+        stop = conn.execute(
+            "SELECT filled_qty, applied_qty, fill_price FROM orders WHERE broker_id=?",
+            (parent + "-stop",),
+        ).fetchone()
+    assert tuple(trade) == (70, 101.2)
+    assert tuple(stop) == (100, 40, 96.4)
+
+
+def test_pending_partial_entry_retains_legs_until_parent_cancellation_is_confirmed(
+    tmp_path, monkeypatch
+):
+    client = BracketClient()
+    client.next_state = "partially_filled"
+    client.partial_qty = 25
+    client.cancel_mode = "pending"
+    broker = AlpacaBroker(client=client, db_path=str(tmp_path / "orders.db"))
+    broker.open_position(LONG, 0)
+    parent = client.submitted[0]
+    _flatten(client, broker, monkeypatch, ticks=2)
+    assert set(client.cancels) == {parent}
+    client.fill(parent, 100, 100.5)
+    client.partial_qty = None
+    client.cancel_mode = "confirm"
+    client.next_state = "filled"
+    _flatten(client, broker, monkeypatch)
+    assert client.positions["NVDA"] == 0
+    assert client.requests[-1].qty == 100

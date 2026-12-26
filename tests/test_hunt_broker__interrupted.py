@@ -93,3 +93,27 @@ def test_exit_leaves_at_once_when_the_journal_works_after_a_second_failure(tmp_p
             trader.tick("2026-10-28T18:00:00Z")
     trader.tick("2026-10-28T18:00:05Z")
     assert c.positions["NVDA"] == 0 and len(c.submitted) == 2
+
+
+@pytest.mark.parametrize("minutes, sent", [(5, True), (6, False)])
+def test_entry_expires_during_the_initial_journal_write(tmp_path, monkeypatch, minutes, sent):
+    client = BracketClient()
+    broker = AlpacaBroker(client=client, db_path=str(tmp_path / "orders.db"))
+    signal = {**LONG, "decision_at": DECIDED.isoformat()}
+    signal_id = log_signal(signal, DECIDED - timedelta(minutes=5), broker.db_path)
+    monkeypatch.setattr(module, "now", lambda: DECIDED.isoformat())
+    save = broker._intent
+
+    def pause_after_saving(*args, **kwargs):
+        order = save(*args, **kwargs)
+        later = DECIDED + timedelta(minutes=minutes)
+        monkeypatch.setattr(module, "now", lambda: later.isoformat())
+        return order
+
+    monkeypatch.setattr(broker, "_intent", pause_after_saving)
+    broker.open_position(signal, 0, signal_id)
+    broker.reconcile()
+    assert len(client.submitted) == sent
+    with _connect(broker.db_path) as conn:
+        reason = conn.execute("SELECT skip_reason FROM signals").fetchone()[0]
+    assert reason == (None if sent else "stale_decision")
