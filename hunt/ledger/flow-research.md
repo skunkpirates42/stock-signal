@@ -8,6 +8,8 @@
 - Data of unknown origin is not declared synthetic, so its bundle cannot be imported. That is on purpose.
 - Bundles already in an index keep "accounting version not recorded". Delete `demo-artifacts.db` and import again to see the version.
 - `/research` lists results in import order (SQLite rowid), 50 per page. A comparison is split only where a page ends. An unknown cursor answers 404.
+- Reviews and imports survive a kill: the review writes its files in the last moment, and an import is one transaction. A killed comparison stays refused by the review, the import and a second run; delete the directory and start again.
+- A comparison takes its code identity and dataset digest once, before it loads the data. `run_portfolio` still reads the code again for each replay, but the metadata of `research.py` replaces it.
 
 ## For other areas
 
@@ -22,6 +24,9 @@
 - A comparison whose windows were written as dates (`2026-06-09`, `2026/06/09`) or with a New York offset ran and was reviewed, but its import failed with "Artifact projection fails the A1 schema". Same commit and "Read window times as research.py does", `test_window_times_that_research_accepts_can_be_imported`.
 - The saved result page said "No accounting policy version in these saved sources" although the manifest of the run records version 2. Same commit as the first, `test_reviewed_comparison_reaches_the_research_api`.
 - With more than 50 saved results (17 windows of a regime comparison and three other comparisons gave 54), pages were filled by random ID, so one comparison was scattered over them, and the last page said "No saved result" for results on another page, without a hint or a way back. The list now keeps import order, such cells say "No saved result on this page", and the last page links to the first. The next item under Parked loses its evidence on changing line order. Seen in Chromium. Commit "Keep a comparison together on /research and stop calling paged results missing", `test_paging_keeps_each_comparison_together_and_in_order`, `does not call a result missing when it is on another page, and links back from the last one`.
+- Two comparisons started with the same `--output` (base and adverse in two terminals): both found it empty while they loaded, which takes 35 seconds for 194,000 bars. The second one replaced `protocol.json` and stopped with `FileExistsError`; the first one finished with trades at a spread of 2 and a protocol that said 5. Now the second one is refused and changes nothing. 370e622, `test_second_comparison_cannot_replace_the_costs_a_running_one_recorded`.
+- A file edited or committed while a comparison ran changed the revision, source digest and diff digest of its later results, although the code in memory was the old one, so variants of one comparison showed different code on `/research`. A dataset file replaced while it loaded gave the digest of the new file. 4031c7b, `test_files_changed_during_a_comparison_do_not_change_what_it_says_it_ran`.
+- After `demo-artifacts.db` was deleted to import again, a running dashboard answered 500 on `/research` and every saved result ("Something went wrong") until an import or a restart. The list is now empty and old results are not found. Seen in Chromium. 323f705, `test_pages_answer_after_the_index_is_deleted_under_a_running_dashboard`.
 
 ## Parked
 
@@ -34,6 +39,8 @@
 - `--registration` without `--experiment regime`, and `--min-sessions` without `--review`, are ignored without a message. The output is labelled as the four quality variants and its protocol records no registration and 60 sessions, so nothing false is shown.
 - A regime rejection is counted as "quality gate" under "Execution and skip reasons": wording; "Candidate gate checks" next to it names the regime reason.
 - The button under the paging note touches the text: appearance only, `research-pagination` in `web/src/styles`.
+- Importing one directory twice at the same time shows a raw `IntegrityError` for the second import: nothing is lost or shown twice.
+- The same comparison run twice into two directories can be imported twice and then appears twice: these are two comparisons, and their saved files differ.
 
 ## Rounds
 
