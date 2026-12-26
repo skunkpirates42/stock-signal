@@ -405,7 +405,7 @@ class LiveTrader:
             set_status(
                 self.scope,
                 "blocked" if detail else self._data_status,
-                detail or self._incomplete_detail,
+                self._status_detail(detail),
                 b["start"],
                 self.db_path,
             )
@@ -516,7 +516,7 @@ class LiveTrader:
             set_status(
                 self.scope,
                 "unresolved",
-                f"{reason}. {silence}" if silence else reason,
+                self._status_detail(reason, silence),
                 db_path=self.db_path,
             )
             return
@@ -525,10 +525,7 @@ class LiveTrader:
         set_status(
             self.scope,
             "blocked" if detail else "no data" if silence else self._data_status,
-            detail
-            or silence
-            or self._incomplete_detail
-            or "Worker heartbeat; data freshness is separate",
+            self._status_detail(detail, silence) or "Worker heartbeat; data freshness is separate",
             db_path=self.db_path,
         )
 
@@ -579,6 +576,10 @@ class LiveTrader:
         if not self.incomplete:
             return ""
         return f"{', '.join(sorted(self.incomplete))}: missing five-minute bars"
+
+    def _status_detail(self, problem, silence=None):
+        """The problem, then what is missing: open positions need bars in every state."""
+        return ". ".join(filter(None, (problem, silence or self._incomplete_detail)))
 
     def _log_execution_state_change(self, status, detail):
         # Reasons embed exception text (object addresses, counts) that changes every
@@ -878,7 +879,7 @@ class LiveTrader:
         set_status(
             self.scope,
             "blocked" if detail else self._data_status,
-            detail or self._incomplete_detail,
+            self._status_detail(detail),
             decision_at,
             self.db_path,
         )

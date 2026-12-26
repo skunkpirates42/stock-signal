@@ -77,7 +77,8 @@ def test_missing_minutes_do_not_hide_a_blocked_engine(trader):
     minutes(trader, "2026-06-10T14:05Z", 1)  # closes the incomplete bucket before a heartbeat
     row = reported(trader)
     assert row["status"] == "blocked"
-    assert "Legacy" in row["detail"]
+    assert row["detail"].startswith("Legacy")
+    assert row["detail"].endswith("AAA, BBB: missing five-minute bars")
 
 
 def test_silence_does_not_replace_a_more_urgent_state(trader, monkeypatch):
@@ -86,7 +87,11 @@ def test_silence_does_not_replace_a_more_urgent_state(trader, monkeypatch):
     trader.broker.blocked = "Legacy open positions have unknown execution scope"
     trader.tick("2026-06-10T15:00Z")
     row = reported(trader)
-    assert (row["status"], row["detail"]) == ("blocked", trader.broker.blocked)
+    assert row["status"] == "blocked"
+    assert row["detail"] == (
+        "Legacy open positions have unknown execution scope. "
+        "No market data since 2026-06-10 14:05 UTC"
+    )
 
     trader.broker.blocked = None
     trader.broker.open_position(
@@ -98,6 +103,35 @@ def test_silence_does_not_replace_a_more_urgent_state(trader, monkeypatch):
     row = reported(trader)
     assert row["status"] == "unresolved"
     assert "No market data since 2026-06-10 14:05 UTC" in row["detail"]
+
+
+def test_block_does_not_hide_a_symbol_without_bars(trader):
+    trader.broker.blocked = "Legacy open positions have unknown execution scope"
+    minutes(trader, "2026-06-10T14:00Z", 5)
+    trader.tick("2026-06-10T14:05:36Z")
+    assert reported(trader)["detail"] == trader.broker.blocked
+    missing = f"{trader.broker.blocked}. BBB: missing five-minute bars"
+
+    minutes(trader, "2026-06-10T14:05Z", 5, ["AAA"])
+    minutes(trader, "2026-06-10T14:10Z", 1, ["AAA"])  # closes the bucket before a heartbeat
+    trader._drain_ready(at=utc("2026-06-10T14:10:36Z"))
+    assert reported(trader)["detail"] == missing
+    trader.tick("2026-06-10T14:10:40Z")
+    assert (reported(trader)["status"], reported(trader)["detail"]) == ("blocked", missing)
+
+
+def test_missed_flatten_names_the_symbol_without_bars(trader, monkeypatch):
+    monkeypatch.setattr(config, "SESSION_POLICY", "flatten")
+    entry = {"ticker": "AAA", "direction": "LONG", "entry": 100, "stop": 98, "target": 104}
+    trader.broker.open_position({**entry, "entry_at": "2026-06-10T15:00:00+00:00"}, 0)
+    position = trader.broker.open_positions["AAA"]
+    position["db_id"] = log_trade_open(position, trader.db_path, "live")
+    minutes(trader, "2026-06-10T19:50Z", 5, ["BBB"])
+    minutes(trader, "2026-06-10T19:55Z", 5, ["BBB"])
+    trader.tick("2026-06-10T20:00:36Z")
+    row = reported(trader)
+    assert row["status"] == "unresolved"
+    assert row["detail"].endswith("price. AAA: missing five-minute bars")
 
 
 @pytest.mark.parametrize(
