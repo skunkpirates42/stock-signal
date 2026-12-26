@@ -72,9 +72,11 @@ def _select_replay(runs: dict[str, dict], replays: list[dict]) -> tuple[str | No
 def _portfolios(db_path: str) -> list[tuple[str, list[dict]]]:
     """Group a database's trades into (title, trades), keeping only one replay run."""
     _prepare(db_path)
+    # Runs first: a replay may commit its last trades and lose its marker between the two reads.
+    # The other way round, its trades without that commit would pass for a finished run.
+    runs = _replay_runs(db_path)
     trades = load_closed_trades(db_path)
     replays = [t for t in trades if t["source"] == "backtest"]
-    runs = _replay_runs(db_path)
     shown_run, note = _select_replay(runs, replays) if replays else (None, "")
 
     groups: dict[tuple, list[dict]] = {}
