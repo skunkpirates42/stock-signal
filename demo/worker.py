@@ -241,18 +241,41 @@ class DemoWorker:
         self.lease_seconds = lease_seconds
         self.heartbeat_seconds = heartbeat_seconds
         self.timeout_seconds = timeout_seconds
+        self._stop_held = False
+        self._stop_pending = False
+
+    def request_stop(self) -> None:
+        """Exit from a signal handler, or as soon as the current attempt can be left cleanly."""
+        self._stop_pending = True
+        if not self._stop_held:
+            sys.exit(0)
+
+    def _allow_stop(self) -> None:
+        self._stop_held = False
+        if self._stop_pending:
+            sys.exit(0)
 
     def _make_directories(self) -> None:
         for directory in (self.attempts_dir, self.logs_dir, self.results_dir):
             directory.mkdir(parents=True, exist_ok=True, mode=0o700)
 
     def run_once(self) -> Optional[str]:
+        # A stop that was held while the last attempt was wrapped up is still due.
+        self._allow_stop()
         # A user may have cleared these while the worker was waiting. Before the claim, so that a
         # root that is gone for good leaves the run in the queue.
         self._make_directories()
         self.store.recover_expired_leases()
-        job = self.store.claim_next(lease_seconds=self.lease_seconds)
+        # From the claim until the replay process is watched, a stop would leave a run without
+        # a worker, or a process that nobody ends. _supervise allows it again.
+        self._stop_held = True
+        try:
+            job = self.store.claim_next(lease_seconds=self.lease_seconds)
+        except BaseException:
+            self._stop_held = False
+            raise
         if job is None:
+            self._allow_stop()
             return None
         attempt_dir = self.attempts_dir / job.lease_token
         prepared = False
@@ -325,6 +348,8 @@ class DemoWorker:
         return phase if phase in PHASES else None
 
     def _supervise(self, job: ClaimedJob, attempt_dir: Path) -> str:
+        if self._stop_pending:
+            sys.exit(0)
         with open(attempt_dir / "child.log", "wb") as log:
             child = subprocess.Popen(
                 [*CHILD_COMMAND, str(attempt_dir)],
@@ -337,6 +362,7 @@ class DemoWorker:
             )
         interrupted_by = None
         try:
+            self._allow_stop()
             deadline = time.monotonic() + self.timeout_seconds
             while True:
                 try:
@@ -359,6 +385,8 @@ class DemoWorker:
                     interrupted_by = "cancel"
                     break
         finally:
+            # Held until the next run_once, so that a stop cannot leave the process or its run.
+            self._stop_held = True
             # The only stop per attempt: a second one after the group is gone could hit a reused ID.
             _stop(child)
         if interrupted_by == "timeout":
@@ -534,7 +562,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         # An impatient second Ctrl-C must not cut the cleanup short; it takes seconds at most.
         for stop_signal in stop_signals:
             signal.signal(stop_signal, signal.SIG_IGN)
-        sys.exit(0)
+        worker.request_stop()
 
     for stop_signal in stop_signals:
         # A signal ignored at startup (nohup) must stay ignored.
