@@ -9,6 +9,7 @@ asynchronously at confirmed market fills.
 
 import json
 import logging
+import time
 from collections import deque
 from datetime import datetime, timezone
 
@@ -43,6 +44,10 @@ BARS_PER_SESSION = 78
 
 # An entry is executable only this long after the bar that decided it.
 MAX_ENTRY_DELAY = pd.Timedelta(minutes=5)
+
+# Once failed requests took this long, a batch asks REST for no further symbol: stop checks
+# and decisions wait for these requests, and an unanswered one alone takes 10 seconds.
+FAILED_FILL_SECONDS = 10
 
 
 def floor_5min(ts):
@@ -83,6 +88,7 @@ class LiveTrader:
         self.processed = {}
         self.seeded = False
         self.unfilled_gaps = set()  # symbols whose window may miss bars that REST can supply
+        self.fill_failed_at = {}  # monotonic time of each symbol's last failed request
         self.watermark = None
         self.worker_error = None
         self.worker_failure_count = 0
@@ -188,6 +194,29 @@ class LiveTrader:
             ts = earlier[1] if earlier else ts
         window = self.windows[symbol]
         return not window or utc(window[-1]["timestamp"]) < ts - pd.Timedelta(minutes=5)
+
+    def _fill_gaps(self, symbols, until):
+        """Fill what REST supplies; after long failures the rest waits for the next bar."""
+        recovered = set()
+        lost = 0.0
+        # The longest-ago failure first, so that one bad symbol cannot starve the others;
+        # then open positions, because a stop may have been touched in their missed bars.
+        order = sorted(
+            self.unfilled_gaps.intersection(symbols),
+            key=lambda s: (self.fill_failed_at.get(s, 0), not self.broker.has_open(s), s),
+        )
+        for symbol in order:
+            if lost >= FAILED_FILL_SECONDS:
+                break
+            started = time.monotonic()
+            if self._fill_gap(symbol, until):
+                recovered.add(symbol)
+            if symbol in self.unfilled_gaps:
+                self.fill_failed_at[symbol] = time.monotonic()
+                lost += self.fill_failed_at[symbol] - started
+            else:
+                self.fill_failed_at.pop(symbol, None)
+        return recovered
 
     def _fill_gap(self, symbol, until):
         """Add the bars the engine missed before `until`. True if one closed a position."""
@@ -613,7 +642,7 @@ class LiveTrader:
         )
         decision_at = ts + pd.Timedelta(minutes=5)
         self.unfilled_gaps.update(s for s in bars if self._gap_before(s, ts))
-        recovered = {s for s in sorted(bars) if s in self.unfilled_gaps and self._fill_gap(s, ts)}
+        recovered = self._fill_gaps(bars, ts)
         for s, bar in sorted(bars.items()):
             self.processed[s] = ts
             if s in self.unfilled_gaps:
