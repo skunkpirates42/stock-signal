@@ -57,4 +57,14 @@ describe("run history", () => {
     expect(await show(new Date().toISOString())).not.toContain("no recent worker heartbeat");
     expect(await show("2026-09-24T12:00:05Z")).toContain("no recent worker heartbeat");
   });
+
+  it("treats a cursor of a replaced job database as an unknown page, other failures as errors", async () => {
+    const open = () => Page({ searchParams: Promise.resolve({ cursor: RUN_ID }) });
+    vi.mocked(getJobs).mockRejectedValueOnce(
+      Object.assign(new Error("gone"), { name: "DemoNotFound" }),
+    );
+    await expect(open()).rejects.toMatchObject({ digest: "NEXT_HTTP_ERROR_FALLBACK;404" });
+    vi.mocked(getJobs).mockRejectedValueOnce(new Error("/runs responded 503"));
+    await expect(open()).rejects.toThrow("responded 503");
+  });
 });
