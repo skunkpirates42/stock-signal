@@ -11,6 +11,9 @@
 - A registration's `cost_policy_version` is compared with the configured costs only for the two labels frozen in `docs/experiments/cost-evidence.md`. `accounting_policy_version` and `calendar` are free text that nothing compares: no document freezes an accounting label for registrations, and every run uses XNYS.
 - Nothing writes `adverse_cost_loss` into a manifest, so a review of a registered run always reports that evidence as missing.
 - `concentration` and `subgroups` of a review use closed trades only; `removal` also values open positions.
+- `research/shadow.py` changed in r4, and `signals/engine.py` (hashed too) changed in signals r4, so no shadow run saved before that resumes. D1 to D3 lose nothing more by waiting for one common change.
+- A shadow runner reads the saved state again before each batch, history load and artifact, but only if another runner changed it. Two runners on one run are safe and equal one runner.
+- A review writes `decision-memo.md` first and `marked-review.json` last. A memo without the review file means the review was stopped; run it again.
 
 ## For other areas
 
@@ -32,6 +35,10 @@
 - A regime run registered with `base-modeled-v1` or `adverse-modeled-v1` was saved as the registered evaluation although the configured costs were others. 8a204f9, `test_registered_run_uses_the_costs_it_registered`. Sibling of the universe and feed checks of r1.
 - The review of a window that ends between bars (15:59 New York) left out the last traded bar: the same trades showed a marked P&L of 491 instead of 585. 0321dcb, `test_review_values_every_bar_the_window_traded`.
 - `removal.without_best_ticker` in `marked-review.json` took away only the closed P&L of the best ticker, not its open position; a run that lost 10 without it was shown with a gain of 57. f3ac95e, `test_result_without_the_best_ticker_leaves_out_its_open_position`.
+- A review stopped by a full disk left half of `marked-review.json`; every retry said "Review already exists; preserve the saved results". Both files are now written whole or not at all. 95900a5, `test_review_stopped_by_a_full_disk_can_be_repeated`. A half file left by older code must still be deleted by hand.
+- Two shadow runners on one run (the old one still alive after a restart) overwrote each other: 15 of 30 bars were gone from the state, the open position was lost and opened a second time. b1ee25b, `test_two_runners_on_one_run_keep_one_portfolio`, `test_history_cannot_be_added_after_another_runner_started_the_run`.
+- Ctrl-C inside a shadow batch kept its bar in memory; the retry was refused as "out-of-order completed batch", and the event was missing from the run for good. d91695d, `test_batch_stopped_with_ctrl_c_can_be_retried`.
+- replay/H3 (15-minute bars) was fixed by d5f5b3d, and saved-results/H3 (`synthetic` in the protocol) by flow-research r1. Both are closed.
 
 ## Parked
 
@@ -45,6 +52,8 @@
 - A cost label with a typing difference, such as `Adverse-Modeled-v1`, is not compared: unknown labels are allowed on purpose.
 - The share of missing sessions counts a session with a single bar as present: that is its documented definition, and sparse IEX bars are normal.
 - The cost inventory calls a source "missing" when its only file is unreadable: `exclusions` names the file and the reason, as documented.
+- A comparison stopped by a full disk must start again from zero, also when only `comparison.json` or `comparison.md` was missing: it fails loudly, and the rule on interrupted comparisons above applies.
+- A full disk while `scripts/cost_evidence.py --output` replaces an old report leaves half a report: the command fails visibly and makes it again in a second.
 
 ## Rounds
 
