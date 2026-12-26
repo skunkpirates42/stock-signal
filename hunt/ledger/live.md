@@ -13,7 +13,7 @@
 - Behind an unfilled hole a local position keeps its old `observed_at` and `observed_bars` in the journal, on purpose: the missed bars are checked once REST answers. If the position closes on a normal bar first, the missed bars are never checked or counted.
 - Several incomplete buckets in a row delay the check of a stop until the next complete bar. The recorded price and time are still those of the first touch.
 - `start-live.sh` waits 30 seconds: the SDK takes up to 10 to close its stream, then `worker.stop()` may join for 15. No automated test covers that number.
-- Since r4 `seed()` survives a failed request: that symbol starts with an empty window, shows as `incomplete`, and is filled, with its missed stops checked, on its first live bar. If every symbol fails, the start still ends with the error.
+- Since r4 `seed()` survives a failed request: that symbol starts with an empty window, shows as `incomplete`, and is filled, with its missed stops checked, on its first live bar. After 10 seconds of failed requests it asks for no further symbol; open positions go first. If no request succeeded, the start still ends with the error.
 - `on_event` only reports. Its errors are logged as `event_not_shown` and never reach the batch.
 - `hunt/test.sh` runs the tests with SIGINT ignored, and bash cannot trap a signal that was ignored at its start. A test that sends Ctrl-C to a script must reset SIGINT in the child first.
 
@@ -44,7 +44,7 @@
 - H1 (was handed to market-data): `fetch_bars` had no time limit. Fixed there in 2ffa90d, `tests/test_hunt_market_data__rest_timeout.py`.
 - Ctrl-C while `start-live.sh` was still waiting for the API or the dashboard left the engine, API and web app running unseen (every time, bash 5.2), so the next start could run beside the old engine. A second Ctrl-C during the shutdown killed the engine at once, before its last writes. 0c9b6a5, `test_ctrl_c_while_the_services_start_stops_them`, `test_second_ctrl_c_does_not_cut_off_the_engine_shutdown`.
 - `run_live.py` in the background after its terminal was gone (`disown`, `exit`): every print failed inside the batch, so the first LONG or SHORT ended it. Later symbols got no signal, and that paper signal got no order. 0c0c2b1, `test_engine_without_its_terminal_trades_on`.
-- One lost history request at the start ended the engine, and `start-live.sh` then stopped the API and dashboard too, also with open positions. c3cc1b1, `test_one_failed_request_does_not_end_the_start`.
+- One lost history request at the start ended the engine, and `start-live.sh` then stopped the API and dashboard too, also with open positions. c3cc1b1, `test_one_failed_request_does_not_end_the_start`, `test_dead_rest_server_delays_the_start_only_briefly`.
 
 ## Parked
 
@@ -65,3 +65,4 @@
 - r1 2026-12-25: fixed 6, parked 0, handed over 0, dropped 4. Not checked: a real Alpaca connection, macOS sleep on a real machine, `start-live.sh` end to end.
 - r2 2026-12-25: fixed 5, parked 0, handed over 1, dropped 2. Settled flow-signal/H1 and broker/H1. Not checked: a real Alpaca connection, macOS and its bash 3.2, real computer sleep, any browser.
 - r3 2026-12-26: fixed 1, parked 0, handed over 0, dropped 1. Settled market-data/H3. Lens: simulated minute streams through the real `LiveTrader` with the local broker; the real worker thread once, with a REST server that never answers. Not checked: recorded market data, a real Alpaca connection, the Alpaca broker path (flow-order ran it), macOS, any browser. The review found that the first form of the fix cut off slow answers and let one bad symbol starve the others; both fixed.
+- r4 2026-12-26: fixed 3, parked 0, handed over 0, dropped 2. Lens: failures. Real Ctrl-C in a terminal at each phase of `start-live.sh` with invented services, a terminal that is gone, lost history requests, a full disk, a locked journal, random restarts. Not checked: macOS and its bash 3.2, a real Alpaca connection, the Alpaca broker with a full disk, `start-live.sh` with the real API and web app. The review found that the first form of the start fix waited out every dead request in turn, and two ways the launcher test could hang on macOS; fixed.

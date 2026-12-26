@@ -309,3 +309,28 @@ def test_start_without_any_history_says_why(tmp_path, monkeypatch):
     trader = LiveTrader(["AAA", "BBB"], str(tmp_path / "journal.db"))
     with pytest.raises(ConnectionError, match="REST unavailable"):
         trader.seed()
+
+
+@pytest.mark.parametrize("answering", [{"HHH"}, set()])
+def test_dead_rest_server_delays_the_start_only_briefly(tmp_path, monkeypatch, answering):
+    rest = Rest(monkeypatch, "2026-06-10T13:30Z", 6)
+    symbols = ["AAA", "BBB", "CCC", "HHH"]
+    trader = LiveTrader(symbols, str(tmp_path / "journal.db"))
+    trader.broker.open_positions["HHH"] = {"ticker": "HHH", "direction": "LONG"}
+    clock = [0.0]
+
+    def get(symbol, limit):
+        if symbol in answering:
+            return rest.get(symbol, limit)
+        clock[0] += 10
+        raise ConnectionError("read timed out")
+
+    monkeypatch.setattr("time.monotonic", lambda: clock[0])
+    monkeypatch.setattr("live.trader.get_bars", get)
+    if answering:
+        trader.seed()
+        assert trader.incomplete == {"AAA", "BBB", "CCC"}
+    else:
+        with pytest.raises(ConnectionError, match="read timed out"):
+            trader.seed()
+    assert clock[0] == 10

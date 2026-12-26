@@ -46,7 +46,7 @@ BARS_PER_SESSION = 78
 # An entry is executable only this long after the bar that decided it.
 MAX_ENTRY_DELAY = pd.Timedelta(minutes=5)
 
-# Once failed requests took this long, a batch asks REST for no further symbol: stop checks
+# Once failed requests took this long, a batch or the start asks REST for no further symbol: stop checks
 # and decisions wait for these requests, and an unanswered one alone takes 10 seconds.
 FAILED_FILL_SECONDS = 10
 
@@ -153,11 +153,18 @@ class LiveTrader:
     def seed(self):
         """Load the history. A symbol whose request fails is filled with its first live bar."""
         failed = None
-        for s in self.symbols:
+        lost = 0.0
+        # Open positions first: a stop may have been touched while the engine was off.
+        for s in sorted(self.symbols, key=lambda s: (not self.broker.has_open(s), s)):
+            if lost >= FAILED_FILL_SECONDS:
+                self.incomplete.add(s)
+                continue
+            started = time.monotonic()
             try:
                 records = self._completed_history(s)
             except Exception as exc:
                 failed = exc
+                lost += time.monotonic() - started
                 self.incomplete.add(s)
                 self._log_unfilled(s)
                 continue

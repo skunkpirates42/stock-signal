@@ -77,10 +77,34 @@ class Launcher:
         os.close(side)
         self.shown = b""
 
+    def read(self, seconds):
+        """Append what the terminal shows; False after a silence or at its end."""
+        if not select.select([self.terminal], [], [], seconds)[0]:
+            return False
+        try:
+            chunk = os.read(self.terminal, 4096)
+        except OSError:  # Linux: nobody has the terminal open any more
+            return False
+        self.shown += chunk
+        return bool(chunk)
+
     def wait_for_output(self, text):
         while text not in self.shown:
-            assert select.select([self.terminal], [], [], 20)[0], self.shown
-            self.shown += os.read(self.terminal, 4096)
+            assert self.read(20), self.shown
+
+    def wait_for_exit(self, seconds=45):
+        """Keep reading: on macOS a process may not exit before its output is read."""
+
+        def ended():
+            self.read(0)
+            return self.process.poll() is not None
+
+        assert wait_until(ended, seconds), self.shown
+
+    def close_terminal(self):
+        if self.terminal is not None:
+            os.close(self.terminal)
+            self.terminal = None
 
     def wait_for_engine(self):
         assert wait_until(lambda: self.engine.exists() and self.engine.read_text().strip())
@@ -100,8 +124,9 @@ class Launcher:
         return found
 
     def cleanup(self):
+        self.close_terminal()
         self.process.kill()
-        self.process.wait()
+        self.process.wait(timeout=20)
         for group in self.alive():
             try:
                 os.killpg(group, signal.SIGKILL)
@@ -127,7 +152,7 @@ def test_engine_stops_when_the_terminal_is_gone(launch, sent):
     launcher = launch()
     launcher.wait_for_output(b"Ctrl-C stops all services")
     launcher.wait_for_engine()
-    os.close(launcher.terminal)  # every later write to the terminal fails
+    launcher.close_terminal()  # every later write to the terminal fails
     launcher.process.send_signal(sent)
     launcher.process.wait(timeout=40)
     assert wait_until(launcher.stopped.exists, 3)
@@ -141,7 +166,7 @@ def test_ctrl_c_while_the_services_start_stops_them(launch, curl):
     launcher.wait_for_engine()
     time.sleep(0.5)  # into the wait for the API
     os.write(launcher.terminal, b"\x03")
-    launcher.process.wait(timeout=40)
+    launcher.wait_for_exit()
     assert wait_until(launcher.stopped.exists, 3)
     assert wait_until(lambda: not launcher.alive(), 3)
 
@@ -154,6 +179,6 @@ def test_second_ctrl_c_does_not_cut_off_the_engine_shutdown(launch):
     launcher.wait_for_output(b"Stopping services")
     time.sleep(1.5)
     os.write(launcher.terminal, b"\x03")
-    launcher.process.wait(timeout=45)
+    launcher.wait_for_exit()
     assert launcher.stopped.exists()
     assert launcher.alive() == []

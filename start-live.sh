@@ -44,10 +44,10 @@ names=()
 
 stop_all() {
   local status=$?
-  trap - EXIT
   # A closed terminal window makes every echo fail; the services must stop anyway.
   # A second Ctrl-C must not kill the engine before its last writes; the wait is bounded.
   trap '' HUP INT TERM
+  trap - EXIT
   set +e
   echo "Stopping services..." 2>/dev/null
   for pid in "${pids[@]}"; do
