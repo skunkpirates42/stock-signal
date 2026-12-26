@@ -19,6 +19,7 @@ import os
 import sqlite3
 import sys
 import time
+from contextlib import closing
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -68,10 +69,19 @@ def load_blank(db_path, limit=None, sql=SELECT_BLANK):
 
 
 def save(db_path, updates):
-    conn = sqlite3.connect(db_path)
-    conn.executemany("UPDATE signals SET reasoning = ?, synthesis_source = ? WHERE id = ?", updates)
-    conn.commit()
-    conn.close()
+    # The texts may be paid for, and a replay into the same journal can hold the write lock
+    # for longer than any one timeout, so wait for it.
+    while True:
+        try:
+            with closing(sqlite3.connect(db_path, timeout=30)) as conn, conn:
+                conn.executemany(
+                    "UPDATE signals SET reasoning = ?, synthesis_source = ? WHERE id = ?", updates
+                )
+            return
+        except sqlite3.OperationalError as exc:
+            if "locked" not in str(exc):
+                raise
+            print("  the journal is locked by another program, still waiting to save...")
 
 
 def run_anthropic_batch(rows):
