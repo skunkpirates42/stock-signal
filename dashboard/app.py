@@ -12,6 +12,7 @@ import functools
 import logging
 import os
 import sqlite3
+import threading
 from contextlib import closing
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -96,6 +97,7 @@ def create_app(
     prices = PositionPrices()
     market = MarketStatus()
     unsaved_explanations: dict[int, dict] = {}
+    explaining: dict[int, threading.Lock] = {}
 
     @app.route("/api/market-status")
     def api_market_status():
@@ -269,6 +271,12 @@ def create_app(
 
     @app.route("/api/signals/<int:signal_id>/explain", methods=["POST"])
     def api_explain(signal_id):
+        # A second request, from another tab or a reopened row, waits for the answer of the first
+        # and finds it saved. Otherwise both would pay.
+        with explaining.setdefault(signal_id, threading.Lock()):
+            return _explain(signal_id)
+
+    def _explain(signal_id):
         # The live loop stores free template text for every signal; a real LLM call happens
         # only here, when someone actually asks to read one. Already-synthesized rows are
         # returned as-is so a second request costs nothing.

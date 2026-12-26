@@ -1,6 +1,8 @@
 """An explanation that was paid for must reach the reader."""
 
 import sqlite3
+import threading
+from concurrent.futures import ThreadPoolExecutor
 
 import config
 from dashboard import app as dashboard_app
@@ -32,4 +34,32 @@ def test_explanation_is_shown_although_a_replay_holds_the_write_lock(tmp_path, m
     assert response.json["reasoning"] == "paid text"
     # The text is kept, so asking again does not pay again.
     assert client.post(url).json["reasoning"] == "paid text"
+    assert len(answers) == 1
+
+
+def test_asking_twice_at_once_pays_once(tmp_path, monkeypatch):
+    db = str(tmp_path / "journal.db")
+    init_db(db)
+    signal_id = log_signal({"ticker": "AAA", "direction": "LONG", "confidence": 0.7}, db_path=db)
+    answers = []
+    second_request_asks = threading.Event()
+
+    def answer(signal):
+        answers.append(signal)
+        if len(answers) > 1:
+            second_request_asks.set()
+        # A provider needs seconds, so a second request arrives before the first is answered.
+        second_request_asks.wait(1)
+        return {"reasoning": f"paid text {len(answers)}", "synthesis_source": "anthropic:test"}
+
+    monkeypatch.setattr(dashboard_app, "synthesize", answer)
+    app = dashboard_app.create_app(db)
+
+    def ask(_):
+        return app.test_client().post(f"/api/signals/{signal_id}/explain").json["reasoning"]
+
+    with ThreadPoolExecutor(2) as pool:
+        texts = list(pool.map(ask, range(2)))
+
+    assert texts == ["paid text 1", "paid text 1"]
     assert len(answers) == 1
