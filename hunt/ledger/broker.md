@@ -11,6 +11,8 @@
 - Journal rows written before r1 keep their fill times with a space instead of `T`.
 - `reconcile` reads all open orders with one request and looks up by ID only what that list lacks: entries, `held` stops (forum reports say Alpaca leaves them out of open orders) and orders that ended. An order missing from the list proves nothing.
 - `close_position` settles only its own ticker (`_confirm_exposure`), then needs the account to hold at least the journal quantity in the same direction, with or without a bracket. Extra shares stay and still block entries. The intent is stored first, so ticks go on with it after an outage or restart.
+- `tests/test_hunt_broker__sdk_contract.py` drives the broker through the installed SDK with Alpaca's JSON and no network. Extend it when the question is what the SDK sends or returns (it sends quantities as `53.0`); its answers are written from the SDK models and docs, not recorded from Alpaca.
+- An exit refused every tick for 2 hours left 1500 order rows; a tick then took about 0.1 s, and `/api/status` groups the rows. No problem at that size.
 
 ## For other areas
 
@@ -35,6 +37,7 @@
 ## Parked
 
 - A leg replaced at Alpaca (state `replaced`) never counts as finished and its successor is not discovered, so entries stay blocked. No evidence that it happens without a manual change. Next step: check in a paper account whether a partly filled target resizes the stop in place or replaces it.
+- A stock split while an Alpaca position is held overnight. Fake account, 53 shares at 188.60, both legs canceled, then 530 shares and bars at 18.80: the raw price counts as a touched stop, 53 of 530 shares are sold, the journal records a loss of about 90%, and the other 477 stay without protection. Not confirmed: whether Alpaca cancels or adjusts the legs at a split; if they rest, a touched level sends no market exit, but a session flatten cancels them and sells 53 all the same. The missing part is the owner's answer to market-data/D2 on raw prices. Next step: after that answer, look up what Alpaca does with GTC bracket legs, then hold the exit back when the account shows a split.
 
 ## Rejected
 
@@ -45,8 +48,11 @@
 - `apply_accounting_posting` can stop halfway through one posting: the error ends the replay, so no result uses the state.
 - A refused cancel (HTTP 422, the order had already ended) blocks entries for one tick only: the next lookup by ID clears it.
 - Local positions mapped from old journals have no NULL that stops the simulator: `entry_cost` gets the column default 0, the other fields are read with a fallback.
+- (r3) Realistic input could make the journal differ from the account: 32 single brackets (eight tickers, both directions, partial legs, a restart), 20 runs of two sessions with the real engine, and the same 20 with 429, 502 and lost answers, all through the installed SDK, ended with equal shares and P&L (at most 4 cents apart per run, from rounding partial fills).
+- (r3) Local fills with costs: 4000 random portfolios of 30 steps matched an independent decimal calculation of P&L and capital, and never reserved more than the capital.
 
 ## Rounds
 
 - r1 2026-12-25: fixed 4, parked 2, handed over 2, dropped 5. Two owner decisions. Offline only, never run against Alpaca.
 - r2 2026-12-25: fixed 3, parked 0, handed over 0, dropped 2. Offline only, never run against Alpaca: the content of its open order list and the request limit are not verified there.
+- r3 2026-12-26: fixed 0, parked 1, handed over 0, dropped 2. Added a test of the SDK contract and one for a short account that differs from the journal; no product code changed. Offline only, never run against Alpaca: its JSON, refusals and leg states are invented after the SDK models and docs.

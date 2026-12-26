@@ -37,6 +37,18 @@ def test_stop_sells_only_its_own_shares_when_the_account_holds_more(tmp_path):
     assert c.positions["NVDA"] == 50 and not b.open_positions
 
 
+@pytest.mark.parametrize("held,left", [(-60, -60), (-150, -50)])
+def test_stop_of_a_short_buys_back_only_shares_the_account_owes(tmp_path, held, left):
+    c = FakeClient()
+    b = LegacyBroker(client=c, db_path=str(tmp_path / "orders.db"))
+    b.open_position({**LONG, "direction": "SHORT", "stop": 102.0, "target": 96.0}, 0)
+    c.positions["NVDA"] = held
+    trader = LiveTrader(["NVDA"], b.db_path, broker=b)
+    bar = {"open": 100, "high": 103, "low": 99, "close": 102, "volume": 1000}
+    trader.process_batch({"NVDA": {**bar, "timestamp": "2026-10-28T18:00Z"}})
+    assert c.positions["NVDA"] == left
+
+
 def test_stop_waits_out_an_outage_and_then_exits_without_another_bar(tmp_path):
     c, b, trader = position_without_bracket(tmp_path, 100)
     c.fail = "positions"
