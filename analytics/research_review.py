@@ -291,7 +291,7 @@ def marked_metrics(trades, bars, start, end, capital=100000, cashflows=()):
     marks = pd.DataFrame(prices).sort_index().ffill()
     # Replay windows select bar starts, so the close of the final bar can come at or after end.
     bar_starts = marks.index - pd.Timedelta(minutes=5)
-    marks = marks[(bar_starts >= utc(start)) & (bar_starts < utc(end))]
+    marks = marks[(marks.index > utc(start)) & (bar_starts < utc(end))]
     if marks.empty:
         raise ValueError("No valuation observations in window")
     idx = marks.index

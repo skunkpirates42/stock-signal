@@ -10,6 +10,7 @@
 - The registered feed is not compared with a synthetic or unknown dataset feed, because the shared fixture registration names another feed.
 - A registration's `cost_policy_version` is compared with the configured costs only for the two labels frozen in `docs/experiments/cost-evidence.md`. `accounting_policy_version` and `calendar` are free text that nothing compares: no document freezes an accounting label for registrations, and every run uses XNYS.
 - Nothing writes `adverse_cost_loss` into a manifest, so a review of a registered run always reports that evidence as missing.
+- `concentration` and `subgroups` of a review use closed trades only; `removal` also values open positions.
 
 ## For other areas
 
@@ -29,6 +30,8 @@
 - A regime run on other symbols or another feed than registered was saved as the registered evaluation. 4ce23ad, `test_registered_run_refuses_another_universe` and `test_registered_run_refuses_another_feed`.
 - `research.py` accepted 15- and 30-minute bars and wrote a normal comparison with zero trades for every variant. d5f5b3d, `test_comparison_refuses_bars_the_engine_cannot_trade`. Sibling of replay/S3.
 - A regime run registered with `base-modeled-v1` or `adverse-modeled-v1` was saved as the registered evaluation although the configured costs were others. 8a204f9, `test_registered_run_uses_the_costs_it_registered`. Sibling of the universe and feed checks of r1.
+- The review of a window that ends between bars (15:59 New York) left out the last traded bar: the same trades showed a marked P&L of 491 instead of 585. 0321dcb, `test_review_values_every_bar_the_window_traded`.
+- `removal.without_best_ticker` in `marked-review.json` took away only the closed P&L of the best ticker, not its open position; a run that lost 10 without it was shown with a gain of 57. f3ac95e, `test_result_without_the_best_ticker_leaves_out_its_open_position`.
 
 ## Parked
 
@@ -36,7 +39,7 @@
 
 ## Rejected
 
-- A review would fail when no session of a window has bars for every symbol: this needs symbols that never trade on the same day.
+- A review would fail when no session of a window has bars for every symbol: this needs symbols that never trade on the same day. Seen again in r3 with a two-day holdout where two symbols each miss a different full day (`Out of range float values are not JSON compliant: nan`); still not realistic.
 - `--min-sessions` with any value but 60 is refused: the criterion is frozen on purpose.
 - An interrupted comparison leaves a directory that a second run refuses: intended, and the message says why.
 - A cost label with a typing difference, such as `Adverse-Modeled-v1`, is not compared: unknown labels are allowed on purpose.
@@ -47,3 +50,4 @@
 
 - r1 2026-12-25: fixed 4, parked 0, handed over 1, dropped 3. Two questions on shadow runs for the owner. Lens: user flows and error paths of comparison, registration, review, shadow and cost inventory. An independent review found one gap in the feed check, unnamed trials in the risk reasons and three weak tests; all are corrected. Not checked: real market data, a successful import of a real comparison, a shadow run on real events, the pages in a browser.
 - r2 2026-12-25: fixed 2, parked 1, handed over 0, dropped 3. One owner decision. Lens applied to the bugs of research, replay, accounting and live. Marked P&L of two invented 19-session datasets with gaps (overnight and flatten, two holdouts) equals a separate calculation, and the cost inventory counts their trades correctly. An independent review broke neither fix and found one weak test case and two inexact ledger lines; corrected. Not checked: real market data, a shadow run on real events, the pages in a browser.
+- r3 2026-12-26: fixed 2, parked 0, handed over 0, dropped 1. No new owner decision; D1 to D3 are still unanswered. Lens: 20 invented five-minute datasets through `run_comparison` and `review` (sparse bars, pre-market bars, New York timestamps, high and low volatility, a missing day, a late listing, halts, DST, early closes, a year change, a stock split, flatten, fees, two holdouts, two symbols), a registered regime run through the command line on the data with halts, nine shadow runs, one of them on three sessions, and the cost inventory of one comparison. Separate calculations of marked P&L, session inventory and the strength and RVOL gates agree, except for the two fixes. Shadow runs restarted every seven batches equal uninterrupted ones, and their RVOL and P&L agree with separate calculations. Not checked: real market data, the pages in a browser, whether the raw split jump should be traded (market-data/D2). An independent review broke the first version of the window fix (a window starting at 15:59 crashed the review) and did not break the second fix; corrected, `test_review_accepts_windows_that_meet_inside_the_last_bar`.

@@ -197,6 +197,18 @@ def test_review_values_every_bar_the_window_traded(end):
     assert marked["max_marked_drawdown"] == 20 - 10
 
 
+def test_review_accepts_windows_that_meet_inside_the_last_bar(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "WARMUP_BARS", 10**6)  # sessions only; no signals needed
+    windows = json.loads((FIXTURES / "windows.json").read_text())
+    windows[0]["end"] = windows[1]["start"] = "2026-06-09T15:59-04:00"
+    (tmp_path / "windows.json").write_text(json.dumps(windows))
+    run_comparison(
+        FIXTURES / "bars.json", tmp_path / "windows.json", tmp_path / "out", allow_synthetic=True
+    )
+    for row in review(tmp_path / "out")["trials"]:
+        assert set(row["eligible_sessions"]) <= set(row["marked"]["marked_pnl_by_session"])
+
+
 def test_result_without_the_best_ticker_leaves_out_its_open_position(tmp_path, monkeypatch):
     # The window ends while positions are open, and part of the best ticker's gain is unrealized.
     windows = json.loads((FIXTURES / "windows.json").read_text())
