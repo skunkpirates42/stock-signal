@@ -151,6 +151,13 @@ describe("account-position view", () => {
     expect(derive(state).selectedAccount).toBe("paper-b");
   });
 
+  it("opens on an account with positions when no worker of any account was seen", () => {
+    const state = positionState();
+    state.accounts = state.accounts.map((seen) => ({ ...seen, heartbeat_at: null }));
+    state.accounts[0].journal_positions = {}; // a mapped account with closed trades only
+    expect(derive(state).selectedAccount).toBe("paper-b");
+  });
+
   it("opens on the account whose worker runs now, not on a replaced one", () => {
     const state = positionState();
     state.accounts[0] = {

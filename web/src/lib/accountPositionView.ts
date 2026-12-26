@@ -8,7 +8,8 @@ function defaultAccount({ accounts, stale_seconds }: PositionState): string | un
   const newest = Math.max(...beats.filter(Number.isFinite));
   const recent = accounts.filter((_, index) => newest - beats[index] <= stale_seconds * 1000);
   const running = recent.find(({ worker_status }) => worker_status !== "stopped");
-  return (running ?? recent[0] ?? accounts[0])?.account;
+  const holding = accounts.find(({ journal_positions }) => Object.keys(journal_positions).length);
+  return (running ?? recent[0] ?? holding ?? accounts[0])?.account;
 }
 
 export function deriveAccountPositionView({
