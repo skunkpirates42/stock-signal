@@ -23,7 +23,13 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import config
-from signals.llm_synthesis import _prompt_for, _template_reasoning, signal_from_row
+from signals.llm_synthesis import (
+    ANTHROPIC_MAX_TOKENS,
+    _prompt_for,
+    _template_reasoning,
+    finished_text,
+    signal_from_row,
+)
 
 _COLUMNS = "id, ticker, direction, confidence, entry, stop, target, rr, indicators_json"
 
@@ -79,7 +85,7 @@ def run_anthropic_batch(rows):
             custom_id="sig-%d" % r["id"],
             params=MessageCreateParamsNonStreaming(
                 model=config.LLM_MODEL,
-                max_tokens=300,
+                max_tokens=ANTHROPIC_MAX_TOKENS,
                 messages=[{"role": "user", "content": _prompt_for(signal_from_row(r))}],
             ),
         )
@@ -103,9 +109,10 @@ def run_anthropic_batch(rows):
         if result.result.type != "succeeded":
             print("  id=%d failed: %s" % (signal_id, result.result.type))
             continue
-        text = "".join(b.text for b in result.result.message.content if b.type == "text").strip()
-        if text:
-            updates.append((text, source, signal_id))
+        try:
+            updates.append((finished_text(result.result.message), source, signal_id))
+        except ValueError as exc:
+            print("  id=%d failed: %s" % (signal_id, exc))
     return updates
 
 

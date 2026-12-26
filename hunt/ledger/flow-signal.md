@@ -7,6 +7,9 @@
 - `signals.skip_reason` is written when the signal is journaled and, for live signals only, again when its entry is dropped later. Replay signals whose entry was dropped keep an empty reason, because research reports count them as "eligible".
 - A paper order that Alpaca accepts first and rejects or expires later leaves its signal without a reason; the page then says that the entry has not filled or was dropped, and the status line lists today's refusals.
 - The codes of `skip_reason` come from `live/trader.py`; `web/src/lib/skipReason.ts` turns them into text and shows an unknown code as it is.
+- H1 below is settled: live fixed it in 8f7cbfe and c3bc157.
+- A backfilled row whose answer was refused or cut stays selected, so the next `backfill_reasoning.py` run asks, and pays, for it again.
+- An explanation written by a provider is final: `/api/signals/<id>/explain` never asks again. So `signals/llm_synthesis.py` must raise for anything that is not a finished answer; the row then keeps its template text and the button.
 
 ## For other areas
 
@@ -15,11 +18,14 @@
 ## Decisions for the owner
 
 - D1 The local simulator never enters on the last bar of a session: a LONG or SHORT decided at 15:55 New York time waits for the 15:55 bar and is then dropped, while the Alpaca path sends its order at 15:55. Options: keep; let the simulator fill at the open of the last bar; stop both paths at 15:55. Recommendation: stop both, because a position opened five minutes before the close mostly carries overnight risk. Until then the signal says "the session was over before an entry was possible".
+- D2 "Explain with AI" gives the provider 10 seconds. The reason in the code, that the call runs inside the live bar handler, no longer holds: the live loop writes template text only, and the page waits 60 seconds. A model that thinks first may need longer; the page then says that the explanation failed. Options: keep; or raise it to about 45 seconds. Two tests in `tests/test_llm_synthesis.py` fix the value 10. Recommendation: raise it.
 
 ## Settled
 
 - web-data/G1 and web-views/G1: /signals showed a LONG or SHORT that was never traded without saying so. In a simulated live run of two sessions 802 of 890 trade signals were not traded, 742 because the ticker already had a position. e390d98, `skipReason.hunt-flow-signal.test.tsx`.
 - A local entry that was dropped on the next bar, or a paper entry that placed no order, left its signal in the journal without any reason. e390d98, `tests/test_hunt_flow_signal__skip_reason.py`.
+- With `LLM_MODEL` set to a model that thinks first (Claude Haiku 5.5, Sonnet 5 and newer), "Explain with AI" could show a text cut off mid-sentence, which was then saved for good, or fail. The limit of 300 tokens includes the thinking. Unfinished or refused answers are now never saved, here and in `scripts/backfill_reasoning.py`. c10f017, `test_model_that_thinks_first_still_explains_the_signal`, `test_unfinished_text_is_not_saved_as_the_explanation`, `test_backfill_saves_only_finished_text`.
+- With `GROQ_MODEL` set to a model outside the qwen family (gpt-oss, Llama), every explanation failed, because `reasoning_effort="none"` was sent to all. c10f017, `test_groq_models_of_other_families_explain_too`, `test_groq_scratchpad_is_not_saved_as_the_explanation`.
 
 ## Parked
 
@@ -28,7 +34,11 @@
 - Live minute aggregation could decide differently from replay: 1,336 signals and 88 trades were identical for the same bars.
 - /signals could time out on a journal of several years: 474,000 signals answer in at most about 2 seconds, and the page waits 10.
 - The session calendar could fail after New Year: 2027 sessions and early closes resolve.
+- `SESSION_POLICY=flatten`, another `ACCOUNT_NAMESPACE`, spreads and other lateness values could leave an untraded signal without a reason, or a position open after the close: not in four simulated runs of four sessions, one with an early close.
+- The filters of the signal search (every source, ticker, direction, confidence, dates, WAIT, page, snapshot) could disagree with each other: 1,500 random combinations equal an independent filter on 899 rows with mixed time formats.
+- `BAR_LATENESS_SECONDS=0` can close a bar before its last minute arrives: the setting asks for exactly that, `.env.example` names 35, and the status says `incomplete`.
 
 ## Rounds
 
 - r1 2026-12-25: fixed 2, parked 0, handed over 1, dropped 3. Settled the open halves of web-data/G1 and web-views/G1. Checked in Chromium with the real API on a simulated live journal. Not checked: a real Alpaca stream or account, a real LLM provider, macOS notifications, Firefox.
+- r2 2026-12-26: fixed 2, parked 0, handed over 0, dropped 3. One owner decision. Lens: rarely used settings and filters. The provider rules come from the documentation in the Groq SDK and from Claude API documentation; the fixes ran only against fakes. Not checked: a real LLM provider, a real Alpaca stream or account, the pages in a browser (no web file changed).
