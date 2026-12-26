@@ -27,7 +27,11 @@ def test_waitress_serves_configured_loopback_port(monkeypatch, tmp_path, request
     run_dashboard.main()
 
     app = server.call_args.args[0]
-    assert server.call_args.kwargs == {"host": "127.0.0.1", "port": 8345}
+    assert server.call_args.kwargs == {
+        "host": "127.0.0.1",
+        "port": 8345,
+        "threads": run_dashboard.SERVER_THREADS,
+    }
     assert app.test_client().get("/api/status").status_code == 200
     output = capsys.readouterr()
     assert "GET '/api/status' 200" in output.err
