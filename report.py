@@ -102,6 +102,10 @@ def _portfolios(db_path: str) -> list[tuple[str, list[dict]]]:
                 f"\nEnding capital and drawdown % assume a start of {config.STARTING_CAPITAL:,.0f}; "
                 "the balance of this account is not recorded."
             )
+        if scope[0] is None:
+            title += (
+                "\nNo source is recorded: the figures may add up live trades and several replays."
+            )
         portfolios.append((title, rows))
     if runs and not replays:
         portfolios.append(("backtest / " + _omitted(runs, list(runs)[-1]), []))
