@@ -6,7 +6,7 @@ import pandas as pd
 import pytest
 
 from data.sessions import utc
-from db.logger import _connect
+from db.logger import _connect, log_trade_open
 from live.trader import LiveTrader
 
 STEP = pd.Timedelta(minutes=5)
@@ -209,7 +209,7 @@ def test_dead_rest_server_delays_a_batch_only_briefly(tmp_path, monkeypatch):
     monkeypatch.setattr("live.trader.get_bars", unanswered)
     ts = "2026-06-10T14:15Z"
     trader.process_batch({s: bar(ts) for s in symbols})
-    assert clock[0] <= 20
+    assert clock[0] == 10
     assert asked[0] == "HHH"  # an open position may have a missed stop
     assert trader.incomplete == set(symbols)
 
@@ -218,3 +218,50 @@ def test_dead_rest_server_delays_a_batch_only_briefly(tmp_path, monkeypatch):
     trader.process_batch({s: bar("2026-06-10T14:20Z") for s in symbols})
     assert not trader.incomplete
     assert {len(trader.windows[s]) for s in symbols} == {11}
+
+
+@pytest.mark.parametrize("dead", [set(), {"AAA"}])
+def test_slow_or_single_failing_requests_do_not_starve_other_symbols(tmp_path, monkeypatch, dead):
+    symbols = ["AAA", "BBB", "CCC", "DDD", "EEE"]
+    rest = Rest(monkeypatch, "2026-06-10T13:30Z", 20)
+    trader = LiveTrader(symbols, str(tmp_path / "journal.db"))
+    trader.seed()
+    clock = [0.0]
+
+    def slow(symbol, limit):
+        clock[0] += 10 if symbol in dead else 3
+        if symbol in dead:
+            raise ConnectionError("read timed out")
+        return rest.get(symbol, limit)
+
+    monkeypatch.setattr("time.monotonic", lambda: clock[0])
+    monkeypatch.setattr("live.trader.get_bars", slow)
+    if dead:  # a full outage first, so that every symbol has failed before
+        monkeypatch.setattr("live.trader.get_bars", lambda s, n: slow("AAA", n))
+        for ts in pd.date_range("2026-06-10T15:15Z", periods=6, freq=STEP):
+            trader.process_batch({s: bar(ts) for s in symbols})
+        monkeypatch.setattr("live.trader.get_bars", slow)
+    for ts in pd.date_range("2026-06-10T15:45Z", periods=2 if dead else 1, freq=STEP):
+        trader.process_batch({s: bar(ts) for s in symbols})
+    assert trader.incomplete == dead
+
+
+def test_position_closed_by_a_missed_bar_is_not_reentered_on_the_same_bar(tmp_path, monkeypatch):
+    rest = Rest(monkeypatch, "2026-06-10T13:30Z", 60)
+    trader = LiveTrader(["AAA"], str(tmp_path / "journal.db"))
+    trader.seed()
+    trader.broker.open_positions["AAA"] = opened = {
+        "ticker": "AAA",
+        "direction": "LONG",
+        "entry": 100.0,
+        "stop": 98.0,
+        "target": 104.0,
+        "shares": 1,
+        "entry_bar": 0,
+        "entry_at": "2026-06-10T18:30:00+00:00",
+    }
+    opened["db_id"] = log_trade_open(opened, trader.db_path, "live")
+    rest.bars[utc("2026-06-10T18:30Z")] = bar("2026-06-10T18:30Z", low=97)
+    signals = trader.process_batch({"AAA": bar("2026-06-10T18:35Z")})
+    assert journaled_exit(trader)[0] == "recovered_stop"
+    assert signals["AAA"]["skip_reason"] == "exited_this_bar"
