@@ -38,6 +38,8 @@ FAILED_ORDER_STATES = ("rejected", "expired", "suspended")
 REFUSED_SUBMISSION_CODES = {400, 401, 403, 404, 422, 429}
 # Long enough for an accepted order to become visible to a lookup by client ID.
 UNKNOWN_ORDER_GRACE = timedelta(minutes=5)
+# Same limit as live.trader.MAX_ENTRY_DELAY, which only sees an entry before it is journaled.
+UNSENT_ENTRY_LIMIT = timedelta(minutes=5)
 OrderRow = Mapping[str, Any] | sqlite3.Row
 
 
@@ -776,10 +778,24 @@ class AlpacaBroker:
         return _is_bracket(row) and known_leg_count != 2 and row["applied_qty"] > 0
 
     def _resolve_pending_submission(self, row: Mapping[str, Any]) -> None:
-        if _is_bracket(row) and _payload(row).get("pending_exit"):
-            # No request was sent: cancel the durable intent locally.
+        payload = _payload(row)
+        # No request was sent, so either case cancels the durable intent locally.
+        if _is_bracket(row) and payload.get("pending_exit"):
             with _connect(self.db_path) as conn:
                 _update(conn, "orders", row["id"], {"state": "canceled", "updated_at": now()})
+            return
+        decided = utc(payload.get("decision_at") or row["created_at"])
+        if row["purpose"] == "entry" and utc(now()) - decided > UNSENT_ENTRY_LIMIT:
+            # A locked journal, a full disk or a stop came between saving and sending it.
+            reason = "Not sent in time: the entry was decided too long ago"
+            log_event(
+                logger, "order_not_sent", logging.WARNING, order_id=row["id"], ticker=row["ticker"]
+            )
+            with _connect(self.db_path) as conn:
+                values = {"state": "canceled", "last_error": reason, "updated_at": now()}
+                _update(conn, "orders", row["id"], values)
+                if row["signal_id"] is not None:
+                    _update(conn, "signals", row["signal_id"], {"skip_reason": "stale_decision"})
             return
         self._submit(row["id"])
 
