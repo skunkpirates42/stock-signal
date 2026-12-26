@@ -245,7 +245,7 @@ class DemoWorker:
         self._stop_pending = False
 
     def request_stop(self) -> None:
-        """Exit from a signal handler, or as soon as a starting attempt can be cleaned up."""
+        """Exit from a signal handler, or as soon as the current attempt can be left cleanly."""
         self._stop_pending = True
         if not self._stop_held:
             sys.exit(0)
@@ -260,7 +260,7 @@ class DemoWorker:
             directory.mkdir(parents=True, exist_ok=True, mode=0o700)
 
     def run_once(self) -> Optional[str]:
-        # A stop that was held while a replay process failed to start is still due.
+        # A stop that was held while the last attempt was wrapped up is still due.
         self._allow_stop()
         # A user may have cleared these while the worker was waiting. Before the claim, so that a
         # root that is gone for good leaves the run in the queue.
@@ -303,7 +303,6 @@ class DemoWorker:
                 pass  # Already settled, or left for lease recovery.
             raise
         except Exception:
-            self._stop_held = False
             if not prepared:
                 # Nothing has run, and every other queued run would fail the same way. Stopping
                 # with the runs still queued is better than using them all up.
@@ -349,6 +348,8 @@ class DemoWorker:
         return phase if phase in PHASES else None
 
     def _supervise(self, job: ClaimedJob, attempt_dir: Path) -> str:
+        if self._stop_pending:
+            sys.exit(0)
         with open(attempt_dir / "child.log", "wb") as log:
             child = subprocess.Popen(
                 [*CHILD_COMMAND, str(attempt_dir)],
@@ -384,6 +385,8 @@ class DemoWorker:
                     interrupted_by = "cancel"
                     break
         finally:
+            # Held until the next run_once, so that a stop cannot leave the process or its run.
+            self._stop_held = True
             # The only stop per attempt: a second one after the group is gone could hit a reused ID.
             _stop(child)
         if interrupted_by == "timeout":

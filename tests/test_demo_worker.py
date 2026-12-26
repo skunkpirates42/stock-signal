@@ -651,6 +651,48 @@ def test_stop_during_a_replay_that_cannot_start_still_ends_the_worker(store, wor
     assert store.job_detail("local", job_id)["data"]["status"]["state"] == "queued"
 
 
+def test_stop_right_after_the_claim_returns_the_run_without_starting_it(store, worker, monkeypatch):
+    job_id, _ = store.submit("local", run_request())
+    claim = store.claim_next
+
+    def stopped_after_the_claim(**kwargs):
+        job = claim(**kwargs)
+        worker.request_stop()
+        return job
+
+    monkeypatch.setattr(store, "claim_next", stopped_after_the_claim)
+    monkeypatch.setattr(worker_module.subprocess, "Popen", lambda *a, **k: pytest.fail("started"))
+    with pytest.raises(SystemExit):
+        worker.run_once()
+    status = store.job_detail("local", job_id)["data"]["status"]
+    assert (status["state"], status["attempt"]["value"]) == ("queued", 0)
+
+
+@pytest.mark.parametrize("ending, state", [("broken", "queued"), ("finished", "completed")])
+def test_stop_while_an_attempt_is_wrapped_up_settles_its_run_first(
+    store, worker, tmp_path, monkeypatch, ending, state
+):
+    job_id, _ = store.submit("local", run_request())
+    if ending == "broken":
+        fake_child(monkeypatch, tmp_path, "time.sleep(60)\n")
+
+        def disk_full(*args, **kwargs):
+            raise sqlite3.OperationalError("database or disk is full")
+
+        monkeypatch.setattr(store, "heartbeat", disk_full)
+    stop = worker_module._stop
+
+    def interrupted_stop(child):
+        worker.request_stop()
+        stop(child)
+
+    monkeypatch.setattr(worker_module, "_stop", interrupted_stop)
+    assert worker.run_once() == state
+    assert store.job_detail("local", job_id)["data"]["status"]["state"] == state
+    with pytest.raises(SystemExit):
+        worker.run_once()
+
+
 def test_second_ctrl_c_does_not_interrupt_the_cleanup(store, tmp_path):
     job_id, _ = store.submit("local", run_request())
     process, child_pid = start_worker_process(
