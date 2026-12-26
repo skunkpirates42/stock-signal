@@ -45,15 +45,16 @@ class RandomLegIds(BracketClient):
 
 
 @pytest.mark.parametrize("lookup_fails", [False, True])
+@pytest.mark.parametrize("target_state", ["canceled", "pending_cancel"])
 @pytest.mark.parametrize("target_time", ["2026-06-10T14:05:00+00:00", None])
 def test_partial_target_then_stop_while_off_closes_the_trade_when_the_stop_filled(
-    tmp_path, target_time, lookup_fails
+    tmp_path, target_time, target_state, lookup_fails
 ):
     client = RandomLegIds()
     broker = AlpacaBroker(client=client, db_path=str(tmp_path / "journal.db"))
     broker.open_position(LONG, 0)
 
-    client.fill("f-target", 40, 104, "canceled")
+    client.fill("f-target", 40, 104, target_state)
     client.orders["f-target"].filled_at = target_time and datetime.fromisoformat(target_time)
     client.fill("0-stop", 60, 98)
     client.orders["0-stop"].filled_at = datetime.fromisoformat("2026-06-11T15:00:00+00:00")
