@@ -4,7 +4,7 @@ import pytest
 
 import config
 from dashboard.app import create_app
-from db.logger import close_trade, init_db, log_trade_open
+from db.logger import close_trade, init_db, log_trade_open, start_run
 
 
 @pytest.fixture
@@ -91,3 +91,62 @@ def test_every_listed_portfolio_leads_to_its_own_figures(journal):
     assert totals == [5.0, -70.0, 100.0, 0]
     replay = {"source": "backtest", "backend": "local", "account": "local", "n_closed": 1}
     assert client.get("/api/portfolios").get_json() == [replay, *live]
+
+
+def _replay(db, add, *pnls, **manifest):
+    scope = {"source": "backtest", "backend": "local", "account": "local"}
+    run_id = start_run({**scope, **manifest}, db)
+    for pnl in pnls:
+        add("2026-01-05T15:00:00+00:00", pnl, "backtest", account="local", run_id=run_id)
+    return run_id
+
+
+def test_replay_figures_name_the_run_they_cover(journal):
+    db, add = journal
+    client = create_app(db_path=db).test_client()
+
+    def replays(query="source=backtest"):
+        return client.get(f"/api/metrics?{query}").get_json()["replay_runs"]
+
+    unfinished = _replay(db, add, 5.0, feed="iex", replay_status="unfinished")
+    shown = {"backend": "local", "account": "local", "run_id": unfinished, "feed": "iex"}
+    assert replays() == [{**shown, "unfinished": True, "other_runs": 0, "newer": None}]
+
+    finished = _replay(db, add, 7.0, feed="synthetic:seeded-fixture")
+    shown = {**shown, "run_id": finished, "feed": "synthetic:seeded-fixture", "unfinished": False}
+    assert replays() == [{**shown, "other_runs": 1, "newer": None}]
+
+    _replay(db, add, 9.0, feed="iex", replay_status="unfinished")
+    assert replays() == [{**shown, "other_runs": 2, "newer": "unfinished"}]
+
+    _replay(db, add, feed="iex")
+    # A blended view holds replays too; a view of live trades or of another account does not.
+    assert replays("") == [{**shown, "other_runs": 2, "newer": "no_trades"}]
+    assert replays("source=live") == []
+    assert replays("source=backtest&account=other") == []
+
+
+def test_replay_without_a_recorded_run_is_not_given_one(journal):
+    db, add = journal
+    add("2026-01-05T15:00:00+00:00", 1.0, "backtest", backend=None, account=None)
+    client = create_app(db_path=db).test_client()
+    [run] = client.get("/api/metrics?source=backtest&account=unknown").get_json()["replay_runs"]
+    assert (run["run_id"], run["feed"], run["unfinished"]) == (None, None, False)
+
+
+def test_assumed_start_is_declared_only_where_the_real_one_is_unknown(journal):
+    db, add = journal
+    add("2026-03-02T15:00:00+00:00", 100.0, backend="local", account="local")
+    add("2026-03-03T15:00:00+00:00", -500.0, backend="alpaca", account="PA1")
+    add("2026-03-04T15:00:00+00:00", -500.0, backend="alpaca", account="PA1")
+    add("2026-03-04T15:00:00+00:00", 5.0, backend=None, account=None)
+    client = create_app(db_path=db).test_client()
+
+    def assumed(query):
+        return client.get(f"/api/metrics?{query}").get_json()["assumed_start"]
+
+    assert assumed("backend=local") is None
+    # Not the equity at the start of the window, which holds the earlier loss.
+    assert assumed("backend=alpaca&from=2026-03-04") == config.STARTING_CAPITAL
+    assert assumed("backend=unknown") == config.STARTING_CAPITAL
+    assert assumed("") == config.STARTING_CAPITAL

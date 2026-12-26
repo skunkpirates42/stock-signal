@@ -180,6 +180,11 @@ def create_app(
             start = round(start, 2)
         m = compute_metrics(trades, start)
         m["equity"] = equity_curve(trades, start)
+        m["replay_runs"] = runs.behind(trades)
+        # Only the simulator really starts with the configured capital. An Alpaca account has a
+        # balance of its own, which is not journaled; rows without a backend may come from one.
+        simulated = all(t["backend"] == "local" for t in trades)
+        m["assumed_start"] = None if simulated else config.STARTING_CAPITAL
         return jsonify(m)
 
     @app.route("/api/portfolios")
