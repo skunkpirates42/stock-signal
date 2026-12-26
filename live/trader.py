@@ -30,6 +30,7 @@ from db.logger import (
     save_position,
     set_skip_reason,
     set_status,
+    transaction,
 )
 from signals.engine import generate_signal
 from signals.indicators import compute_indicators
@@ -658,36 +659,49 @@ class LiveTrader:
         # Allocate at the open before any later intrabar exits can release capital.
         for s, bar in sorted(bars.items()):
             pending = self.pending.pop(s, None)
-            if self.source == "live" and not self.is_alpaca:
-                with _connect(self.db_path) as conn:
-                    conn.execute(
-                        "DELETE FROM local_pending WHERE scope=? AND ticker=?", (self.scope, s)
-                    )
-            opened = False
-            if pending and executable and not self.broker.has_open(s) and not self.broker.blocked:
-                same_session = utc(pending["decision_at"]).date() == ts.date()
+            pos = None
+            # One transaction: an entry leaves the journal only together with its trade or reason.
+            with transaction(self.db_path):
+                if self.source == "live" and not self.is_alpaca:
+                    with _connect(self.db_path) as conn:
+                        conn.execute(
+                            "DELETE FROM local_pending WHERE scope=? AND ticker=?", (self.scope, s)
+                        )
                 if (
-                    same_session
-                    and pd.Timedelta(0) <= ts - utc(pending["decision_at"]) <= MAX_ENTRY_DELAY
-                    and not (
-                        config.SESSION_POLICY == "flatten"
-                        and decision_at >= session_bounds(ts)[1] - pd.Timedelta(minutes=5)
-                    )
+                    pending
+                    and executable
+                    and not self.broker.has_open(s)
+                    and not self.broker.blocked
                 ):
-                    fill = {**pending, "entry": float(bar["open"]), "entry_at": ts.isoformat()}
-                    pos = self.broker.open_position(fill, self.bar_count[s], pending["signal_id"])
-                    if pos:
-                        pos["db_id"] = log_trade_open(pos, self.db_path, self.source)
-                        self._emit("open", pos)
-                        opened = True
-            if pending and not opened:
-                # Replay keeps its journal as decided; saved comparisons count these reasons.
-                if self.source == "live":
+                    same_session = utc(pending["decision_at"]).date() == ts.date()
+                    if (
+                        same_session
+                        and pd.Timedelta(0) <= ts - utc(pending["decision_at"]) <= MAX_ENTRY_DELAY
+                        and not (
+                            config.SESSION_POLICY == "flatten"
+                            and decision_at >= session_bounds(ts)[1] - pd.Timedelta(minutes=5)
+                        )
+                    ):
+                        fill = {
+                            **pending,
+                            "entry": float(bar["open"]),
+                            "entry_at": ts.isoformat(),
+                        }
+                        pos = self.broker.open_position(
+                            fill, self.bar_count[s], pending["signal_id"]
+                        )
+                if pos:
+                    pos["db_id"] = log_trade_open(pos, self.db_path, self.source)
+                elif pending and self.source == "live":
+                    # Replay keeps its journal as decided; saved comparisons count these reasons.
                     set_skip_reason(
                         pending["signal_id"],
                         self._drop_reason(pending, ts, executable),
                         self.db_path,
                     )
+            if pos:
+                self._emit("open", pos)
+            elif pending:
                 log_event(
                     logger,
                     "entry_dropped",
@@ -786,7 +800,19 @@ class LiveTrader:
                     reason = "quality_gate"
             signal["skip_reason"] = reason
             synthesize(signal, provider="template")
-            sid = log_signal(signal, ts, self.db_path, self.source)
+            pending = None
+            # One transaction: a journaled signal without a reason has its entry on record.
+            with transaction(self.db_path) as conn:
+                sid = log_signal(signal, ts, self.db_path, self.source)
+                if not reason and not self.is_alpaca:
+                    pending = {**signal, "signal_id": sid}
+                    if self.source == "live":
+                        conn.execute(
+                            "INSERT OR REPLACE INTO local_pending VALUES (?,?,?)",
+                            (self.scope, s, json.dumps(pending)),
+                        )
+            if pending:
+                self.pending[s] = pending
             log_event(
                 logger,
                 "signal",
@@ -799,22 +825,14 @@ class LiveTrader:
                 run_id=self.run_id,
             )
             self._emit("signal", signal)
-            if not reason:
-                if self.is_alpaca:
-                    self.broker.open_position(signal, self.bar_count[s], sid)
-                    if not self.broker.has_open(s):
-                        # Uncertain requests stay open; this one was refused or never sent.
-                        set_skip_reason(sid, "entry_not_accepted", self.db_path)
-                    self._broker_events()
-                else:
-                    self.pending[s] = {**signal, "signal_id": sid}
-                    log_event(logger, "entry_pending", scope=self.scope, ticker=s, signal_id=sid)
-                    if self.source == "live":
-                        with _connect(self.db_path) as conn:
-                            conn.execute(
-                                "INSERT OR REPLACE INTO local_pending VALUES (?,?,?)",
-                                (self.scope, s, json.dumps(self.pending[s])),
-                            )
+            if pending:
+                log_event(logger, "entry_pending", scope=self.scope, ticker=s, signal_id=sid)
+            elif not reason:
+                self.broker.open_position(signal, self.bar_count[s], sid)
+                if not self.broker.has_open(s):
+                    # Uncertain requests stay open; this one was refused or never sent.
+                    set_skip_reason(sid, "entry_not_accepted", self.db_path)
+                self._broker_events()
             results[s] = signal
         # A completed batch proves pipeline recovery only after durable execution
         # state has also recovered. Empty/stale batches above never clear failures.
