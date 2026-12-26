@@ -1,8 +1,12 @@
 """The replay command: refused output, unusable datasets, provenance and unfinished runs."""
 
+import contextlib
 import json
+import sqlite3
 import subprocess
 import sys
+import threading
+import time
 from pathlib import Path
 
 import pandas as pd
@@ -258,3 +262,118 @@ def test_share_price_above_the_position_size_is_named(tmp_path, monkeypatch, cap
         (line,) = [line for line in text.splitlines() if "BRK.A" in line]
         assert "one share" in line
         assert not any(name in line for name in [*traded, "FLAT"])
+
+
+def test_manifest_ignores_a_repository_that_does_not_track_this_code(tmp_path, monkeypatch):
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com"]
+    subprocess.check_call([*git, "init", "-q"], cwd=tmp_path)
+    subprocess.check_call([*git, "commit", "-q", "--allow-empty", "-m", "other"], cwd=tmp_path)
+    copy = tmp_path / "stock-signal"
+    copy.mkdir()
+    (copy / "README.md").write_text("theirs\n")
+    subprocess.check_call([*git, "add", "."], cwd=tmp_path)
+    subprocess.check_call([*git, "commit", "-q", "-m", "their file"], cwd=tmp_path)
+    (copy / "backtest.py").write_text("a = 1\n")
+    monkeypatch.setattr(backtest, "__file__", str(copy / "backtest.py"))
+    assert backtest.manifest_for({}, "fixture")["revision"] == "unknown"
+    # Committed there, the same code is identified by that repository.
+    subprocess.check_call([*git, "add", "."], cwd=tmp_path)
+    subprocess.check_call([*git, "commit", "-q", "-m", "vendored"], cwd=tmp_path)
+    head = subprocess.check_output([*git, "rev-parse", "HEAD"], cwd=tmp_path, text=True).strip()
+    assert backtest.manifest_for({}, "fixture")["revision"] == head
+
+
+def test_full_disk_during_the_export_shows_the_result_and_allows_a_retry(
+    tmp_path, monkeypatch, capsys
+):
+    out = tmp_path / "out"
+    args = ("--dataset", FIXTURE, "--output", out, "--db", tmp_path / "replay.db")
+    write_text = Path.write_text
+
+    def full_disk(path, text, *a, **k):
+        if path.name == "report.txt":
+            write_text(path, text[:10])
+            raise OSError(28, "No space left on device")
+        return write_text(path, text, *a, **k)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "write_text", full_disk)
+        with pytest.raises(SystemExit) as stopped:
+            run_command(patch, *args)
+    shown = capsys.readouterr()
+    assert "Closed trades" in shown.out and "Artifacts:" not in shown.out
+    assert "No space left on device" in str(stopped.value.code)
+    assert list(out.iterdir()) == []
+    run_command(monkeypatch, *args)
+    assert {p.name for p in out.iterdir()} == set(backtest.RESULT_FILES)
+
+
+def test_closed_pipe_does_not_cost_the_saved_result(tmp_path, monkeypatch):
+    def closed_pipe(metrics):
+        raise BrokenPipeError
+
+    report = backtest.format_report
+    # The report file is rendered first; the terminal, as with `| head -1`, is gone after that.
+    uses = iter([report, closed_pipe])
+    monkeypatch.setattr(backtest, "format_report", lambda metrics: next(uses)(metrics))
+    out = tmp_path / "out"
+    with pytest.raises(BrokenPipeError):
+        run_command(
+            monkeypatch, "--dataset", FIXTURE, "--output", out, "--db", tmp_path / "replay.db"
+        )
+    assert {p.name for p in out.iterdir()} == set(backtest.RESULT_FILES)
+
+
+@pytest.mark.parametrize("moment", ["run_portfolio", "_result_files"])
+def test_output_taken_by_another_replay_meanwhile_is_kept_and_the_result_shown(
+    tmp_path, monkeypatch, capsys, moment
+):
+    out = tmp_path / "out"
+    step = getattr(backtest, moment)
+
+    def slower_than_the_other(*args, **kwargs):
+        result = step(*args, **kwargs)
+        (out / "manifest.json").write_text("theirs")
+        return result
+
+    monkeypatch.setattr(backtest, moment, slower_than_the_other)
+    with pytest.raises(SystemExit) as stopped:
+        run_command(
+            monkeypatch, "--dataset", FIXTURE, "--output", out, "--db", tmp_path / "replay.db"
+        )
+    shown = capsys.readouterr()
+    assert "Closed trades" in shown.out
+    assert "Refusing to overwrite" in str(stopped.value.code)
+    assert [p.name for p in out.iterdir()] == ["manifest.json"]
+    assert (out / "manifest.json").read_text() == "theirs"
+
+
+def test_another_writer_gets_the_journal_between_the_days_of_a_replay(tmp_path, monkeypatch):
+    # A second replay, or the live engine with a shared DB_PATH, waits in SQLite's busy
+    # handler, which looks at the lock only every 100 ms and gives up after 30 seconds.
+    bars = {s: pd.DataFrame(rows) for s, rows in json.loads(FIXTURE.read_text()).items()}
+    db = str(tmp_path / "replay.db")
+
+    def write():
+        with contextlib.closing(sqlite3.connect(db, timeout=30)) as conn, conn:
+            conn.execute("INSERT INTO signals(ticker) VALUES ('OTHER')")
+
+    writer = threading.Thread(target=write)
+    process = backtest.LiveTrader.process_batch
+    calls, written = [], []
+
+    def with_a_waiting_writer(self, batch):
+        process(self, batch)
+        calls.append(1)
+        if len(calls) == 78:  # the last batch of the first day; its rows are not committed yet
+            writer.start()
+            time.sleep(0.5)
+        if len(calls) == 79:
+            with _connect(db) as conn:
+                query = "SELECT count(*) FROM signals WHERE ticker='OTHER'"
+                written.append(conn.execute(query).fetchone()[0])
+
+    monkeypatch.setattr(backtest.LiveTrader, "process_batch", with_a_waiting_writer)
+    backtest.run_portfolio(bars, db)
+    writer.join()
+    assert written == [1]
