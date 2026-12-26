@@ -349,7 +349,9 @@ class AlpacaBroker:
                 else:
                     if self._is_bracket_leg(row):
                         self._require_settled_entry(conn, row)
-                    trade_closed = self._apply_exit_fill(conn, row, payload, qty, price, fill_at)
+                    trade_closed = self._apply_exit_fill(
+                        conn, row, payload, qty, price, fill_at, state
+                    )
                     if trade_closed:
                         event = ("close", row["trade_id"])
             _update(
@@ -459,8 +461,14 @@ class AlpacaBroker:
         qty: int,
         price: float,
         fill_at: str,
+        state: str,
     ) -> bool:
         trade = dict(conn.execute("SELECT * FROM trades WHERE id=?", (row["trade_id"],)).fetchone())
+        reason = payload.get("exit_reason")
+        # The order that ends a trade fills completely. After a failed lookup its fill can be on
+        # record before that of the partly filled order whose place it took.
+        if state != "filled" and trade["exit_at"]:
+            fill_at, reason = utc(trade["exit_at"]).isoformat(), trade["exit_reason"]
         delta = qty - row["applied_qty"]
         # Cumulative notional handles partial fills at different prices.
         notional = qty * price - row["applied_qty"] * (row["fill_price"] or 0)
@@ -474,7 +482,7 @@ class AlpacaBroker:
             "gross_pnl": round(gross, 2),
             "pnl": round(gross, 2),
             "costs": 0,
-            "exit_reason": payload.get("exit_reason"),
+            "exit_reason": reason,
             "exit_at": fill_at,
         }
         if remaining == 0:
