@@ -12,6 +12,7 @@ because Groq's batch endpoint is a paid-plan feature.
     python3 scripts/backfill_reasoning.py --limit 5
     python3 scripts/backfill_reasoning.py
     python3 scripts/backfill_reasoning.py --provider anthropic
+    python3 scripts/backfill_reasoning.py --batch msgbatch_...   # save an interrupted batch
 """
 
 import argparse
@@ -104,15 +105,22 @@ def run_anthropic_batch(rows):
 
     batch = client.messages.batches.create(requests=requests)
     print("batch %s submitted with %d requests" % (batch.id, len(requests)))
+    print("  if this stops early, run it again with --batch %s: it is already paid" % batch.id)
+    return collect_anthropic_batch(batch.id, "anthropic:%s" % config.LLM_MODEL)
 
+
+def collect_anthropic_batch(batch_id, source=None):
+    """Wait for a submitted batch. Without `source`, each answer names its own model."""
+    from anthropic import Anthropic
+
+    client = Anthropic()
     while True:
-        batch = client.messages.batches.retrieve(batch.id)
+        batch = client.messages.batches.retrieve(batch_id)
         if batch.processing_status == "ended":
             break
         print("  status=%s, waiting..." % batch.processing_status)
         time.sleep(15)
 
-    source = "anthropic:%s" % config.LLM_MODEL
     updates = []
     for result in client.messages.batches.results(batch.id):
         signal_id = int(result.custom_id.split("-")[1])
@@ -120,7 +128,9 @@ def run_anthropic_batch(rows):
             print("  id=%d failed: %s" % (signal_id, result.result.type))
             continue
         try:
-            updates.append((finished_text(result.result.message), source, signal_id))
+            message = result.result.message
+            model = source or "anthropic:%s" % message.model
+            updates.append((finished_text(message), model, signal_id))
         except ValueError as exc:
             print("  id=%d failed: %s" % (signal_id, exc))
     return updates
@@ -180,12 +190,19 @@ def main():
         action="store_true",
         help="regenerate rows whose synthesis_source is 'template', overwriting them",
     )
+    ap.add_argument(
+        "--batch",
+        metavar="ID",
+        help="save the answers of an Anthropic batch submitted earlier for the same journal",
+    )
     args = ap.parse_args()
+    if args.batch and (args.dry_run or args.limit or args.resynthesize_template):
+        ap.error("--batch saves what was already asked; use it only with --db")
 
     # argparse's `choices` only validates a value the user actually typed, not the
     # default — so a --provider-less run with LLM_PROVIDER=template would otherwise
     # silently fall through to the groq branch below and fail on every row.
-    if args.provider not in ("anthropic", "groq"):
+    if not args.batch and args.provider not in ("anthropic", "groq"):
         ap.error(
             "--provider defaulted to %r (from config.LLM_PROVIDER), which isn't "
             "'anthropic' or 'groq'; pass --provider explicitly" % args.provider
@@ -194,6 +211,12 @@ def main():
     # sqlite3.connect would create the file and then fail on the missing table.
     if not os.path.isfile(args.db):
         ap.error("no journal at %s; check --db or DB_PATH" % args.db)
+
+    if args.batch:
+        updates = collect_anthropic_batch(args.batch)
+        save(args.db, updates)
+        print("updated %d rows" % len(updates))
+        return 0
 
     if args.resynthesize_template:
         rows = load_blank(args.db, args.limit, SELECT_TEMPLATE)

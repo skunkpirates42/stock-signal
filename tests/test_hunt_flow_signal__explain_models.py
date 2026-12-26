@@ -155,3 +155,42 @@ def test_backfill_saves_only_finished_text(journal, monkeypatch, refuses, expect
     backfill_reasoning.main()
     saved = create_app(db_path=journal).test_client().get("/api/signals/search").get_json()
     assert saved["items"][0]["reasoning"] == expected
+
+
+def test_interrupted_backfill_collects_the_batch_it_already_paid_for(journal, monkeypatch, capsys):
+    submitted = {}
+    online = []
+
+    def create(requests):
+        submitted[f"msgbatch_{len(submitted)}"] = requests
+        return SimpleNamespace(id=f"msgbatch_{len(submitted) - 1}")
+
+    def retrieve(batch_id):
+        if not online:
+            raise ConnectionError("the computer went to sleep")
+        return SimpleNamespace(id=batch_id, processing_status="ended")
+
+    def results(batch_id):
+        for request in submitted[batch_id]:
+            message = thinking_model_answer(request["params"])
+            message.model = "model-of-the-batch"
+            result = SimpleNamespace(type="succeeded", message=message)
+            yield SimpleNamespace(custom_id=request["custom_id"], result=result)
+
+    batches = SimpleNamespace(create=create, retrieve=retrieve, results=results)
+    client = SimpleNamespace(messages=SimpleNamespace(batches=batches))
+    monkeypatch.setattr(anthropic, "Anthropic", lambda: client)
+    argv = ["backfill", "--db", journal]
+    monkeypatch.setattr("sys.argv", [*argv, "--provider", "anthropic", "--resynthesize-template"])
+    with pytest.raises(ConnectionError):
+        backfill_reasoning.main()
+    resume = capsys.readouterr().out.split("run it again with ")[1].split(":")[0]
+
+    online.append(True)
+    monkeypatch.setattr("sys.argv", [*argv, *resume.split()])
+    backfill_reasoning.main()
+    saved = create_app(db_path=journal).test_client().get("/api/signals/search").get_json()
+    signal = saved["items"][0]
+    assert signal["reasoning"] == ANSWER
+    assert signal["synthesis_source"] == "anthropic:model-of-the-batch"
+    assert len(submitted) == 1
