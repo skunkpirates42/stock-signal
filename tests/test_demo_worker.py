@@ -570,7 +570,7 @@ def start_worker_process(store, tmp_path, ignored_signal=None, child_setup=""):
 
 def test_worker_names_the_queue_it_reads(tmp_path):
     # Started with another DB_PATH than the dashboard, a worker waits on an empty queue of its own.
-    # The user can only find out by comparing the two paths.
+    # The user can only find out by comparing the paths that both print.
     completed = subprocess.run(
         [sys.executable, "-m", "demo.worker", "--once"],
         cwd=str(tmp_path),

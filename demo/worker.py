@@ -525,8 +525,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         args.root or Path(args.job_db).with_name("demo-worker"),
         timeout_seconds=args.timeout,
     )
-    # A worker started with other settings than the dashboard waits here for runs that never come.
-    print(f"Reading runs from {Path(args.job_db).resolve()}  (Ctrl-C to stop)", flush=True)
+    # A worker started with other settings than the dashboard waits for runs that never come.
+    print(f"Job database: {Path(args.job_db).resolve()}", flush=True)
     # Exit through Python so a running child is stopped and its run goes back to the queue.
     stop_signals = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 
