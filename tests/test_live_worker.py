@@ -172,6 +172,7 @@ def test_alpaca_entry_is_not_sent_long_after_its_decision(
     trader = LiveTrader(["NVDA"], broker.db_path, broker=broker)
     woke = utc("2026-06-10T14:05Z") + pd.Timedelta(minutes=delay_minutes)
     monkeypatch.setattr("live.worker.datetime", SimpleNamespace(now=lambda tz: woke))
+    monkeypatch.setattr("trades.alpaca_broker.now", woke.isoformat)
     TradingWorker(trader)
     minute_bars(trader, "2026-06-10T14:00Z", 5, "NVDA")
     trader.tick(woke)
@@ -320,6 +321,8 @@ def test_engine_without_its_terminal_trades_on(tmp_path, monkeypatch, backend):
 
     monkeypatch.setattr("sys.stdout", SimpleNamespace(write=gone, flush=lambda: None))
     for ts in ("2026-06-10T14:00Z", "2026-06-10T14:05Z"):
+        now = utc(ts) + pd.Timedelta(minutes=5)
+        monkeypatch.setattr("trades.alpaca_broker.now", now.isoformat)
         trader.process_batch({s: bar(ts) for s in trader.symbols})
     assert set(trader.broker.open_positions) == {"AAA", "BBB"}
     assert {("open", "AAA"), ("open", "BBB")} <= set(alerts)

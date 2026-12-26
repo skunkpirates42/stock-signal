@@ -643,7 +643,11 @@ def scope_sql(
     backend: str | None = None,
     account: str | None = None,
     prefix: str = "",
+    *,
+    exact_account: str | None = None,
 ) -> tuple[list[str], list[str]]:
+    if account is not None and exact_account is not None:
+        raise ValueError("Use either account or exact_account")
     clauses: list[str] = []
     params: list[str] = []
     for key, value in [("source", source), ("backend", backend), ("account", account)]:
@@ -652,6 +656,9 @@ def scope_sql(
         elif value is not None and value != "all":
             clauses.append(f"{prefix}{key}=?")
             params.append(value)
+    if exact_account is not None:
+        clauses.append(f"{prefix}account=?")
+        params.append(exact_account)
     return clauses, params
 
 
@@ -660,8 +667,10 @@ def load_open_positions(
     source: str | None = None,
     backend: str | None = None,
     account: str | None = None,
+    *,
+    exact_account: str | None = None,
 ) -> list[dict[str, Any]]:
-    clauses, params = scope_sql(source, backend, account)
+    clauses, params = scope_sql(source, backend, account, exact_account=exact_account)
     clauses.insert(0, "outcome='OPEN'")
     with _connect(db_path) as conn:
         return [
@@ -675,8 +684,10 @@ def realized_pnl(
     source: str | None = None,
     backend: str | None = None,
     account: str | None = None,
+    *,
+    exact_account: str | None = None,
 ) -> float:
-    clauses, params = scope_sql(source, backend, account)
+    clauses, params = scope_sql(source, backend, account, exact_account=exact_account)
     # Partial confirmed exits also contribute to realized capital.
     with _connect(db_path) as conn:
         return float(

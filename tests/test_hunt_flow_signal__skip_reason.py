@@ -106,8 +106,18 @@ def test_local_entry_dropped_by_a_block_says_so(tmp_path):
     assert oldest_signal(db)["skip_reason"] == "execution_unresolved"
 
 
-@pytest.mark.parametrize("capital,reason", [(100_000, None), (500, "entry_not_accepted")])
-def test_paper_entry_that_places_no_order_leaves_its_reason(tmp_path, capital, reason):
+@pytest.mark.parametrize(
+    "capital,submitted_at,reason",
+    [
+        (100_000, "14:05:40", None),
+        (500, "14:05:40", "entry_not_accepted"),
+        (100_000, "14:36:00", "stale_decision"),
+    ],
+)
+def test_paper_entry_that_places_no_order_leaves_its_reason(
+    tmp_path, monkeypatch, capital, submitted_at, reason
+):
+    monkeypatch.setattr("trades.alpaca_broker.now", lambda: f"2026-06-10T{submitted_at}+00:00")
     db = str(tmp_path / "live.db")
     client = BracketClient()
     broker = AlpacaBroker(client=client, db_path=db)

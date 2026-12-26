@@ -36,7 +36,7 @@ beforeEach(() => {
     const url = new URL(address);
     if (url.pathname === "/api/portfolios") return Response.json(portfolios);
     asked.push(url.searchParams);
-    return Response.json(figures);
+    return Response.json({ ...figures, portfolios: [] });
   });
 });
 afterEach(() => {
@@ -69,6 +69,17 @@ describe("overview accounts", () => {
     );
   });
 
+  it.each(["all", "unknown"])(
+    "selects the literal account %s separately from missing accounts",
+    async (name) => {
+      portfolios = [LOCAL, { ...LOCAL, account: null }, { ...LOCAL, account: name }];
+      const picker = await open({ account: `literal:live:local:${name}` });
+      expect(asked.map(String)).toEqual([`source=live&backend=local&exact_account=${name}`]);
+      expect(picker?.selectedOptions[0].text).toContain(`· ${name} (`);
+      expect(new Set(Array.from(picker!.options, (option) => option.value)).size).toBe(3);
+    },
+  );
+
   it("falls back to an existing account when the address names one without trades", async () => {
     portfolios = [ALPACA, LOCAL];
     const picker = await open({ account: "live:alpaca:GONE" });
@@ -79,7 +90,7 @@ describe("overview accounts", () => {
   it("combines accounts only in the view with replays, unless one is chosen there", async () => {
     portfolios = [ALPACA, LOCAL];
     const picker = await open({ source: "all" });
-    expect(asked.map(String).sort()).toEqual(["", "source=live"]);
+    expect(asked.map(String)).toEqual([""]);
     expect(picker?.selectedOptions[0].text).toBe("All accounts combined");
 
     cleanup();
@@ -95,6 +106,6 @@ describe("overview accounts", () => {
     await open({ source: "all", account: "backtest:local:local" });
     figures.n_closed = 0;
     expect(asked.map(String)).toEqual(["source=backtest&backend=local&account=local"]);
-    expect(screen.getByText(/None of these 9 closed trades are live/)).toBeTruthy();
+    expect(screen.getByText(/None of these 9 closed trades are recorded as live/)).toBeTruthy();
   });
 });

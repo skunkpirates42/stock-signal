@@ -25,9 +25,9 @@ it.each([
 
 it.each([
   [0, 0, "0 trades. "],
-  [28, 0, "28 trades, none of them live"],
-  [28, 5, "28 trades, 5 of them live"],
-  [5, 5, "5 trades, all of them live"],
+  [28, 0, "28 trades, none recorded as live"],
+  [28, 5, "28 trades, 5 recorded as live"],
+  [5, 5, "5 trades, all recorded as live"],
 ])("counts live trades instead of claiming a blend: %i closed, %i live", (closed, live, text) => {
   const statement = render({ source: "all", nClosed: closed, nLiveClosed: live });
   expect(statement).toContain(text);

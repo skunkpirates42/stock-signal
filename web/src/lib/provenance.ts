@@ -5,7 +5,8 @@ export function isProvisional(nClosed: number): boolean {
 }
 
 // Legacy trades may have no recorded source, and the counts do not separate them from replay.
-const NOT_LIVE = "backtest replay of a different period or trades of unknown source";
+const SOURCE_WARNING =
+  "The remaining records can include backtest replays or trades of unknown source. Missing source data can combine live trades and multiple replays.";
 
 export function sampleWarning(
   source: "live" | "all",
@@ -21,11 +22,6 @@ export function sampleWarning(
   }
   if (nClosed === 0) return null;
   if (nLiveClosed === nClosed) return sampleWarning("live", nClosed, nLiveClosed);
-  if (nLiveClosed === 0) {
-    return `None of these ${nClosed} closed trades are live. They are ${NOT_LIVE}, not a live track record.`;
-  }
-  return (
-    `Only ${nLiveClosed} of these ${nClosed} closed trades are live; the other ${nClosed - nLiveClosed} are ${NOT_LIVE}. ` +
-    "These blended figures are not a live track record — switch to the live-only view above for the real sample."
-  );
+  const recorded = nLiveClosed === 0 ? "None" : String(nLiveClosed);
+  return `${recorded} of these ${nClosed} closed trades are recorded as live. ${SOURCE_WARNING}`;
 }

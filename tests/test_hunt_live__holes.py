@@ -5,6 +5,7 @@ import sqlite3
 import pandas as pd
 import pytest
 
+import config
 from data.sessions import utc
 from db.logger import _connect, log_trade_open
 from live.trader import LiveTrader
@@ -108,6 +109,17 @@ def test_hole_without_any_trade_is_asked_for_once(running):
     assert rest.requests == 1
 
 
+def test_gap_recovery_ignores_cached_bars_from_the_future(running):
+    trader, rest = running
+    open_long(trader)
+    trader.unfilled_gaps.add("AAA")
+    trader.windows["AAA"].append(bar("2026-06-10T14:20Z", low=97))
+    rest.bars[utc("2026-06-10T14:10Z")] = bar("2026-06-10T14:10Z")
+    trader.process_batch({"AAA": bar("2026-06-10T14:15Z")})
+    assert trader.broker.has_open("AAA")
+    assert max(held(trader)) == utc("2026-06-10T14:15Z")
+
+
 def test_stop_touched_in_an_incomplete_bucket_closes_the_position(running):
     # One minute bar was lost, so the stream alone produces no 14:10 bar.
     trader, rest = running
@@ -155,22 +167,91 @@ def test_stop_touched_in_a_hole_is_found_after_a_failed_request(running):
     assert journaled_exit(trader) == ("recovered_stop", 98, "2026-06-10T14:15:00+00:00")
 
 
-@pytest.mark.parametrize("back_at,held_bars", [("14:25", 6), (None, 5)])
-def test_bars_seen_beside_an_open_hole_are_counted_once(running, back_at, held_bars):
-    # 14:10 is missed; without REST it stays unknown and is not counted.
+@pytest.mark.parametrize("restart", [False, True])
+@pytest.mark.parametrize(
+    "missed_low,expected",
+    [
+        (97, ("recovered_stop", 98, "2026-06-10T14:15:00+00:00")),
+        (99, ("target", 104, "2026-06-10T14:20:00+00:00")),
+    ],
+)
+def test_deferred_target_waits_for_earlier_stop(running, restart, missed_low, expected):
+    trader, rest = running
+    open_long(trader)
+    missed = utc("2026-06-10T14:10Z")
+    rest.bars[missed] = bar(missed, low=missed_low)
+    rest.down = True
+    trader.process_batch({"AAA": bar("2026-06-10T14:15Z", high=105)})
+    trader.process_batch({"AAA": bar("2026-06-10T14:20Z", low=95)})
+    assert trader.broker.has_open("AAA")
+    assert journaled_exit(trader) == (None, None, None)
+    rest.down = False
+    if restart:
+        trader = LiveTrader(["AAA"], trader.db_path)
+        trader.seed()
+    trader.process_batch({"AAA": bar("2026-06-10T14:25Z")})
+    assert journaled_exit(trader) == expected
+
+
+@pytest.mark.parametrize("restart", [False, True])
+@pytest.mark.parametrize("empty", [False, True])
+def test_stale_history_does_not_confirm_a_deferred_target(running, restart, empty):
+    trader, rest = running
+    open_long(trader)
+    rest.down = True
+    trader.process_batch({"AAA": bar("2026-06-10T14:15Z", high=105)})
+    rest.down = False
+    if empty:
+        rest.bars.clear()
+    else:
+        rest.bars[utc("2026-06-10T14:05Z")] = bar("2026-06-10T14:05Z")
+    if restart:
+        trader = LiveTrader(["AAA"], trader.db_path)
+        trader.seed()
+        assert trader.broker.has_open("AAA")
+    trader.process_batch({"AAA": bar("2026-06-10T14:20Z")})
+    assert trader.broker.has_open("AAA")
+    assert "AAA" in trader.incomplete
+    rest.bars[utc("2026-06-10T14:10Z")] = bar("2026-06-10T14:10Z", low=97)
+    trader.process_batch({"AAA": bar("2026-06-10T14:25Z")})
+    assert journaled_exit(trader) == ("recovered_stop", 98, "2026-06-10T14:15:00+00:00")
+
+
+@pytest.mark.parametrize("missed_low", [97, 99])
+def test_deferred_flatten_keeps_the_first_executable_close(running, monkeypatch, missed_low):
+    monkeypatch.setattr(config, "SESSION_POLICY", "flatten")
+    trader, rest = running
+    open_long(trader)
+    missed = utc("2026-06-10T19:45Z")
+    rest.bars[missed] = bar(missed, low=missed_low)
+    rest.down = True
+    trader.process_batch({"AAA": bar("2026-06-10T19:50Z") | {"close": 100.5}})
+    trader.tick("2026-06-10T19:55:45Z")
+    assert trader.broker.has_open("AAA")
+    rest.down = False
+    trader.process_batch({"AAA": bar("2026-06-10T19:55Z", high=105)})
+    assert journaled_exit(trader) == (
+        ("recovered_stop", 98, "2026-06-10T19:50:00+00:00")
+        if missed_low == 97
+        else ("session_close", 100.5, "2026-06-10T19:55:00+00:00")
+    )
+
+
+@pytest.mark.parametrize("back_at", ["14:25", "14:35"])
+def test_bars_seen_beside_an_open_hole_are_counted_once(running, back_at):
     trader, rest = running
     open_long(trader)
     for ts in pd.date_range("2026-06-10T14:00Z", periods=5, freq=STEP):
         rest.bars[ts] = bar(ts)
     rest.down = True
-    for ts in ("14:15", "14:20", "14:25", "14:30"):
+    for ts in ("14:15", "14:20", "14:25", "14:30", "14:35"):
         rest.down = rest.down and ts != back_at
         high = 105 if ts == "14:30" else 101
         trader.process_batch({"AAA": bar(f"2026-06-10T{ts}Z", high=high)})
     with sqlite3.connect(trader.db_path) as conn:
         assert conn.execute("SELECT exit_reason, bars_held FROM trades").fetchone() == (
             "target",
-            held_bars,
+            6,
         )
 
 

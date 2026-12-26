@@ -1,6 +1,6 @@
 """Which journaled replay run a figure stands for.
 
-Every replay starts with its own capital, but all of them share one source, backend and account.
+Each replay starts with its own capital, even when several runs share one account.
 Adding two runs up counts the same trades twice, so a figure covers one run per account.
 """
 
@@ -16,7 +16,7 @@ class ReplayRuns:
     """
 
     def __init__(self, conn: sqlite3.Connection):
-        # Oldest first, as in report.py.
+        self.latest_by_scope: dict[tuple, str] = {}
         self._journaled = {
             row["id"]: dict(row)
             for row in conn.execute(
@@ -25,6 +25,8 @@ class ReplayRuns:
                 "FROM runs WHERE source='backtest' ORDER BY rowid"
             )
         }
+        for run_id, run in self._journaled.items():
+            self.latest_by_scope[run["backend"], run["account"]] = run_id
         rows = conn.execute(
             "SELECT backend, account, run_id FROM trades WHERE source='backtest' "
             "GROUP BY backend, account, run_id ORDER BY MAX(id) DESC"
@@ -42,12 +44,18 @@ class ReplayRuns:
 
     def _newer(self, scope: tuple) -> str | None:
         """Why the newest run of an account is not the one shown, if it is not."""
-        ids = [r for r, run in self._journaled.items() if (run["backend"], run["account"]) == scope]
-        if not ids or ids[-1] == self._shown[scope]:
+        newest = self.latest_by_scope.get(scope)
+        if newest is None or newest == self._shown.get(scope):
             return None
-        if self._is_unfinished(ids[-1]):
+        if self._is_unfinished(newest):
             return "unfinished"
-        return None if ids[-1] in self._with_trades[scope] else "no_trades"
+        return None if newest in self._with_trades.get(scope, []) else "no_trades"
+
+    def omitted_runs(self) -> Iterable[tuple[tuple, str, str]]:
+        for scope, run_id in self.latest_by_scope.items():
+            reason = self._newer(scope)
+            if reason:
+                yield scope, run_id, reason
 
     def describe(self, backend: str | None, account: str | None) -> dict[str, Any]:
         """What a reader must know about the run behind an account's replay figures."""

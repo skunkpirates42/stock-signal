@@ -3,7 +3,8 @@ import { Children, isValidElement, type ReactNode } from "react";
 import type { MetricDefinition } from "@/lib/metricDefinitions";
 import type { Metrics } from "@/lib/types";
 
-const metrics: Metrics = {
+const metrics: Metrics & { portfolios: [] } = {
+  portfolios: [],
   n_closed: 0,
   n_open: 0,
   n_wins: 0,
@@ -73,7 +74,7 @@ describe("overview", () => {
       searchParams: Promise.resolve({ source: "all", from: "2026-03-01", to: "garbage" }),
     });
     expect(getMetrics).toHaveBeenCalledWith(undefined, { from: "2026-03-01" });
-    expect(getMetrics).toHaveBeenCalledWith("live", { from: "2026-03-01" });
+    expect(getMetrics).not.toHaveBeenCalledWith("live", { from: "2026-03-01" });
   });
 
   it("keeps real figures once trades have closed, including a real zero", async () => {

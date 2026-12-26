@@ -55,12 +55,17 @@ export const readPortfolio: Read<Portfolio> = (value, path) => {
 const UNKNOWN = "unknown";
 
 export function portfolioFilter({ source, backend, account }: Portfolio) {
-  return { source: source ?? UNKNOWN, backend: backend ?? UNKNOWN, account: account ?? UNKNOWN };
+  const scope = { source: source ?? UNKNOWN, backend: backend ?? UNKNOWN };
+  return account === "all" || account === UNKNOWN
+    ? { ...scope, exactAccount: account }
+    : { ...scope, account: account ?? UNKNOWN };
 }
 
 export function portfolioKey(portfolio: Portfolio): string {
-  const { source, backend, account } = portfolioFilter(portfolio);
-  return `${source}:${backend}:${account}`;
+  const scope = portfolioFilter(portfolio);
+  return "exactAccount" in scope
+    ? `literal:${scope.source}:${scope.backend}:${scope.exactAccount}`
+    : `${scope.source}:${scope.backend}:${scope.account}`;
 }
 
 export function portfolioLabel({ source, backend, account, n_closed }: Portfolio): string {

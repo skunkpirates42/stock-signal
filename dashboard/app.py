@@ -13,6 +13,7 @@ import logging
 import os
 import sqlite3
 import threading
+from collections import Counter
 from contextlib import closing
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -33,7 +34,7 @@ from dashboard.position_state import position_state
 from dashboard.prices import MarketStatus, PositionPrices
 from dashboard.replay_runs import ReplayRuns
 from dashboard.signal_search import SignalSearch, search_signals
-from db.logger import _connect, init_db, load_open_positions, scope_sql
+from db.logger import _connect, init_db, load_open_positions, scope_sql, transaction
 from demo.jobs import IdempotencyConflict, InvalidPageRequest, JobStore
 from demo.read_service import (
     MAX_JSON_RESPONSE_BYTES,
@@ -186,47 +187,72 @@ def create_app(
         except ValueError:
             abort(400, "%s must be a YYYY-MM-DD date" % name)
 
+    def _describe_portfolios(portfolios, runs, trades, *, replays_only=False):
+        closed = Counter(
+            (t["source"], t["backend"], t["account"]) for t in trades if t["outcome"] in CLOSED
+        )
+        for portfolio in portfolios:
+            source, backend, account = (
+                portfolio["source"],
+                portfolio["backend"],
+                portfolio["account"],
+            )
+            if replays_only and source != "backtest":
+                continue
+            portfolio["n_closed"] = closed[source, backend, account]
+            if source == "backtest":
+                portfolio["replay"] = runs.describe(backend, account)
+        return sorted(portfolios, key=lambda p: p["n_closed"] == 0)
+
+    def _starting_capital(runs, scope, closed_from):
+        if not closed_from:
+            return config.STARTING_CAPITAL
+        earlier = runs.only_shown(load_closed_trades(_db(), **scope))
+        # A trade without a close time is in every window, so it is not earlier than one.
+        realized = sum(
+            t["pnl"]
+            for t in earlier
+            if t["outcome"] in CLOSED
+            and (closed_at := t["exit_at"] or t["closed_at"])
+            and closed_at[:10] < closed_from
+        )
+        return round(config.STARTING_CAPITAL + realized, 2)
+
     @app.route("/api/metrics")
     def api_metrics():
-        scope = {name: request.args.get(name) for name in ("source", "backend", "account")}
+        scope = {
+            name: request.args.get(name)
+            for name in ("source", "backend", "account", "exact_account")
+        }
+        if scope["account"] is not None and scope["exact_account"] is not None:
+            abort(400, "Use either account or exact_account")
         closed_from = _date_param("from")
         closed_to = _date_param("to")
-        runs = _replay_runs()
-        trades = runs.only_shown(
-            load_closed_trades(_db(), **scope, closed_from=closed_from, closed_to=closed_to)
-        )
-        # Equity at the start of a window: the base capital plus the P&L closed before it.
-        start = config.STARTING_CAPITAL
-        if closed_from:
-            earlier = runs.only_shown(load_closed_trades(_db(), **scope))
-            # A trade without a close time is in every window, so it is not earlier than one.
-            start += sum(
-                t["pnl"]
-                for t in earlier
-                if t["outcome"] in CLOSED
-                and (closed_at := t["exit_at"] or t["closed_at"])
-                and closed_at[:10] < closed_from
+        # A replay may finish while we read. Its identity and all figures need one snapshot.
+        with transaction(_db()) as conn:
+            conn.execute("BEGIN")
+            runs = ReplayRuns(conn)
+            trades = runs.only_shown(
+                load_closed_trades(_db(), **scope, closed_from=closed_from, closed_to=closed_to)
             )
-            start = round(start, 2)
-        m = compute_metrics(trades, start)
-        m["equity"] = equity_curve(trades, start)
-        return jsonify(m)
+            start = _starting_capital(runs, scope, closed_from)
+            portfolios = load_portfolios(_db(), **scope)
+        metrics = compute_metrics(trades, start)
+        metrics["equity"] = equity_curve(trades, start)
+        metrics["portfolios"] = _describe_portfolios(portfolios, runs, trades)
+        return jsonify(metrics)
 
     @app.route("/api/portfolios")
     def api_portfolios():
-        portfolios = load_portfolios(_db(), request.args.get("source"))
-        # Read after the portfolios, so that it knows every replay account among them.
-        runs = _replay_runs()
-        replays = runs.only_shown(load_closed_trades(_db(), source="backtest"))
-        for portfolio in portfolios:
-            if portfolio["source"] == "backtest":
-                portfolio["n_closed"] = sum(
-                    t["outcome"] in CLOSED
-                    and (t["backend"], t["account"]) == (portfolio["backend"], portfolio["account"])
-                    for t in replays
-                )
-                portfolio["replay"] = runs.describe(portfolio["backend"], portfolio["account"])
-        return jsonify(sorted(portfolios, key=lambda p: p["n_closed"] == 0))
+        source = request.args.get("source")
+        with transaction(_db()) as conn:
+            conn.execute("BEGIN")
+            portfolios = load_portfolios(_db(), source)
+            if not any(p["source"] == "backtest" for p in portfolios):
+                return jsonify(portfolios)
+            runs = ReplayRuns(conn)
+            replays = runs.only_shown(load_closed_trades(_db(), source="backtest"))
+        return jsonify(_describe_portfolios(portfolios, runs, replays, replays_only=True))
 
     @app.route("/api/trades")
     def api_trades():

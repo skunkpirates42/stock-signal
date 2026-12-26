@@ -137,3 +137,65 @@ def test_replay_accounts_name_the_run_behind_their_figures(journal):
     _replay(db, add, 4.0, feed="iex")
     add("2026-01-06T15:00:00+00:00", 2.0, "backtest", account="local", run_id=latest)
     assert replay() == {**shown, "other_runs": 4, "newer": None}
+
+
+def test_metrics_name_their_own_replay_when_the_picker_is_stale(journal):
+    db, add = journal
+    client = create_app(db_path=db).test_client()
+    _replay(db, add, 12, feed="iex")
+    assert client.get("/api/portfolios").json[0]["replay"]["feed"] == "iex"
+    new_run = _replay(db, add, 900, feed="synthetic")
+    metrics = client.get("/api/metrics?source=backtest").json
+    assert metrics["total_pnl"] == 900
+    replay = metrics["portfolios"][0]["replay"]
+    assert (replay["feed"], replay["run_id"]) == ("synthetic", new_run)
+
+
+def test_writer_cannot_change_the_portfolios_partway_through_metrics(journal, monkeypatch):
+    import sqlite3
+    from concurrent.futures import ThreadPoolExecutor
+
+    import dashboard.app as dashboard
+
+    db, add = journal
+    with sqlite3.connect(db) as conn:
+        conn.execute("PRAGMA journal_mode=WAL")
+    _replay(db, add, 12, feed="iex")
+    client = create_app(db_path=db).test_client()
+    load = dashboard.load_closed_trades
+
+    def publish_new_account(*args, **kwargs):
+        with ThreadPoolExecutor(1) as writer:
+            writer.submit(_replay, db, add, 900, feed="synthetic", account="other").result()
+        return load(*args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(dashboard, "load_closed_trades", publish_new_account)
+        metrics = client.get("/api/metrics").json
+    assert metrics["total_pnl"] == 12
+    assert [p["replay"]["feed"] for p in metrics["portfolios"]] == ["iex"]
+    assert client.get("/api/metrics").json["total_pnl"] == 912
+
+
+@pytest.mark.parametrize("name,expected", [("all", 100), ("unknown", 300)])
+def test_literal_account_isolated_in_metrics_and_live_recovery(
+    journal, monkeypatch, name, expected
+):
+    from live.trader import LiveTrader
+
+    db, add = journal
+    for account, pnl in [("all", 100), ("other", 200), ("unknown", 300), (None, 400)]:
+        add("2026-03-02T15:00:00+00:00", pnl, backend="local", account=account)
+    client = create_app(db_path=db).test_client()
+    metrics = client.get("/api/metrics", query_string={"exact_account": name}).json
+    assert metrics["total_pnl"] == expected
+    assert [p["account"] for p in metrics["portfolios"]] == [name]
+    assert client.get("/api/metrics?account=all").json["total_pnl"] == 1000
+    assert client.get("/api/metrics?account=unknown").json["total_pnl"] == 400
+    assert client.get("/api/metrics?account=all&exact_account=all").status_code == 400
+    monkeypatch.setattr(config, "ACCOUNT_NAMESPACE", name)
+    add(None, None, backend="local", account="other")
+    add(None, None, backend="local", account=name)
+    broker = LiveTrader(["AAA"], db).broker
+    assert broker.capital == config.STARTING_CAPITAL + expected
+    assert broker.open_positions["AAA"]["account"] == name

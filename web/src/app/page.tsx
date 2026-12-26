@@ -28,17 +28,16 @@ export default async function OverviewPage({
 
   const portfolios = await getPortfolios(view === "all" ? undefined : "live");
   const portfolio = selectPortfolio(portfolios, account, view);
-  const chosen = portfolio && portfolioFilter(portfolio);
-  const scope = chosen ? chosen.source : view === "all" ? undefined : "live";
+  const { source: scope, ...filters } = portfolio
+    ? portfolioFilter(portfolio)
+    : { source: view === "all" ? undefined : "live" };
   // An account's trades have one source, so its view is live or it is not.
   const bandSource = scope === "live" ? "live" : "all";
-  const filter = { ...range, ...(chosen && { backend: chosen.backend, account: chosen.account }) };
-
-  const [metrics, liveMetrics] = await Promise.all([
-    getMetrics(scope, filter),
-    scope === undefined ? getMetrics("live", range) : null,
-  ]);
-  const nLiveClosed = liveMetrics?.n_closed ?? (scope === "live" ? metrics.n_closed : 0);
+  const metrics = await getMetrics(scope, { ...range, ...filters });
+  const nLiveClosed = metrics.portfolios.reduce(
+    (total, account) => total + (account.source === "live" ? account.n_closed : 0),
+    0,
+  );
   const winRate = observedOrNull(metrics.n_closed, metrics.win_rate);
   const expectancy = observedOrNull(metrics.n_closed, metrics.expectancy);
   const closedTradePnl = observedOrNull(metrics.n_closed, metrics.total_pnl);
@@ -59,7 +58,7 @@ export default async function OverviewPage({
           </>
         }
       >
-        <FiguresBasis metrics={metrics} portfolios={portfolio ? [portfolio] : portfolios} />
+        <FiguresBasis metrics={metrics} portfolios={metrics.portfolios} />
         <ProvenanceBand
           source={bandSource}
           nClosed={metrics.n_closed}

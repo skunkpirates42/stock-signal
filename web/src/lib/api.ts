@@ -5,7 +5,7 @@ import { readMetrics, readSignal, readSignalSearchResult, readTrade } from "@/li
 import { signalQueryParams, type SignalQuery } from "@/lib/signalSearch";
 import { dateRangeQuery, type DateRange } from "@/lib/dateRange";
 import { readPortfolio } from "@/lib/portfolio";
-import { readArrayOf, type Read } from "@/lib/parse";
+import { readArrayOf, readFields, type Read } from "@/lib/parse";
 
 async function get<T>(path: string, read: Read<T>): Promise<T> {
   const response = await fetch(`${API_BASE}${path}`, {
@@ -21,6 +21,7 @@ async function get<T>(path: string, read: Read<T>): Promise<T> {
 export interface MetricsFilter extends DateRange {
   backend?: string;
   account?: string;
+  exactAccount?: string;
 }
 
 export function getMetrics(source?: string, filter: MetricsFilter = {}) {
@@ -29,8 +30,12 @@ export function getMetrics(source?: string, filter: MetricsFilter = {}) {
   if (filter.backend) params.set("backend", filter.backend);
   // A blank account name is an account too; without the parameter Flask adds all accounts up.
   if (filter.account !== undefined) params.set("account", filter.account);
+  if (filter.exactAccount !== undefined) params.set("exact_account", filter.exactAccount);
   const query = params.size ? `?${params}` : "";
-  return get(`/api/metrics${query}`, readMetrics);
+  return get(`/api/metrics${query}`, (value, path) => ({
+    ...readMetrics(value, path),
+    portfolios: readFields(value, path)("portfolios", readArrayOf(readPortfolio)),
+  }));
 }
 
 export function getPortfolios(source?: string) {

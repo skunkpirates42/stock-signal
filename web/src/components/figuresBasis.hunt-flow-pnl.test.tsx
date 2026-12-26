@@ -40,7 +40,11 @@ const replayed = (changes = {}) => ({
 });
 
 let answer: Record<string, unknown>;
-let portfolios: unknown[];
+let portfolios: (
+  | typeof LIVE
+  | ReturnType<typeof replayed>
+  | { source: string; account: null; backend: null; n_closed: number }
+)[];
 
 beforeEach(() => {
   portfolios = [LIVE];
@@ -53,8 +57,13 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-async function open(changes: Record<string, unknown>, searchParams = {}) {
-  answer = { ...figures, ...changes };
+async function open(changes: Record<string, unknown>, searchParams: Record<string, string> = {}) {
+  const selected = searchParams.account
+    ? portfolios.filter((p) => `${p.source}:${p.backend}:${p.account}` === searchParams.account)
+    : searchParams.source === "all"
+      ? portfolios
+      : portfolios.slice(0, 1);
+  answer = { ...figures, portfolios: selected, ...changes };
   const { container } = render(await OverviewPage({ searchParams: Promise.resolve(searchParams) }));
   return container.textContent;
 }
@@ -78,6 +87,15 @@ describe("what the Overview says about its figures", () => {
     expect(await open({}, { source: "all", account: "live:local:local" })).not.toContain(
       "46ff2a97",
     );
+  });
+
+  it("labels the figures with the replay from the metrics snapshot when the selection list is stale", async () => {
+    portfolios = [replayed({ run_id: "old-run", feed: "iex" })];
+    const text = await open({ total_pnl: 900, portfolios: [replayed()] }, { source: "all" });
+    expect(text).toContain("$900");
+    expect(text).toContain("synthetic:seeded-fixture");
+    expect(text).not.toContain("old-run");
+    expect(text).not.toContain("feed iex");
   });
 
   it("says when a replay is partial, and when other runs are left out", async () => {

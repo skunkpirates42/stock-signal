@@ -6,7 +6,7 @@ export interface ProvenanceBandProps {
   source: "live" | "all";
   /** Total closed trades in the current view. */
   nClosed: number;
-  /** How many of those closed trades are live (as opposed to backtest replay). */
+  /** How many of those closed trades have live provenance. */
   nLiveClosed: number;
   /** The closed dates of the current view, kept when switching to the other one. */
   range?: DateRange;
@@ -19,11 +19,10 @@ function overviewHref(source: "live" | "all", range: DateRange): string {
   return query.size ? `/?${query}` : "/";
 }
 
-// Trades without a recorded source are neither live nor known to be replay.
 function liveShare(nClosed: number, nLiveClosed: number): string {
   if (nClosed === 0) return "";
-  if (nLiveClosed === 0) return ", none of them live";
-  return `, ${nLiveClosed === nClosed ? "all" : nLiveClosed} of them live`;
+  if (nLiveClosed === 0) return ", none recorded as live";
+  return `, ${nLiveClosed === nClosed ? "all" : nLiveClosed} recorded as live`;
 }
 
 export default function ProvenanceBand({

@@ -249,3 +249,25 @@ def test_one_database_for_live_and_replays_is_reported_once(tmp_path, monkeypatc
     _replay(journal, 30.0)
 
     assert _totals(_report(monkeypatch, capsys, journal, journal)) == ["+100.00", "+30.00"]
+
+
+def test_report_selects_latest_finished_replay_per_account(tmp_path):
+    db = str(tmp_path / "replays.db")
+    init_db(db)
+    for account, pnl, status in [
+        ("A", 99, "finished"),
+        ("A", 12, "finished"),
+        ("B", 25, "finished"),
+        ("A", 50, "unfinished"),
+    ]:
+        run_id = start_run(
+            dict(source="backtest", backend="local", account=account, replay_status=status), db
+        )
+        _closed(db, pnl, "backtest", account=account, run_id=run_id)
+    portfolios = report._portfolios(db)
+    assert [(rows[0]["account"], [row["pnl"] for row in rows]) for _, rows in portfolios] == [
+        ("A", [12]),
+        ("B", [25]),
+    ]
+    assert "is unfinished" in portfolios[0][0]
+    assert "is unfinished" not in portfolios[1][0]

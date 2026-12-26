@@ -38,16 +38,16 @@ describe("sampleWarning", () => {
     expect(sampleWarning("live", PROVISIONAL_FLOOR, PROVISIONAL_FLOOR)).toBeNull();
   });
 
-  it("does not call trades of unknown source replay when none are live", () => {
+  it("preserves uncertainty about trades with no recorded source", () => {
     const warning = sampleWarning("all", 5221, 0);
-    expect(warning).toBe(
-      "None of these 5221 closed trades are live. They are backtest replay of a different period or trades of unknown source, not a live track record.",
-    );
+    expect(warning).toContain("None of these 5221 closed trades are recorded as live");
+    expect(warning).toContain("Missing source data can combine live trades and multiple replays");
+    expect(warning).not.toContain("trades are live");
   });
 
-  it("splits a blended view into live trades and the rest", () => {
-    expect(sampleWarning("all", 60, 15)).toBe(
-      "Only 15 of these 60 closed trades are live; the other 45 are backtest replay of a different period or trades of unknown source. These blended figures are not a live track record — switch to the live-only view above for the real sample.",
+  it("counts only confirmed live trades in a blended view", () => {
+    expect(sampleWarning("all", 60, 15)).toContain(
+      "15 of these 60 closed trades are recorded as live",
     );
   });
 

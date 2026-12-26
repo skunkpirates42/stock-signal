@@ -169,25 +169,25 @@ def starting_equity(
     return round(config.STARTING_CAPITAL + earlier, 2)
 
 
-def load_portfolios(db_path: str = None, source: str = None) -> list[dict]:
+def load_portfolios(
+    db_path: str = None, source: str = None, *, backend=None, account=None, exact_account=None
+) -> list[dict]:
     """The accounts that hold trades: with results first, then the latest journaled.
 
     Each has its own capital, so their trades do not belong on one equity curve. Replays
     share the backend and account names of the live simulator, so the source tells them apart.
     """
-    from db.logger import scope_sql
+    from db.logger import _connect, scope_sql
 
-    clauses, params = scope_sql(source)
-    conn = sqlite3.connect(db_path or config.DB_PATH)
-    conn.row_factory = sqlite3.Row
-    rows = conn.execute(
-        "SELECT source, backend, account, SUM(outcome IN "
-        f"({','.join('?' for _ in CLOSED)})) AS n_closed FROM trades"
-        + (" WHERE " + " AND ".join(clauses) if clauses else "")
-        + " GROUP BY source, backend, account ORDER BY n_closed = 0, MAX(id) DESC",
-        [*CLOSED, *params],
-    ).fetchall()
-    conn.close()
+    clauses, params = scope_sql(source, backend, account, exact_account=exact_account)
+    with _connect(db_path) as conn:
+        rows = conn.execute(
+            "SELECT source, backend, account, SUM(outcome IN "
+            f"({','.join('?' for _ in CLOSED)})) AS n_closed FROM trades"
+            + (" WHERE " + " AND ".join(clauses) if clauses else "")
+            + " GROUP BY source, backend, account ORDER BY n_closed = 0, MAX(id) DESC",
+            [*CLOSED, *params],
+        ).fetchall()
     return [dict(r) for r in rows]
 
 
@@ -198,24 +198,23 @@ def load_closed_trades(
     account=None,
     closed_from: str = None,
     closed_to: str = None,
+    *,
+    exact_account: str | None = None,
 ):
     """Load all trades from SQLite as dicts, ordered by close time (then id).
 
     `source` optionally restricts to "live" or "backtest" rows; omitted, all rows load
     (unchanged from before the source column existed).
     """
-    conn = sqlite3.connect(db_path or config.DB_PATH)
-    conn.row_factory = sqlite3.Row
+    from db.logger import _connect, scope_sql
+
     # Join each trade to its signal to carry the market regime tagged at signal time.
     sql = """
         SELECT t.*, s.regime AS regime
           FROM trades t
           LEFT JOIN signals s ON t.signal_id = s.id
         """
-    params = []
-    from db.logger import scope_sql
-
-    clauses, params = scope_sql(source, backend, account, "t.")
+    clauses, params = scope_sql(source, backend, account, "t.", exact_account=exact_account)
     # Open trades are current state and stay in every window. A partial broker exit gives
     # one an exit_at, so the outcome decides, not the missing date.
     still_open = f"t.outcome='OPEN' OR {_CLOSED_AT} IS NULL"
@@ -231,8 +230,8 @@ def load_closed_trades(
     # Alpaca exit would sort before every local exit of the same day.
     at = f"julianday({_CLOSED_AT})"
     sql += f" ORDER BY {at} IS NULL, {at}, {_CLOSED_AT}, t.ticker, t.id"
-    rows = conn.execute(sql, params).fetchall()
-    conn.close()
+    with _connect(db_path) as conn:
+        rows = conn.execute(sql, params).fetchall()
     return [dict(r) for r in rows]
 
 

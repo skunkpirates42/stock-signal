@@ -126,10 +126,12 @@ class LiveTrader:
         else:
             broker = PaperBroker(
                 starting_capital=config.STARTING_CAPITAL
-                + realized_pnl(self.db_path, self.source, "local", config.ACCOUNT_NAMESPACE)
+                + realized_pnl(
+                    self.db_path, self.source, "local", exact_account=config.ACCOUNT_NAMESPACE
+                )
             )
             for row in load_open_positions(
-                self.db_path, self.source, "local", config.ACCOUNT_NAMESPACE
+                self.db_path, self.source, "local", exact_account=config.ACCOUNT_NAMESPACE
             ):
                 if row["ticker"] in broker.open_positions:
                     raise RuntimeError("Duplicate scoped open positions require reconciliation")
@@ -168,7 +170,10 @@ class LiveTrader:
                 self.incomplete.add(s)
                 self._log_unfilled(s)
                 continue
-            self._exit_on_missed_bars(s, records)
+            if self._history_covers_exit(s, records):
+                self._exit_on_missed_bars(s, records)
+            else:
+                self.incomplete.add(s)
             self.windows[s] = deque(records, maxlen=self.window_size)
             if records:
                 self.last_closed[s] = records[-1]["timestamp"]
@@ -215,13 +220,37 @@ class LiveTrader:
         """
         if not self.seeded:  # replay and direct use have no REST history to ask for
             return False
+        window = self.windows[symbol]
+        return not window or utc(window[-1]["timestamp"]) < self._previous_bar(ts)
+
+    @staticmethod
+    def _previous_bar(ts):
         day = opened = session_bounds(ts)[0]
         while ts == opened:  # the bar before the open is the last one of the previous session
             day -= pd.Timedelta(days=1)
             earlier = session_bounds(day)
             ts = earlier[1] if earlier else ts
-        window = self.windows[symbol]
-        return not window or utc(window[-1]["timestamp"]) < ts - pd.Timedelta(minutes=5)
+        return ts - pd.Timedelta(minutes=5)
+
+    def _history_covers_exit(self, symbol, history, until=None):
+        position = self.broker.open_positions.get(symbol)
+        if self.is_alpaca or not position:
+            return True
+        pending = position.get("pending_exit") or {}
+        boundary = utc(pending["bar_at"]) if pending.get("bar_at") else until
+        if boundary is None:
+            return True
+        if until is not None and boundary > until:
+            return False
+        required = self._previous_bar(boundary)
+        cached = {utc(bar["timestamp"]) for bar in self.windows[symbol]}
+        while required in cached:
+            required = self._previous_bar(required)
+        if position.get("observed_at") and required <= utc(position["observed_at"]):
+            return True
+        if position.get("entry_at") and required < utc(position["entry_at"]):
+            return True
+        return any(bar["timestamp"] >= required for bar in history)
 
     def _fill_gaps(self, symbols, until):
         """Fill what REST supplies; after long failures the rest waits for the next bar."""
@@ -253,25 +282,30 @@ class LiveTrader:
         except Exception:
             self._log_unfilled(symbol)
             return False
+        history = [bar for bar in history if bar["timestamp"] < until]
+        if not self._history_covers_exit(symbol, history, until):
+            return False
         self.unfilled_gaps.discard(symbol)
         window = self.windows[symbol]
-        known = {utc(bar["timestamp"]) for bar in window}
-        history = [bar for bar in history if bar["timestamp"] < until]
-        missing = [bar for bar in history if bar["timestamp"] not in known]
-        self.windows[symbol] = deque(
-            sorted([*window, *missing], key=lambda bar: utc(bar["timestamp"])),
-            maxlen=self.window_size,
+        by_time = {bar["timestamp"]: bar for bar in history}
+        by_time.update(
+            (utc(bar["timestamp"]), bar) for bar in window if utc(bar["timestamp"]) < until
         )
-        # A failed batch can leave a bar in the window that its position never observed.
-        return self._exit_on_missed_bars(symbol, history)
+        chronological = [by_time[ts] for ts in sorted(by_time)]
+        self.windows[symbol] = deque(chronological, maxlen=self.window_size)
+        return self._exit_on_missed_bars(symbol, chronological)
 
     def _exit_on_missed_bars(self, symbol, bars):
         """Close a local position at the first level touched by a bar the engine never saw."""
         position = self.broker.open_positions.get(symbol)
         if self.is_alpaca or self.source != "live" or not position:
             return False
+        pending = position.get("pending_exit") or {}
+        deferred_at = utc(pending["bar_at"]) if pending.get("bar_at") else None
         for bar in self._unobserved(position, bars):
             ts = utc(bar["timestamp"])
+            if deferred_at is not None and ts >= deferred_at:
+                break
             self._observe(position, ts)
             trigger = check_exit(position, bar)
             if trigger:
@@ -283,8 +317,39 @@ class LiveTrader:
                     ts + pd.Timedelta(minutes=5),
                 )
                 return True
+        if deferred_at is not None:
+            self._observe(position, deferred_at)
+            self._close_local(
+                symbol,
+                pending["price"],
+                pending["outcome"],
+                pending["reason"],
+                deferred_at + pd.Timedelta(minutes=5),
+            )
+            return True
         save_position(position, self.db_path)
         return False
+
+    def _defer_local_exit(self, position, bar, ts, session_exit):
+        # Retain the first observed exit across window eviction and restart until earlier bars arrive.
+        if (position.get("pending_exit") or {}).get("bar_at"):
+            return
+        trigger = check_exit(position, bar)
+        if trigger:
+            price = self._gapped_price(position, bar, trigger)
+            reason, outcome = trigger["reason"], trigger["outcome"]
+        elif session_exit:
+            price = float(bar["close"])
+            reason = outcome = "session_close"
+        else:
+            return
+        position["pending_exit"] = {
+            "bar_at": ts.isoformat(),
+            "price": price,
+            "reason": reason,
+            "outcome": outcome,
+        }
+        save_position(position, self.db_path)
 
     @staticmethod
     def _unobserved(position, bars):
@@ -497,7 +562,7 @@ class LiveTrader:
                 self.broker.blocked = self.legacy_blocked
         if not self.is_alpaca:
             for pos in self.broker.open_positions.values():
-                if self._session_exit_due(pos, ts):
+                if not pos.get("pending_exit") and self._session_exit_due(pos, ts):
                     pos["pending_exit"] = {"reason": "session_close"}
                     save_position(pos, self.db_path)
         if self.worker_recovery_required:
@@ -754,12 +819,16 @@ class LiveTrader:
             pos = self.broker.open_positions.get(s)
             if not pos:
                 continue
-            # Behind an unfilled gap, a local position keeps its last observation, so that
-            # the bars of the gap are still checked once REST answers.
-            behind_gap = s in self.unfilled_gaps and not self.is_alpaca
-            observed = {k: pos.get(k) for k in ("observed_bars", "observed_at")}
-            for seen in self._unobserved(pos, self.windows[s]) if behind_gap else [bar]:
-                self._observe(pos, utc(seen["timestamp"]))
+            pending_exit = pos.get("pending_exit")
+            flatten = config.SESSION_POLICY == "flatten" and flatten_due(decision_at)
+            if (
+                not self.is_alpaca
+                and s in self.unfilled_gaps
+                and (not pos.get("entry_at") or utc(pos["entry_at"]) < ts)
+            ):
+                self._defer_local_exit(pos, bar, ts, executable and (pending_exit or flatten))
+                continue
+            self._observe(pos, ts)
             trigger = check_exit(pos, bar)
             if trigger and not self.is_alpaca:
                 # Keep check_exit's stop-first tie rule; apply gaps only to the
@@ -773,11 +842,7 @@ class LiveTrader:
                 )
                 exited.add(s)
                 continue
-            pending_exit = pos.get("pending_exit")
-            flatten = config.SESSION_POLICY == "flatten" and flatten_due(decision_at)
-            # An overdue exit waits for the bars of a gap too: a stop may have been touched there.
-            overdue = pending_exit and not behind_gap
-            if not self.is_alpaca and executable and (overdue or flatten):
+            if not self.is_alpaca and executable and (pending_exit or flatten):
                 reason = pending_exit["reason"] if pending_exit else "session_close"
                 self._close_local(s, float(bar["close"]), reason, reason, decision_at)
                 exited.add(s)
@@ -793,8 +858,6 @@ class LiveTrader:
                     )
                     self._broker_events()
                     exited.add(s)
-            if behind_gap:
-                pos.update(observed)
             save_position(pos, self.db_path)
         results = {}
         regime = self._regime(decision_at)
@@ -867,7 +930,12 @@ class LiveTrader:
                 self.broker.open_position(signal, self.bar_count[s], sid)
                 if not self.broker.has_open(s):
                     # Uncertain requests stay open; this one was refused or never sent.
-                    set_skip_reason(sid, "entry_not_accepted", self.db_path)
+                    with _connect(self.db_path) as conn:
+                        conn.execute(
+                            "UPDATE signals SET skip_reason='entry_not_accepted' "
+                            "WHERE id=? AND skip_reason IS NULL",
+                            (sid,),
+                        )
                 self._broker_events()
             results[s] = signal
         # A completed batch proves pipeline recovery only after durable execution
