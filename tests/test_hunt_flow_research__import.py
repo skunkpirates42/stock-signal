@@ -118,3 +118,27 @@ def test_paging_keeps_each_comparison_together_and_in_order(tmp_path, monkeypatc
     # A bookmarked page of an index that was deleted and imported again.
     forgotten = "/api/demo/v1/research?cursor=123e4567-e89b-12d3-a456-426614174000"
     assert client.get(forgotten).status_code == 404
+
+
+def test_pages_answer_after_the_index_is_deleted_under_a_running_dashboard(tmp_path, monkeypatch):
+    # Deleting the index and importing again is how saved results are refreshed.
+    monkeypatch.setattr(config, "WARMUP_BARS", 10**6)  # records only; no signals needed
+    demo_db = tmp_path / "demo.db"
+    compare(tmp_path / "out")
+    old = ArtifactIndex(demo_db).import_directory(tmp_path / "out", synthetic=True).result_ids[0]
+    client = create_app(str(tmp_path / "journal.db"), demo_db_path=str(demo_db)).test_client()
+    artifact = client.get(f"/api/demo/v1/results/{old}").get_json()["data"]["artifacts"][0]["id"]
+    for gone in (
+        f"/results/{old}",
+        f"/results/{old}/artifacts/{artifact}",
+        f"/research?cursor={old}",
+    ):
+        demo_db.unlink()
+        assert client.get("/api/demo/v1" + gone).status_code == 404
+    demo_db.unlink()
+    for catalog in ("research", "datasets", "cost-profiles"):
+        response = client.get("/api/demo/v1/" + catalog)
+        assert response.status_code == 200
+        assert not any(response.get_json()["data"].values())
+    ArtifactIndex(demo_db).import_directory(tmp_path / "out", synthetic=True)
+    assert len(client.get("/api/demo/v1/research").get_json()["data"]["results"]) == 4

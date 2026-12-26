@@ -65,7 +65,7 @@ class DemoReadService:
     def __init__(self, db_path: Path | str, *, owner_id: str = "local"):
         if not isinstance(owner_id, str) or not owner_id:
             raise ValueError("A configured demo owner is required")
-        # A2 creates/migrates the local index once; this service has no write method.
+        # A2 creates/migrates the local index; this service has no write method.
         self.index = ArtifactIndex(db_path)
         self.owner_id = owner_id
 
@@ -83,6 +83,12 @@ class DemoReadService:
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(str(self.index.db_path), timeout=30)
         conn.row_factory = sqlite3.Row
+        # The user refreshes saved results by deleting the index and importing again, also while
+        # the dashboard runs; until then there are simply none.
+        if not conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='demo_artifact_files'"
+        ).fetchone():
+            self.index.init_db()
         return conn
 
     @staticmethod
