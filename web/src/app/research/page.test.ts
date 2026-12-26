@@ -161,6 +161,8 @@ describe("research page", () => {
       expect(text).toContain("this page only");
       expect(text).toContain("No saved result on this page");
     }
+    expect(first).toContain("on the next page");
+    expect(normalizedText(last)).toContain("on earlier pages");
     expect(hrefs(last)).toContain("/research");
 
     // The same results without other pages: the cell is empty for good.
