@@ -9,6 +9,7 @@
 - The Overview counts closed trades only. The profit of a partial Alpaca exit appears there when the trade closes, while `realized_pnl` in `db/logger.py` counts it at once.
 - `tests/test_correctness.py` (replay) compares the whole `/api/metrics` answer with a saved snapshot, so a new field there turns it red. What describes an account goes into `/api/portfolios`; its `replay` field names run, feed and what was left out.
 - `FiguresBasis.tsx` holds the notes under the P&L: costs, replay run, assumed starting balance.
+- `bars_held` of an Alpaca trade comes from the fill times and the session calendar since r3; a trade without an entry time keeps the count of observed bars. The local simulator counts observed bars, including missed ones that REST supplied. Trades closed before r3 keep their old, too low number.
 
 ## For other areas
 
@@ -30,8 +31,11 @@
 - Found by the review: when two replays ran at once and the older one wrote last, `report.py` said that the other one "has no trades". `test_finished_replay_is_not_called_empty_when_another_wrote_last`. 34b8873.
 - Sibling of accounting/S6: for an Alpaca account the Overview showed equity and drawdown % from an assumed $100,000 without saying so. The figures wait for accounting/D4. `says that the balance behind equity and drawdown is assumed, unless it is simulated`. f043b65, 5471ce0.
 - Sibling of replay/S8: with the default cost rates of zero, the Overview called P&L "net of recorded costs" although none was recorded, and with rates set it never showed the amount; `report.py` said nothing about costs. Both now do. `shows the recorded costs, and does not present missing ones as deducted`, `test_report_says_what_costs_the_pnl_contains`. f043b65, 5471ce0.
+- An Alpaca trade that stayed open while the engine was off counted only the bars the engine saw: entry on June 10, engine stopped after one bar, target filled on June 12, shown as 1 bar held instead of 167, so "Avg bars held" was too low. Every Alpaca trade also lacked the bar in which it closed. 2e99c4e, `test_bars_held_include_those_the_engine_was_not_running_for`.
 
 ## Parked
+
+- Exit time and reason of a trade whose target filled partly and whose stop then sold the rest, both while the engine was off. The legs are applied in the order of their IDs, so the partial target can come last: the trade then gets its fill time, or the time of the restart if Alpaca reports no `filled_at` for a canceled leg, and lands in another "Closed from/to" window; the P&L stays right. Read in the code, not run in that order. Next step: see in a paper account which times Alpaca reports for a partly filled, canceled leg, then keep the latest known fill time.
 
 ## Rejected
 
@@ -39,8 +43,11 @@
 - A restored local position without entry cost could crash its close: the migration sets 0, not NULL.
 - A negative "Additional cost per trade" raises the expectancy: a mistyped sign in a hypothetical field, and the field shows it.
 - The Live/All switch in the side rail keeps the account, so "All" can still show one live account: the account field and the text say so.
+- (r3) A kill or a failed batch could change the figures: the local engine with random faults, restarts and costs (1,211 closed or open trades, 295 faults, both session policies) matched a separate calculation of P&L, costs, bars held, first touched level and capital. With REST failing at random, one trade passed a touched level, which is the known unfilled hole in live.md.
+- (r3) A kill after any one of 534 journal commits of eight Alpaca trades (target, partial target then stop, flatten, both directions) changed `/api/metrics` only where the exit was saved but never sent: that is flow-order/D5.
 
 ## Rounds
 
 - r1 2026-12-25: fixed 5, parked 0, handed over 1, dropped 2. Checked in Chromium with the real API on an invented journal. Not checked: a real Alpaca account, the browser test suite, Firefox, phone sizes. Net P&L, gross P&L and costs of the fixture replay with costs agree with its journal. The chart fix and d1a402a came after the review.
 - r2 2026-12-26: fixed 5, parked 0, handed over 0, dropped 2. Lens: account, date, scope and cost options, cost rates, both session policies. Settled web-runs/H3 and api/G4. Checked in Chromium, also at 390 pixels width, with the real API on an invented journal and three replays of the fixture; in each, gross P&L minus costs agrees with net to a cent per trade. Not checked: a real Alpaca account, the browser test suite, Firefox, Safari, a journal from before runs were recorded (only invented rows).
+- r3 2026-12-26: fixed 1, parked 1, handed over 0, dropped 2. Lens: interruptions. Offline only. The web code of the Overview was read, not run, because no web file changed. Not checked: a real Alpaca account, a journal of the owner, an interrupted replay (replay and api did that), the pages in a browser.
