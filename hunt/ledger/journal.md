@@ -12,6 +12,8 @@
 - A journal with the very first schema (b58a55e) was migrated, mapped, closed by the local engine and read through the API without a problem.
 - A new table or index belongs in `TABLES`, a new signal or trade column in `SIGNALS` or `TRADES`: `_is_current` derives from them whether a migration is needed. A new column on any other table is added by neither.
 - Journals written by the backtest of each of the seven historical versions of `db/logger.py` (b58a55e to f883b49) open with the current API, engine and report, and every old value is unchanged.
+- A mapping applied while the engine runs takes effect at the engine's next start. Until then the legacy block stays, also after a worker recovery.
+- On a full disk every write to the journal ends with "database or disk is full", nothing is half saved, and a start on a journal with the current schema still works. A new journal needs about 112 KB. After space is free the same process goes on.
 
 ## For other areas
 
@@ -46,9 +48,14 @@
 - A replay run with aa3ab66 saved its trades as live, and the mapping refuses to change a known source: that commit was current for about two hours, and earlier journals have no source and can be mapped.
 - A mapping file with a byte order mark, a single object instead of a list, or no ID ends with a Python traceback: nothing is changed and the message names the cause.
 - A numpy integer would be stored as a blob: no shipped caller passes one (all columns of eight replays and eight live simulations checked).
+- (r4) An interruption could leave a half migrated, half mapped or damaged journal: processes killed before each SQL statement of a migration (57) and of a mapping of two trades (13) left all or nothing, and the same command then succeeded.
+- (r4) Two writers could lose a write, deadlock or fail with "database is locked": two engine-like writers, the mapping tool and a starting service on one file for 35 seconds, no error, no signal without its trade, longest wait 4.1 seconds.
+- (r4) A replay killed, stopped with Ctrl-C or out of disk space could spoil the next one: 8 interrupted runs and one full disk stayed marked unfinished, and each of the 8 repeats in the same file gave 30 trades and +732.78.
+- (r4) A killed Turso client could block or duplicate a job: killed before each statement of migrate, submit, claim and complete (29) on local files; repeating the call or recovering the lease always finished the job once.
 
 ## Rounds
 
 - r1 2026-12-25: fixed 2, parked 0, handed over 1, dropped 3. One gap left (G1). Lens: user flows and error paths. Not checked: remote Turso, a real old journal file, disk-full behavior.
 - r2 2026-12-25: fixed 5, parked 0, handed over 0, dropped 3. Settled G1 and signals/H4. Assumptions traced: a check and its write are safe apart, a valid-looking scope is one an engine restores, each row is mapped alone, a missing value is NULL. Not checked: remote Turso, a real old journal file, disk-full behavior, a real Alpaca account, the pages in a browser.
 - r3 2026-12-26: fixed 1, parked 0, handed over 0, dropped 3. Settled api/H4. Lens: 20+ real inputs: seven historical journals, eight data sets through replay and live simulation with random restarts, unusual paths, nine mapping files, 60 starts at once, a start beside a real replay, the local Turso probe. Not checked: remote Turso, the owner's own journal, disk-full behavior, a real Alpaca account, the pages in a browser.
+- r4 2026-12-26: fixed 0, parked 0, handed over 0, dropped 4. Lens: failures. No open gaps or handovers were waiting. Ran kills, a real full disk (a small tmpfs), competing processes and an engine that cannot save an exit until space returns. Not checked: remote Turso, a real power loss, the owner's own journal, a real Alpaca account, a long replay beside the live engine in one file.
