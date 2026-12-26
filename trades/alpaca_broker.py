@@ -349,7 +349,12 @@ class AlpacaBroker:
                 else:
                     if self._is_bracket_leg(row):
                         self._require_settled_entry(conn, row)
-                    trade_closed = self._apply_exit_fill(conn, row, payload, qty, price, fill_at)
+                    # Another order ended the trade of a canceled one. After a failed lookup its
+                    # fill can be on record first; without a fill time, take ours as earlier.
+                    canceled = state == "canceled"
+                    trade_closed = self._apply_exit_fill(
+                        conn, row, payload, qty, price, fill_at, canceled, bool(filled_at)
+                    )
                     if trade_closed:
                         event = ("close", row["trade_id"])
             _update(
@@ -459,8 +464,14 @@ class AlpacaBroker:
         qty: int,
         price: float,
         fill_at: str,
+        canceled: bool,
+        time_known: bool,
     ) -> bool:
         trade = dict(conn.execute("SELECT * FROM trades WHERE id=?", (row["trade_id"],)).fetchone())
+        reason = payload.get("exit_reason")
+        recorded = trade["exit_at"] and utc(trade["exit_at"])
+        if canceled and recorded and not (time_known and utc(fill_at) > recorded):
+            fill_at, reason = recorded.isoformat(), trade["exit_reason"]
         delta = qty - row["applied_qty"]
         # Cumulative notional handles partial fills at different prices.
         notional = qty * price - row["applied_qty"] * (row["fill_price"] or 0)
@@ -474,7 +485,7 @@ class AlpacaBroker:
             "gross_pnl": round(gross, 2),
             "pnl": round(gross, 2),
             "costs": 0,
-            "exit_reason": payload.get("exit_reason"),
+            "exit_reason": reason,
             "exit_at": fill_at,
         }
         if remaining == 0:

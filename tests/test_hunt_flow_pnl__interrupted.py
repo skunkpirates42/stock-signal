@@ -44,9 +44,10 @@ class RandomLegIds(BracketClient):
         return order
 
 
+@pytest.mark.parametrize("lookup_fails", [False, True])
 @pytest.mark.parametrize("target_time", ["2026-06-10T14:05:00+00:00", None])
 def test_partial_target_then_stop_while_off_closes_the_trade_when_the_stop_filled(
-    tmp_path, target_time
+    tmp_path, target_time, lookup_fails
 ):
     client = RandomLegIds()
     broker = AlpacaBroker(client=client, db_path=str(tmp_path / "journal.db"))
@@ -56,12 +57,18 @@ def test_partial_target_then_stop_while_off_closes_the_trade_when_the_stop_fille
     client.orders["f-target"].filled_at = target_time and datetime.fromisoformat(target_time)
     client.fill("0-stop", 60, 98)
     client.orders["0-stop"].filled_at = datetime.fromisoformat("2026-06-11T15:00:00+00:00")
-    AlpacaBroker(client=client, db_path=broker.db_path).reconcile()
+    broker = AlpacaBroker(client=client, db_path=broker.db_path)
+    if lookup_fails:  # The stop is then applied first and the target one tick later.
+        target = client.orders.pop("f-target")
+        broker.reconcile()
+        client.orders["f-target"] = target
+    broker.reconcile()
 
     api = create_app(db_path=broker.db_path).test_client()
     day_of_stop = api.get("/api/metrics?source=live&from=2026-06-11&to=2026-06-11").get_json()
     assert (day_of_stop["n_closed"], day_of_stop["total_pnl"]) == (1, -10)
-    assert api.get("/api/trades").get_json()[0]["exit_reason"] == "stop"
+    trade = api.get("/api/trades").get_json()[0]
+    assert (trade["exit_reason"], trade["exit_at"]) == ("stop", "2026-06-11T15:00:00+00:00")
 
 
 def average_bars_held(tmp_path, entered, exited, journaled=None):
