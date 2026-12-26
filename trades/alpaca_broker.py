@@ -778,26 +778,37 @@ class AlpacaBroker:
         return _is_bracket(row) and known_leg_count != 2 and row["applied_qty"] > 0
 
     def _resolve_pending_submission(self, row: Mapping[str, Any]) -> None:
+        """The request was never sent: a locked journal, a full disk or a stop came between."""
         payload = _payload(row)
-        # No request was sent, so either case cancels the durable intent locally.
+        if row["purpose"] == "exit":
+            # The position keeps its pending exit; close_position confirms the shares again.
+            self._drop_unsent(row, "Not sent: the exit is decided again")
+            return
         if _is_bracket(row) and payload.get("pending_exit"):
-            with _connect(self.db_path) as conn:
-                _update(conn, "orders", row["id"], {"state": "canceled", "updated_at": now()})
+            self._drop_unsent(row)
             return
         decided = utc(payload.get("decision_at") or row["created_at"])
-        if row["purpose"] == "entry" and utc(now()) - decided > UNSENT_ENTRY_LIMIT:
-            # A locked journal, a full disk or a stop came between saving and sending it.
-            reason = "Not sent in time: the entry was decided too long ago"
-            log_event(
-                logger, "order_not_sent", logging.WARNING, order_id=row["id"], ticker=row["ticker"]
-            )
-            with _connect(self.db_path) as conn:
-                values = {"state": "canceled", "last_error": reason, "updated_at": now()}
-                _update(conn, "orders", row["id"], values)
-                if row["signal_id"] is not None:
-                    _update(conn, "signals", row["signal_id"], {"skip_reason": "stale_decision"})
+        if utc(now()) - decided > UNSENT_ENTRY_LIMIT:
+            self._drop_unsent(row, "Not sent: the entry was decided too long ago", "stale_decision")
             return
         self._submit(row["id"])
+
+    def _drop_unsent(
+        self, row: Mapping[str, Any], error: str | None = None, skip_reason: str | None = None
+    ) -> None:
+        log_event(
+            logger,
+            "order_not_sent",
+            logging.WARNING,
+            order_id=row["id"],
+            ticker=row["ticker"],
+            reason=error,
+        )
+        with _connect(self.db_path) as conn:
+            values = {"state": "canceled", "last_error": error, "updated_at": now()}
+            _update(conn, "orders", row["id"], values)
+            if skip_reason and row["signal_id"] is not None:
+                _update(conn, "signals", row["signal_id"], {"skip_reason": skip_reason})
 
     def _fetch_broker_order(self, row: Mapping[str, Any]) -> Any:
         from alpaca.trading.requests import GetOrderByIdRequest

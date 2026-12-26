@@ -7,11 +7,16 @@ import pytest
 
 import trades.alpaca_broker as module
 from db.logger import _connect, init_db, log_signal
-from tests.test_alpaca_brackets import BracketClient
+from live.trader import LiveTrader
+from tests.test_alpaca_brackets import BracketClient, end_both_legs, setup
 from tests.test_alpaca_broker import LONG
 from trades.alpaca_broker import AlpacaBroker
 
 DECIDED = datetime(2026, 10, 28, 15, 5, tzinfo=timezone.utc)
+
+
+def locked(order_id):
+    raise sqlite3.OperationalError("database is locked")
 
 
 @pytest.mark.parametrize("minutes, sent", [(4, True), (8, False)])
@@ -24,9 +29,6 @@ def test_entry_kept_back_by_a_locked_journal_is_not_sent_long_after_its_decision
     signal_id = log_signal(signal, DECIDED - timedelta(minutes=5), path)
     c = BracketClient()
     b = AlpacaBroker(client=c, db_path=path)
-
-    def locked(order_id):
-        raise sqlite3.OperationalError("database is locked")
 
     with monkeypatch.context() as lock:
         # The intent is saved; the write that comes before the request fails.
@@ -42,3 +44,27 @@ def test_entry_kept_back_by_a_locked_journal_is_not_sent_long_after_its_decision
     with _connect(path) as conn:
         reason = conn.execute("SELECT skip_reason FROM signals").fetchone()[0]
     assert reason == (None if sent else "stale_decision")
+
+
+@pytest.mark.parametrize("sold_by_hand", [0, 40, 100])
+def test_exit_kept_back_by_a_locked_journal_never_sells_shares_sold_by_hand_meanwhile(
+    tmp_path, sold_by_hand
+):
+    c, b = setup(tmp_path)
+    end_both_legs(c, b)
+    trader = LiveTrader(["NVDA"], b.db_path, broker=b)
+    entry = c.submitted[0]
+    with pytest.MonkeyPatch.context() as lock:
+        lock.setattr(b, "_submit", locked)
+        with pytest.raises(sqlite3.OperationalError):
+            b.close_position("NVDA", 98, "LOSS", 1, exit_reason="stop")
+
+    c.positions["NVDA"] -= sold_by_hand
+    for second in range(0, 15, 5):
+        trader.tick(f"2026-10-28T18:00:{second:02d}Z")
+    if sold_by_hand:
+        assert c.submitted == [entry] and c.positions["NVDA"] == 100 - sold_by_hand
+        assert "mismatch" in b.blocked and b.open_positions["NVDA"]["remaining_shares"] == 100
+    else:
+        assert len(c.submitted) == 2 and c.positions["NVDA"] == 0
+        assert b.blocked is None and not b.has_open("NVDA")
