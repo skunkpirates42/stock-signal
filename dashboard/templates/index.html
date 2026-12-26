@@ -134,6 +134,11 @@ const fmt = (n,d=2) => (n===null||n===undefined) ? "—" : Number(n).toFixed(d);
 const pct = n => (n===null||n===undefined) ? "—" : (n*100).toFixed(1)+"%";
 const known = (count, n) => count ? n : null;   // an average over no trades is not zero
 const sign = n => n>0 ? "pos" : n<0 ? "neg" : "";
+const localTime = iso => {   // with the date: the lists can reach back weeks
+  const at = new Date(iso);
+  return isNaN(at) ? "" : at.toLocaleString([], { year:"numeric", month:"short", day:"numeric",
+    hour:"2-digit", minute:"2-digit", second:"2-digit" });
+};
 const cls = v => `<span class="badge ${v}">${v}</span>`;
 
 function card(k, v, extra="") { return `<div class="card"><div class="k">${k}</div>
@@ -242,7 +247,7 @@ function renderAlerts() {
     const icon = a.kind === "signal" ? (a.direction === "LONG" ? "▲" : "▼")
                : a.kind === "open"   ? "↗" : "✔";
     const badgeCls = a.kind === "close" ? a.outcome : a.direction;
-    const time = (a.order_ts || "").slice(11, 19);
+    const time = localTime(a.order_ts);
     return `<div class="alertrow">
       <span class="badge ${badgeCls}">${icon} ${a.ticker}</span>
       <span class="atext"><b>${t.title}</b> <span class="muted">${t.body}</span></span>
@@ -319,7 +324,7 @@ async function refresh() {
     rows("#signals", signals, s=>`<tr><td>${s.id}</td><td>${s.ticker}</td><td>${cls(s.direction)}</td>
       <td>${pct(s.confidence)}</td><td>${fmt(s.entry)}</td><td>${s.rr==null?"—":fmt(s.rr)}</td>
       <td>${s.regime?cls(s.regime):"—"}</td>
-      <td class="muted">${(s.bar_timestamp||"").slice(0,19)}</td></tr>`);
+      <td class="muted">${localTime(s.bar_timestamp)}</td></tr>`);
 
     $("#updated").textContent = "updated " + new Date().toLocaleTimeString();
   } catch (e) {
