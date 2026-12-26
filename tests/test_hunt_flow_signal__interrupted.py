@@ -2,6 +2,7 @@
 
 import sqlite3
 
+import pandas as pd
 import pytest
 
 from dashboard.app import create_app
@@ -64,3 +65,25 @@ def test_signal_is_not_journaled_without_the_entry_it_announces(tmp_path, failur
     complete_bar(trader, "2026-06-10T14:05Z")
     complete_bar(trader, "2026-06-10T14:10Z")
     assert signals(db) == [("14:10", None, "position_or_order_open"), ("14:05", "OPEN", None)]
+
+
+def test_failed_batch_does_not_cost_the_minute_that_completed_it(tmp_path):
+    # Bars that queued up during a failure are worked off without a heartbeat in between, so
+    # the first minute of the next bar is what completes the batch.
+    db = str(tmp_path / "live.db")
+    trader = LiveTrader(["AAA"], db)
+    start = utc("2026-06-10T14:00Z")
+
+    def minute(n):
+        trader.on_minute_bar("AAA", start + pd.Timedelta(minutes=n), 100, 101, 99, 100, 10)
+
+    for n in range(5):
+        minute(n)
+    refuse_inserts(db, "signals")
+    with pytest.raises(sqlite3.Error):
+        minute(5)
+    allow_inserts(db)
+    continue_after("worker error", trader, db)
+    for n in range(6, 11):
+        minute(n)
+    assert [bar for bar, *_ in signals(db)] == ["14:05"]

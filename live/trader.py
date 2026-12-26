@@ -336,31 +336,26 @@ class LiveTrader:
         if start <= self.last_closed.get(symbol, pd.Timestamp.min.tz_localize("UTC")):
             return None
         previous = self.buckets[symbol]
-        result = None
-        if previous and start != previous["start"]:
-            result = self._finish(symbol)
-            previous = None
-        if previous is None:
-            self.buckets[symbol] = {
-                "start": start,
-                "open": open_,
-                "high": high,
-                "low": low,
-                "close": close,
-                "volume": volume,
-                "minutes": {ts.minute},
-            }
-        else:
+        if previous and start == previous["start"]:
             previous["high"] = max(previous["high"], high)
             previous["low"] = min(previous["low"], low)
             previous["close"] = close
             previous["volume"] += volume
             previous["minutes"].add(ts.minute)
-        return result
+            return None
+        # Keep this minute first: if the finished bar's batch fails, the next bar needs it.
+        self.buckets[symbol] = {
+            "start": start,
+            "open": open_,
+            "high": high,
+            "low": low,
+            "close": close,
+            "volume": volume,
+            "minutes": {ts.minute},
+        }
+        return self._finish(symbol, previous) if previous else None
 
-    def _finish(self, symbol):
-        b = self.buckets[symbol]
-        self.buckets[symbol] = None
+    def _finish(self, symbol, b):
         self.last_closed[symbol] = b["start"]
         if len(b["minutes"]) != 5:
             log_event(
@@ -445,7 +440,8 @@ class LiveTrader:
         ts = utc(ts or datetime.now(timezone.utc))
         for s, b in list(self.buckets.items()):
             if b and self._bucket_overdue(b["start"], ts):
-                self._finish(s)
+                self.buckets[s] = None
+                self._finish(s, b)
         self._drain_ready(at=ts)
         if self.is_alpaca:
             if config.SESSION_POLICY == "flatten" and flatten_due(ts):
