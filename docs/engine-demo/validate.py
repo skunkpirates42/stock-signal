@@ -47,6 +47,35 @@ def utc_text(value):
     return pd.to_datetime(value, utc=True).isoformat()
 
 
+def dataset_symbols(metadata, manifest):
+    """The noted symbols if the contract can hold them, else those the run recorded."""
+    noted = metadata.get("symbols")
+    if (
+        isinstance(noted, list)
+        and all(isinstance(symbol, str) and symbol for symbol in noted)
+        and len(set(noted)) == len(noted)
+    ):
+        return noted
+    return manifest.get("symbols", [])
+
+
+def requested_bounds(metadata):
+    """The noted request dates. research.py never reads them, so they can be any text."""
+    noted = [metadata.get(key) for key in ("requested_start", "requested_end_exclusive")]
+    if not all(noted):
+        return unavailable()
+    try:
+        for value in noted:
+            datetime.fromisoformat(value)  # pandas would also guess at "today" or "09:30 ET"
+        start, end = (utc_text(value) for value in noted)
+        ordered = pd.Timestamp(start) < pd.Timestamp(end)
+    except (TypeError, ValueError):
+        ordered = False
+    if not ordered:
+        return unavailable("unverified", "The saved request dates are not a readable range.")
+    return available({"start": start, "end_exclusive": end})
+
+
 def envelope(data):
     return {"schema_version": 1, "data": data, "warnings": []}
 
@@ -129,22 +158,14 @@ def normalize(
         "template_version": version,
         "strategy_version": version,
     }
-    bounds = (
-        {
-            "start": utc_text(metadata["requested_start"]),
-            "end_exclusive": utc_text(metadata["requested_end_exclusive"]),
-        }
-        if metadata.get("requested_start") and metadata.get("requested_end_exclusive")
-        else None
-    )
     dataset = {
         "record_type": "dataset",
         "id": dataset_id,
         "label": scenario,
         "content_sha256": recorded(protocol, "dataset_file_sha256"),
         "feed": recorded(metadata, "feed"),
-        "symbols": metadata.get("symbols", []),
-        "requested_bounds": available(bounds) if bounds else unavailable(),
+        "symbols": dataset_symbols(metadata, manifest),
+        "requested_bounds": requested_bounds(metadata),
         "session_coverage": recorded(protocol, "coverage"),
         "synthetic": synthetic,
         "metadata_state": "partial",

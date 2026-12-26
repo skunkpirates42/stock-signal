@@ -31,6 +31,8 @@
 - A comparison run without git (for example from a downloaded ZIP) showed revision "unknown" and the digest of an empty diff as recorded values, so its code read as a clean tree. Both are now not recorded; a bundle already in an index keeps the old values until the index is deleted and imported again. Commit "Do not show an unread git state as a known, clean one", test `test_code_state_is_only_known_when_git_was_read`.
 - A window written as `2026-06-09T9:30Z`, or a plain date as `requested_start` in the dataset metadata, passed `research.py` but failed its import (no shipped command writes those metadata dates; a user adds them by hand) with "Artifact projection fails the A1 schema". Commit "Import every UTC time that research.py accepts", tests `test_utc_window_times_without_leading_zeros_can_be_imported`, `test_requested_dataset_dates_do_not_block_an_import`.
 
+- Hand-written notes in `bars.meta.json` that `research.py` never reads refused the import of a finished, reviewed comparison: `symbols` as `"SPY,QQQ,AAA"`, with a repeat or null gave "Artifact projection fails the A1 schema"; a request date such as `1767312000` or `first bar` gave "Malformed source artifact". The dataset record now takes the symbols of the run, and dates only when they are an unambiguous ISO range. No page shows either value. Commits "Do not refuse a comparison over notes in its dataset metadata" and "Accept only unambiguous request dates", tests `test_noted_symbols_do_not_block_an_import`, `test_noted_request_dates_are_known_only_when_unambiguous`.
+
 ## Parked
 
 ## Rejected
@@ -43,8 +45,11 @@
 - `/datasets` says that requested bounds are not recorded although the protocol can hold them, and lists the same data once per import. No page calls it, and the README says it reads only the public projections.
 - The base and adverse results of one dataset show different dataset IDs. The IDs are opaque on purpose; the equal SHA-256 stands next to them.
 - A result with marked values still lists the limitation "not marked to market". The contract keeps saved limitations verbatim, and that line is about the realized values.
+- A `dataset_file_sha256` note that is empty or in capitals is refused with "Declared dataset identities disagree". The digest is evidence, and the import fails closed on purpose.
+- `/datasets` and `/cost-profiles` do not list everything when an index holds many comparisons. They say so in a warning, and no page calls them.
 
 ## Rounds
 
 - r1 2026-12-25: fixed 2, parked 0, handed over 2, dropped 5. A third fix (gross and cost labels) was reverted and became D3. The real v2 bundles were not available. The pages were read as code, not opened in a browser. The 1 MiB case is an estimate from the fixture's trade size.
 - r2 2026-12-25: fixed 2, parked 0, handed over 1, dropped 3. Lens: the assumptions behind the review, label, time and accounting-version fixes. Seven real `research.py` comparisons (quality, regime, zero cost, fee only, no trades, no git) went through review, import and the API; the artifacts of 12 results opened. An independent review broke no fix; one duplicate test case was removed. Not checked: the real v2 bundles, the pages in a browser, two imports at once.
+- r3 2026-12-26: fixed 1, parked 0, handed over 0, dropped 2. Lens: 26 invented datasets through the real `research.py`, review, import and API: costs, flatten, regime, clock change, early close, year end, thin or missing symbols, extended hours, prices from 0.12 to 720,000, 25 symbols, odd names, eight windows, no trades, date forms and metadata notes. Amounts matched `trades.json` and the review, source pointers resolved, and every artifact opened. 30 bundles (260 results) in one index, imported three at a time, paged completely. 23 more note and date forms were tried by editing one saved bundle. An independent review found that "today" and "09:30 ET" were read as known dates; corrected. Not checked: the real v2 bundles, the pages in a browser, a review with cash flows, files over 1 MiB.

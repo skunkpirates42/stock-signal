@@ -431,3 +431,52 @@ def test_requested_dataset_dates_do_not_block_an_import(tmp_path):
     _write_json(source / "protocol.json", protocol)
 
     assert ArtifactIndex(tmp_path / "demo.db").import_directory(source, synthetic=True).imported
+
+
+@pytest.mark.parametrize(
+    "notes, symbols",
+    [
+        ("SPY", ["AAA"]),
+        (["SPY", "AAA", "SPY"], ["AAA"]),
+        (["SPY", None], ["AAA"]),
+        (None, ["AAA"]),
+        (["SPY", "AAA"], ["SPY", "AAA"]),
+    ],
+)
+def test_noted_symbols_do_not_block_an_import(tmp_path, notes, symbols):
+    assert _imported_dataset(tmp_path, {"symbols": notes})["symbols"] == symbols
+
+
+@pytest.mark.parametrize(
+    "start, end, shown",
+    [
+        (1767312000, 1788134400, None),
+        ("2026-01-02", "today", None),
+        ("2026-01-02 09:30 ET", "2026-08-31", None),
+        ("2026-08-31", "2026-01-02", None),
+        (
+            "2026-01-02",
+            "2026-08-31T00:00-04:00",
+            {"start": "2026-01-02T00:00:00+00:00", "end_exclusive": "2026-08-31T04:00:00+00:00"},
+        ),
+    ],
+)
+def test_noted_request_dates_are_known_only_when_unambiguous(tmp_path, start, end, shown):
+    dataset = _imported_dataset(
+        tmp_path, {"requested_start": start, "requested_end_exclusive": end}
+    )
+    assert dataset["requested_bounds"]["value"] == shown
+
+
+def _imported_dataset(tmp_path, notes):
+    """Import a bundle with these bars.meta.json notes, which research.py keeps as written."""
+    source = artifact_tree(tmp_path)
+    protocol = json.loads((source / "protocol.json").read_text())
+    protocol["dataset_metadata"].update(notes)
+    _write_json(source / "protocol.json", protocol)
+    index = ArtifactIndex(tmp_path / "demo.db")
+    assert index.import_directory(source, synthetic=True).imported
+    row = json.loads((source / "comparison.json").read_text())[0]
+    manifest = json.loads((source / "fixture/baseline/manifest.json").read_text())
+    records = index._contract_module().normalize(protocol, row, manifest, None, "notes", True)
+    return records[1]["data"]
