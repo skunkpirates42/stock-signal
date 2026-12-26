@@ -280,6 +280,54 @@ def test_manifest_ignores_a_repository_that_does_not_track_this_code(tmp_path, m
     assert backtest.manifest_for({}, "fixture")["revision"] == head
 
 
+def test_full_disk_during_the_export_shows_the_result_and_allows_a_retry(
+    tmp_path, monkeypatch, capsys
+):
+    out = tmp_path / "out"
+    args = ("--dataset", FIXTURE, "--output", out, "--db", tmp_path / "replay.db")
+    write_text = Path.write_text
+
+    def full_disk(path, text, *a, **k):
+        if path.name == "report.txt":
+            write_text(path, text[:10])
+            raise OSError(28, "No space left on device")
+        return write_text(path, text, *a, **k)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "write_text", full_disk)
+        with pytest.raises(SystemExit) as stopped:
+            run_command(patch, *args)
+    shown = capsys.readouterr()
+    assert "Closed trades" in shown.out and "Artifacts:" not in shown.out
+    assert "No space left on device" in str(stopped.value.code)
+    assert list(out.iterdir()) == []
+    run_command(monkeypatch, *args)
+    assert {p.name for p in out.iterdir()} == set(backtest.RESULT_FILES)
+
+
+def test_output_taken_by_another_replay_meanwhile_is_kept_and_the_result_shown(
+    tmp_path, monkeypatch, capsys
+):
+    out = tmp_path / "out"
+    replay = backtest.run_portfolio
+
+    def slower_than_the_other(*args, **kwargs):
+        result = replay(*args, **kwargs)
+        (out / "manifest.json").write_text("theirs")
+        return result
+
+    monkeypatch.setattr(backtest, "run_portfolio", slower_than_the_other)
+    with pytest.raises(SystemExit) as stopped:
+        run_command(
+            monkeypatch, "--dataset", FIXTURE, "--output", out, "--db", tmp_path / "replay.db"
+        )
+    shown = capsys.readouterr()
+    assert "Closed trades" in shown.out
+    assert "Refusing to overwrite" in str(stopped.value.code)
+    assert [p.name for p in out.iterdir()] == ["manifest.json"]
+    assert (out / "manifest.json").read_text() == "theirs"
+
+
 def test_another_writer_gets_the_journal_between_the_days_of_a_replay(tmp_path, monkeypatch):
     # A second replay, or the live engine with a shared DB_PATH, waits in SQLite's busy
     # handler, which looks at the lock only every 100 ms and gives up after 30 seconds.

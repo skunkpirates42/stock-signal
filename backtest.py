@@ -5,6 +5,8 @@ import hashlib
 import json
 import os
 import subprocess
+import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -529,25 +531,11 @@ def result_notes(result):
     return notes
 
 
-def export_result(result, directory):
-    check_output_directory(directory)
-    path = Path(directory)
-    path.mkdir(parents=True, exist_ok=True)
-    (path / "bars.json").write_text(
-        json.dumps(result["dataset"], sort_keys=True, separators=(",", ":")) + "\n"
-    )
-    (path / "bars.meta.json").write_text(json.dumps({"feed": result["manifest"]["feed"]}) + "\n")
-    for key in ("manifest", "metrics", "trades"):
-        (path / (key + ".json")).write_text(
-            json.dumps(result[key], indent=2, sort_keys=True, allow_nan=False) + "\n"
-        )
-    (path / "cashflows.json").write_text(
-        json.dumps(result["cashflows"], indent=2, sort_keys=True, allow_nan=False) + "\n"
-    )
-    (path / "accounting.json").write_text(
-        json.dumps(result["accounting"], indent=2, sort_keys=True, allow_nan=False) + "\n"
-    )
-    (path / "report.txt").write_text(
+def _result_files(result):
+    def pretty(key):
+        return json.dumps(result[key], indent=2, sort_keys=True, allow_nan=False) + "\n"
+
+    report = (
         format_report(result["metrics"])
         + "\n\n"
         + f"Censored positions: {result['censored_positions']}; pending candidates: {result['pending_candidates']}\n"
@@ -560,6 +548,31 @@ def export_result(result, directory):
         + "\n"
         + f"Feed: {result['manifest']['feed']}. Dataset: {result['manifest']['dataset_sha256']}\n"
     )
+    return {
+        "bars.json": json.dumps(result["dataset"], sort_keys=True, separators=(",", ":")) + "\n",
+        "bars.meta.json": json.dumps({"feed": result["manifest"]["feed"]}) + "\n",
+        "manifest.json": pretty("manifest"),
+        "metrics.json": pretty("metrics"),
+        "trades.json": pretty("trades"),
+        "cashflows.json": pretty("cashflows"),
+        "accounting.json": pretty("accounting"),
+        "report.txt": report,
+    }
+
+
+def export_result(result, directory):
+    path = Path(directory)
+    check_output_directory(path)
+    path.mkdir(parents=True, exist_ok=True)
+    # A full disk or a stop halfway must not leave files that pass for a saved result and
+    # block the next attempt, so write everything aside first.
+    with tempfile.TemporaryDirectory(prefix=".saving-", dir=path) as staging:
+        files = _result_files(result)
+        for name, text in files.items():
+            (Path(staging) / name).write_text(text)
+        check_output_directory(path)  # another replay may have saved here in the meantime
+        for name in files:
+            os.rename(Path(staging) / name, path / name)
 
 
 def replay_historical_corrections(
@@ -643,10 +656,15 @@ def main():
         feed,
         metadata={"command": ["backtest.py", "--dataset", args.dataset, "--output", args.output]},
     )
-    export_result(result, args.output)
     print(format_report(result["metrics"]))
     print("\n".join(result_notes(result)))
     print(f"Feed: {feed}")
+    try:
+        export_result(result, args.output)
+    except (OSError, ValueError) as exc:
+        sys.exit(
+            f"The result was not saved to {args.output}: {exc}\nRun {result['run_id']} is in {args.db}"
+        )
     print(f"Artifacts: {args.output}; run: {result['run_id']}")
 
 
