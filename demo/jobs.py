@@ -153,7 +153,17 @@ class JobStore:
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(str(self.db_path), timeout=30, isolation_level=None)
         conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA busy_timeout = 30000")
+        try:
+            conn.execute("PRAGMA busy_timeout = 30000")
+            # The user can clear the run history by deleting the file while the dashboard and the
+            # worker run. Only the last table of the schema proves that all of it is there.
+            if not conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='demo_job_artifacts'"
+            ).fetchone():
+                self._create_schema(conn)
+        except BaseException:
+            conn.close()
+            raise
         return conn
 
     @contextmanager
@@ -177,60 +187,60 @@ class JobStore:
         return now.isoformat(), now.timestamp()
 
     def init_db(self) -> None:
-        conn = self._connect()
-        try:
-            conn.execute("PRAGMA journal_mode = WAL")
-            conn.executescript(
-                """
-                CREATE TABLE IF NOT EXISTS demo_jobs (
-                    seq INTEGER PRIMARY KEY AUTOINCREMENT,
-                    id TEXT NOT NULL UNIQUE,
-                    owner_id TEXT NOT NULL,
-                    idempotency_key TEXT NOT NULL,
-                    request_fingerprint TEXT NOT NULL,
-                    request_json TEXT NOT NULL,
-                    normalized_run_json TEXT NOT NULL,
-                    strategy_configuration_json TEXT NOT NULL,
-                    state TEXT NOT NULL CHECK (state IN
-                        ('queued','running','cancel_requested','completed','failed','cancelled')),
-                    phase TEXT CHECK (phase IS NULL OR phase IN
-                        ('validating','replaying','exporting','verifying')),
-                    created_at TEXT NOT NULL,
-                    started_at TEXT,
-                    ended_at TEXT,
-                    heartbeat_at TEXT,
-                    attempt INTEGER NOT NULL DEFAULT 0,
-                    lease_token TEXT,
-                    lease_expires_at REAL,
-                    engine_run_id TEXT,
-                    result_id TEXT,
-                    failure_json TEXT,
-                    cancel_requested_at TEXT,
-                    cancel_requester_id TEXT,
-                    UNIQUE (owner_id, idempotency_key)
-                );
-                CREATE INDEX IF NOT EXISTS demo_jobs_owner_seq ON demo_jobs(owner_id, seq);
-                CREATE INDEX IF NOT EXISTS demo_jobs_state_seq ON demo_jobs(state, seq);
-                CREATE TABLE IF NOT EXISTS demo_job_results (
-                    id TEXT PRIMARY KEY,
-                    job_id TEXT NOT NULL UNIQUE REFERENCES demo_jobs(id),
-                    directory TEXT NOT NULL UNIQUE,
-                    result_json TEXT NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS demo_job_artifacts (
-                    id TEXT PRIMARY KEY,
-                    result_id TEXT NOT NULL REFERENCES demo_job_results(id),
-                    kind TEXT NOT NULL,
-                    relative_path TEXT NOT NULL,
-                    sha256 TEXT NOT NULL,
-                    mime_type TEXT NOT NULL,
-                    byte_size INTEGER NOT NULL,
-                    UNIQUE (result_id, relative_path)
-                );
-                """
-            )
-        finally:
-            conn.close()
+        self._connect().close()
+
+    @staticmethod
+    def _create_schema(conn: sqlite3.Connection) -> None:
+        conn.execute("PRAGMA journal_mode = WAL")
+        conn.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS demo_jobs (
+                seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                id TEXT NOT NULL UNIQUE,
+                owner_id TEXT NOT NULL,
+                idempotency_key TEXT NOT NULL,
+                request_fingerprint TEXT NOT NULL,
+                request_json TEXT NOT NULL,
+                normalized_run_json TEXT NOT NULL,
+                strategy_configuration_json TEXT NOT NULL,
+                state TEXT NOT NULL CHECK (state IN
+                    ('queued','running','cancel_requested','completed','failed','cancelled')),
+                phase TEXT CHECK (phase IS NULL OR phase IN
+                    ('validating','replaying','exporting','verifying')),
+                created_at TEXT NOT NULL,
+                started_at TEXT,
+                ended_at TEXT,
+                heartbeat_at TEXT,
+                attempt INTEGER NOT NULL DEFAULT 0,
+                lease_token TEXT,
+                lease_expires_at REAL,
+                engine_run_id TEXT,
+                result_id TEXT,
+                failure_json TEXT,
+                cancel_requested_at TEXT,
+                cancel_requester_id TEXT,
+                UNIQUE (owner_id, idempotency_key)
+            );
+            CREATE INDEX IF NOT EXISTS demo_jobs_owner_seq ON demo_jobs(owner_id, seq);
+            CREATE INDEX IF NOT EXISTS demo_jobs_state_seq ON demo_jobs(state, seq);
+            CREATE TABLE IF NOT EXISTS demo_job_results (
+                id TEXT PRIMARY KEY,
+                job_id TEXT NOT NULL UNIQUE REFERENCES demo_jobs(id),
+                directory TEXT NOT NULL UNIQUE,
+                result_json TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS demo_job_artifacts (
+                id TEXT PRIMARY KEY,
+                result_id TEXT NOT NULL REFERENCES demo_job_results(id),
+                kind TEXT NOT NULL,
+                relative_path TEXT NOT NULL,
+                sha256 TEXT NOT NULL,
+                mime_type TEXT NOT NULL,
+                byte_size INTEGER NOT NULL,
+                UNIQUE (result_id, relative_path)
+            );
+            """
+        )
 
     def submit(self, owner_id: str, request: Any) -> Tuple[str, bool]:
         if not isinstance(owner_id, str) or not owner_id:
