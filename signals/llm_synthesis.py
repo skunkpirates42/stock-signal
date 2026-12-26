@@ -141,10 +141,15 @@ def _anthropic_reasoning(signal: dict):
 def _groq_reasoning(signal: dict):
     from openai import OpenAI
 
+    # Given a blank key, the SDK asks for OPENAI_API_KEY, which would not help here.
+    api_key = os.environ.get("GROQ_API_KEY")
+    if not api_key:
+        raise ValueError("GROQ_API_KEY is not set")
+
     # See _anthropic_reasoning: this also runs inside the live bar handler and must not
     # stall the event loop, so keep the timeout short and skip retries.
     client = OpenAI(
-        api_key=os.environ["GROQ_API_KEY"],
+        api_key=api_key,
         base_url=config.GROQ_BASE_URL,
         timeout=10.0,
         max_retries=0,
