@@ -401,9 +401,14 @@ class LiveTrader:
     def worker_error_detail(self):
         if not self.worker_failure_count:
             return None
-        return (
+        detail = (
             f"{self.worker_error}; consecutive worker failures: {self.worker_failure_count}; "
             "failed batch not retried; awaiting a successful new batch"
+        )
+        # The failure stays until the broker reconciles, which may need the owner to act.
+        block = self.broker.blocked
+        return (
+            f"{detail}. Also blocked: {block}" if block not in (None, self.worker_error) else detail
         )
 
     def record_worker_error(self, exc):

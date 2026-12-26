@@ -8,6 +8,8 @@ from dashboard.app import create_app
 from data.sessions import utc
 from db.logger import log_trade_open
 from live.trader import LiveTrader
+from live.worker import TradingWorker
+from tests.test_alpaca_brackets import setup as broker_with_position
 
 
 @pytest.fixture
@@ -118,3 +120,22 @@ def test_position_that_missed_its_flatten_is_reported_after_the_close(tmp_path, 
     monkeypatch.setattr(config, "SESSION_POLICY", "overnight")
     restarted.tick(ticks[-1])
     assert reported(restarted)["status"] == "running"
+
+
+def test_worker_error_does_not_hide_why_the_broker_stays_blocked(tmp_path):
+    client, broker = broker_with_position(tmp_path)
+    client.positions.clear()  # sold by hand, so execution stays blocked until someone acts
+    trader = LiveTrader(["NVDA"], broker.db_path, broker=broker)
+    reconcile, failures = broker.reconcile, [OSError("disk is full")]
+    broker.reconcile = lambda: (_ for _ in ()).throw(failures.pop()) if failures else reconcile()
+    worker = TradingWorker(trader)
+    worker.on_minute_bar("IGNORED", "2026-06-10T14:00Z", 1, 1, 1, 1, 1)
+    worker.stopping = True
+    worker._run()  # one heartbeat fails
+    assert "disk is full" in reported(trader)["detail"]
+    trader.recover_worker_error()
+    minutes(trader, "2026-06-10T14:00Z", 5, ["NVDA"])
+    trader.tick("2026-06-10T14:05:36Z")  # a batch without an error
+    row = reported(trader)
+    assert row["status"] == "blocked"
+    assert "Broker/DB exposure mismatch" in row["detail"]
