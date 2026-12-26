@@ -377,3 +377,44 @@ def test_another_writer_gets_the_journal_between_the_days_of_a_replay(tmp_path, 
     backtest.run_portfolio(bars, db)
     writer.join()
     assert written == [1]
+
+
+def test_replay_without_a_dataset_covers_the_watchlist_and_says_the_bars_are_synthetic(
+    tmp_path, monkeypatch, capsys
+):
+    monkeypatch.setattr(backtest.config, "WATCHLIST", ["AAPL", "SPY"])
+    monkeypatch.setattr(backtest.config, "BACKTEST_BARS", 60)
+    out = tmp_path / "out"
+    run_command(monkeypatch, "--output", out, "--db", tmp_path / "replay.db")
+    saved = {
+        name: json.loads((out / name).read_text())
+        for name in ("bars.json", "bars.meta.json", "manifest.json")
+    }
+    assert {s: len(rows) for s, rows in saved["bars.json"].items()} == {"AAPL": 60, "SPY": 60}
+    # Prices nobody ever traded at must not pass for market data, here or when used again.
+    for feed in (
+        capsys.readouterr().out,
+        (out / "report.txt").read_text(),
+        saved["bars.meta.json"]["feed"],
+        saved["manifest.json"]["feed"],
+    ):
+        assert "synthetic" in feed
+
+
+def test_dataset_saved_newest_first_with_repeated_bars_gives_the_same_result(tmp_path, monkeypatch):
+    # Some providers answer newest first, and joined downloads repeat the bars where they meet.
+    bars = {s: rows[:78] for s, rows in json.loads(FIXTURE.read_text()).items()}
+    results = []
+    for name, rows_of in (
+        ("sorted", lambda rows: rows),
+        ("reversed", lambda rows: rows[::-1] + rows[:5]),
+    ):
+        dataset = tmp_path / f"{name}.json"
+        dataset.write_text(json.dumps({s: rows_of(rows) for s, rows in bars.items()}))
+        out = tmp_path / name
+        run_command(monkeypatch, "--dataset", dataset, "--output", out, "--db", tmp_path / "db")
+        manifest = json.loads((out / "manifest.json").read_text())
+        metrics = json.loads((out / "metrics.json").read_text())
+        results.append((manifest["dataset_sha256"], metrics))
+    assert results[0] == results[1]
+    assert results[0][1]["n_closed"] > 0
