@@ -48,7 +48,7 @@ export default function JobActions({
           {busy ? "Cancelling…" : "Cancel run"}
         </Button>
       )}
-      {error && (
+      {error && cancellable && (
         <p role="alert" className={researchStyles["research-warning"]}>
           {error}
         </p>
