@@ -53,6 +53,10 @@ describe("AI explanation", () => {
     expect(screen.getByRole("alert").textContent).toContain("Could not explain");
     expect(screen.getByRole("alert").textContent).not.toContain("React");
     expect(screen.getByText("Recorded text.")).toBeDefined();
+    expect(screen.getByRole("button", { name: "Explain with AI" })).toHaveProperty(
+      "disabled",
+      false,
+    );
   });
 
   it("does not hold back a page or list opened while the provider is still answering", async () => {

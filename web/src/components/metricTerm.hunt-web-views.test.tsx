@@ -6,11 +6,13 @@ import MetricTerm from "./MetricTerm";
 import { METRIC_DEFINITIONS } from "@/lib/metricDefinitions";
 
 const TEXT_HEIGHT = 242;
-const label = { top: 150, bottom: 170, left: 200, right: 440 };
+const START = { top: 100, bottom: 120, left: 200, right: 440 };
+let label = START;
 
 // jsdom has neither popovers nor layout: the panel is as high as its text or its height limit.
 beforeEach(() => {
   let shown = false;
+  label = START;
   vi.stubGlobal("innerWidth", 640);
   vi.stubGlobal("innerHeight", 320);
   Object.assign(HTMLElement.prototype, {
@@ -61,6 +63,15 @@ describe("a metric explanation higher than the room around its label", () => {
     expect(panel.scrollTop).toBe(40);
     act(() => void document.dispatchEvent(new Event("scroll")));
     expect(button.getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("leaves the screen with a focused label instead of covering the page", () => {
+    const { button, panel } = open();
+    act(() => button.focus());
+    label = { ...START, top: -400, bottom: -380 };
+    act(() => void document.dispatchEvent(new Event("scroll")));
+    const bottom = parseFloat(panel.style.top) + panel.getBoundingClientRect().height;
+    expect(bottom).toBeLessThanOrEqual(0);
   });
 
   it("scrolls with the arrow keys, because focus stays on the label", () => {

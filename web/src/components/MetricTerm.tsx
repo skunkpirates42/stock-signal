@@ -22,7 +22,10 @@ function positionDefinition(button: HTMLButtonElement, panel: HTMLSpanElement) {
   panel.style.maxHeight = "";
   panel.style.overflowY = "";
   let { top, left } = place();
-  if (top < 0 || top + panel.getBoundingClientRect().height > viewport.height) {
+  const fits = top >= 0 && top + panel.getBoundingClientRect().height <= viewport.height;
+  // The panel of a focused label that was scrolled away leaves the screen with it.
+  const isLabelVisible = anchor.bottom > 0 && anchor.top < viewport.height;
+  if (!fits && isLabelVisible) {
     // No side has room for all of it, so it scrolls in the larger space above or below.
     const below = viewport.height - VIEWPORT_GUTTER - anchor.bottom;
     panel.style.maxHeight = `${Math.max(MIN_PANEL_HEIGHT, anchor.top, below)}px`;
