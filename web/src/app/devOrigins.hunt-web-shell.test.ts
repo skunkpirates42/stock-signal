@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { blockCrossSiteDEV } from "next/dist/server/lib/router-utils/block-cross-site-dev";
 import { afterEach, expect, it, vi } from "vitest";
+import { PHASE_DEVELOPMENT_SERVER } from "next/constants.js";
 import nextConfig from "../../next.config";
 
 afterEach(() => vi.restoreAllMocks());
@@ -12,7 +13,7 @@ function devServerRefuses(origin: string) {
   return blockCrossSiteDEV(
     request as unknown as IncomingMessage,
     response as unknown as ServerResponse,
-    nextConfig.allowedDevOrigins,
+    nextConfig(PHASE_DEVELOPMENT_SERVER).allowedDevOrigins,
     undefined,
   );
 }
