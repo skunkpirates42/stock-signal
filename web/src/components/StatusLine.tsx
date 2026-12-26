@@ -56,6 +56,8 @@ export default function StatusLine({
               .map((row) => (
                 <span className="status-attention" key={row.scope}>
                   {row.scope}: {row.status}
+                  {row.heartbeat === "stale" &&
+                    ` (last heartbeat ${formatTimestamp(row.updated_at)})`}
                 </span>
               ))}
           </>
