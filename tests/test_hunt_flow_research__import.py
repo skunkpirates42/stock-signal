@@ -67,11 +67,12 @@ def test_reviewed_comparison_reaches_the_research_api(tmp_path):
 
 
 def test_concentration_shows_how_much_of_the_result_one_ticker_made(tmp_path):
-    compare(tmp_path / "out")
+    summary = compare(tmp_path / "out")
     checked = 0
-    for trial in review(tmp_path / "out")["trials"]:
+    for row, trial in zip(summary, review(tmp_path / "out")["trials"], strict=True):
         shares = trial["concentration"]["ticker_abs_pnl_share"]
-        nets = {name: row["net_pnl"] for name, row in trial["subgroups"]["ticker"].items()}
+        nets = {name: ticker["pnl"] for name, ticker in row["metrics"]["by_ticker"].items()}
+        assert set(shares) == set(nets)
         assert sum(shares.values()) == pytest.approx(1)
         first = max(nets, key=lambda name: abs(nets[name]))
         for name, net in nets.items():
