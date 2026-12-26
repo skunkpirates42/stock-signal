@@ -449,6 +449,28 @@ def test_child_exit_codes_map_to_fixed_failures(
     assert (failure["code"], failure["summary"]) == (failure_code, FAILURE_SUMMARIES[failure_code])
 
 
+def test_dataset_that_vanished_after_queueing_is_reported_as_unreadable(
+    store, worker, tmp_path, monkeypatch
+):
+    # The approved market file can sit on a drive that is unplugged while the run waits.
+    fake_child(
+        monkeypatch,
+        tmp_path,
+        "sys.path.insert(0, %r)\n"
+        "from demo.replay_child import isolate, replay\n"
+        "isolate()\n"
+        "import dataclasses\n"
+        "from demo import replay_catalog as catalog\n"
+        "fixture = catalog.DATASETS[%r]\n"
+        "catalog.DATASETS[fixture.id] = dataclasses.replace(fixture, relative_path='unplugged/bars.json')\n"
+        "sys.exit(replay(attempt))\n" % (str(ROOT), FIXTURE_ID),
+    )
+    job_id, _ = store.submit("local", run_request())
+    assert worker.run_once() == "failed"
+    failure = store.job_detail("local", job_id)["data"]["status"]["failure"]
+    assert failure["code"] == "input_unavailable"
+
+
 @pytest.mark.parametrize("removed", ["trades.json", "metrics.json"])
 def test_partial_output_is_never_published(store, worker, tmp_path, monkeypatch, removed):
     fake_child(
@@ -911,6 +933,27 @@ def test_log_that_cannot_be_kept_does_not_end_the_worker(store, worker, tmp_path
     store.submit("local", run_request())
     assert worker.run_once() == "failed"
     assert list((tmp_path / "worker" / "attempts").iterdir()) == []
+
+
+def test_result_that_does_not_fit_on_the_disk_fails_its_run_and_leaves_nothing(
+    store, worker, tmp_path, monkeypatch
+):
+    job_id, _ = store.submit("local", run_request())
+    fsync, synced = os.fsync, []
+
+    def disk_fills_up(fd):
+        synced.append(fd)
+        if len(synced) == 3:
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return fsync(fd)
+
+    monkeypatch.setattr(worker_module.os, "fsync", disk_fills_up)
+    assert worker.run_once() == "failed"
+    data = store.job_detail("local", job_id)["data"]
+    assert (data["status"]["failure"]["code"], data["result"]) == ("execution_failed", None)
+    assert list((tmp_path / "worker" / "results").iterdir()) == []
+    log = (tmp_path / "worker" / "logs" / job_id / "attempt-1.log").read_text()
+    assert "No space left on device" in log
 
 
 def test_result_published_after_recovery_took_the_job_is_removed(
