@@ -1,12 +1,13 @@
 """report.py must not add up trades that never shared one portfolio."""
 
+import json
 import sqlite3
 
 import pytest
 
 import config
 import report
-from db.logger import close_trade, init_db, log_trade_open, start_run
+from db.logger import _connect, close_trade, init_db, log_trade_open, start_run
 
 
 def _closed(db, pnl, source, **scope):
@@ -180,3 +181,29 @@ def test_finished_replay_is_not_called_empty_when_another_wrote_last(tmp_path, m
     out = _report(monkeypatch, capsys, tmp_path / "journal.db", replays)
     assert _totals(out) == ["+15.00"]
     assert "Not shown" not in out
+
+
+def test_replay_that_finishes_during_the_report_is_not_shown_half(tmp_path, monkeypatch, capsys):
+    replays = str(tmp_path / "replays.db")
+    init_db(replays)
+    _replay(replays, 700.0)
+    running = _replay(replays, 118.0, "unfinished")
+    load = report.load_closed_trades
+
+    def load_then_finish(db_path):
+        trades = load(db_path)
+        if db_path == replays:
+            _closed(replays, 614.0, "backtest", run_id=running)
+            with _connect(replays) as conn:
+                manifest = json.dumps({"source": "backtest"})
+                conn.execute("UPDATE runs SET manifest_json=? WHERE id=?", (manifest, running))
+        return trades
+
+    monkeypatch.setattr(report, "load_closed_trades", load_then_finish)
+    out = _report(monkeypatch, capsys, tmp_path / "journal.db", replays)
+    assert _totals(out) == ["+700.00"]
+    assert f"{running} is unfinished" in out
+
+    monkeypatch.setattr(report, "load_closed_trades", load)
+    out = _report(monkeypatch, capsys, tmp_path / "journal.db", replays)
+    assert _totals(out) == ["+732.00"]
