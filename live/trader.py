@@ -303,7 +303,20 @@ class LiveTrader:
         if kind in ("open", "close"):
             self._log_position_event(kind, payload)
         if self.on_event:
-            self.on_event(kind, payload)
+            try:
+                self.on_event(kind, payload)
+            except Exception:
+                # Console output and alerts only report. Without a terminal every print fails,
+                # and that must not stop the other symbols' exits or the order of this signal.
+                log_event(
+                    logger,
+                    "event_not_shown",
+                    logging.WARNING,
+                    exc_info=True,
+                    scope=self.scope,
+                    kind=kind,
+                    ticker=payload.get("ticker"),
+                )
 
     def _log_position_event(self, kind, payload):
         fields = dict(

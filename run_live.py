@@ -26,6 +26,10 @@ logger = logging.getLogger("run_live")
 
 
 def on_event(kind: str, payload) -> None:
+    # Fire a native desktop notification (best-effort; no-op off macOS or on error). First,
+    # because printing fails once the terminal is gone, and then only the banner is left.
+    notify_event(kind, payload)
+
     # flush=True so output appears immediately when piped/redirected (e.g. `| tee live.log`).
     if kind == "signal":
         s = payload
@@ -49,9 +53,6 @@ def on_event(kind: str, payload) -> None:
             f"pnl={t['pnl']:+.2f} bars={t['bars_held']}",
             flush=True,
         )
-
-    # Fire a native desktop notification (best-effort; no-op off macOS or on error).
-    notify_event(kind, payload)
 
 
 def _stop_on_terminate(*_) -> None:

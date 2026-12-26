@@ -294,3 +294,32 @@ def test_shutdown_ends_while_recovery_keeps_raising(tmp_path):
     minute_bars(worker, "2026-06-10T14:00Z", 1)
     run_briefly(worker, 0.3)
     assert not worker.thread.is_alive()
+
+
+@pytest.mark.parametrize("backend", ["local", "alpaca"])
+def test_engine_without_its_terminal_trades_on(tmp_path, monkeypatch, backend):
+    # `run_live.py &`, then `disown` or `exit`: the engine lives on and every print fails.
+    import run_live
+
+    monkeypatch.setattr(config, "WARMUP_BARS", 1)
+    monkeypatch.setattr("live.trader.compute_indicators", lambda df: {"close": 100.0})
+    monkeypatch.setattr(
+        "live.trader.generate_signal",
+        lambda s, ind: {**LONG, "ticker": s, "confidence": 0.9, "rr": 2, "indicators_json": "{}"},
+    )
+    monkeypatch.setattr("live.trader.synthesize", lambda *args, **kwargs: None)
+    alerts = []
+    monkeypatch.setattr("run_live.notify_event", lambda kind, p: alerts.append((kind, p["ticker"])))
+    db = str(tmp_path / "worker.db")
+    broker = AlpacaBroker(client=BracketClient(), db_path=db) if backend == "alpaca" else None
+    trader = LiveTrader(["AAA", "BBB"], db, broker=broker)
+    trader.on_event = run_live.on_event
+
+    def gone(text):
+        raise OSError(5, "Input/output error")
+
+    monkeypatch.setattr("sys.stdout", SimpleNamespace(write=gone, flush=lambda: None))
+    for ts in ("2026-06-10T14:00Z", "2026-06-10T14:05Z"):
+        trader.process_batch({s: bar(ts) for s in trader.symbols})
+    assert set(trader.broker.open_positions) == {"AAA", "BBB"}
+    assert {("open", "AAA"), ("open", "BBB")} <= set(alerts)
