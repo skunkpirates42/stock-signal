@@ -442,9 +442,9 @@ class LiveTrader:
         silent_since = self._silent_since(ts)
         silence = silent_since and f"No market data since {silent_since:%Y-%m-%d %H:%M} UTC"
         waiting = any(
-            p.get("pending_exit", {}).get("reason") == "session_close"
+            (p.get("pending_exit") or {}).get("reason") == "session_close"
+            or self._held_past_its_close(p, ts)
             for p in self.broker.open_positions.values()
-            if p.get("pending_exit")
         )
         if waiting and not self.broker.blocked and not self.worker_failure_count:
             reason = "Session flatten awaiting an observed executable price"
@@ -479,6 +479,18 @@ class LiveTrader:
             return False
         entered = position.get("entry_at") or position.get("created_at")
         return flatten_due(at) or bool(entered and utc(entered) < session_bounds(at)[0])
+
+    @staticmethod
+    def _held_past_its_close(position, at):
+        """True if the flatten policy missed a position, usually because the engine was off.
+
+        Its exit becomes due in the next session; until then nothing else says it is open.
+        """
+        entered = position.get("entry_at") or position.get("created_at")
+        if config.SESSION_POLICY != "flatten" or not entered:
+            return False
+        session = session_bounds(entered)
+        return at >= (session[1] if session else utc(entered))
 
     def _silent_since(self, at):
         """Start of a silence, over all symbols, in which a five-minute bar should have arrived.
