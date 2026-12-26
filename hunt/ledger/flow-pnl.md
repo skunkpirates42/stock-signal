@@ -35,7 +35,6 @@
 
 ## Parked
 
-- Exit time and reason of a trade whose target filled partly and whose stop then sold the rest, both while the engine was off. The legs are applied in the order of their IDs, so the partial target can come last: the trade then gets its fill time, or the time of the restart if Alpaca reports no `filled_at` for a canceled leg, and lands in another "Closed from/to" window; the P&L stays right. Read in the code, not run in that order. Next step: see in a paper account which times Alpaca reports for a partly filled, canceled leg, then keep the latest known fill time.
 
 ## Rejected
 
@@ -45,9 +44,13 @@
 - The Live/All switch in the side rail keeps the account, so "All" can still show one live account: the account field and the text say so.
 - (r3) A kill or a failed batch could change the figures: the local engine with random faults, restarts and costs (1,211 trades, 295 faults, both session policies) matched a separate calculation of P&L, costs, bars held, first touched level and capital. With REST failing at random, one trade passed a touched level, which is the known unfilled hole in live.md.
 - (r3) A kill after any one of 534 journal commits of eight Alpaca trades (target, partial target then stop, flatten, both directions) changed `/api/metrics` only where the exit was saved but never sent: that is flow-order/D5.
+- (r4, was parked) A trade whose target filled partly and whose stop then sold the rest, both while the engine was off, could get the time and reason of the target. The legs are applied in the order in which Alpaca listed them at the entry, not by ID, and the real answers in `docs/execution/evidence/issue-97-*.json` list the target first, so the stop comes last. The trade gets the time and reason of the stop, also when the canceled target has no `filled_at`. `test_partial_target_then_stop_while_off_closes_the_trade_when_the_stop_filled`. Only a stop listed first would go wrong (run that way); nothing shows that it happens.
+- (r4) The served Overview could show other figures than the fills give: 108 pages, see r4 below, had no difference in the figures compared.
+- (r4) Many replays in one journal could make the Overview time out after 10 seconds: with 20 replays of 8,000 trades each, the slowest API answer took 4.3 seconds, with one replay 0.3.
 
 ## Rounds
 
 - r1 2026-12-25: fixed 5, parked 0, handed over 1, dropped 2. Checked in Chromium with the real API on an invented journal. Not checked: a real Alpaca account, the browser test suite, Firefox, phone sizes. Net P&L, gross P&L and costs of the fixture replay with costs agree with its journal. The chart fix and d1a402a came after the review.
 - r2 2026-12-26: fixed 5, parked 0, handed over 0, dropped 2. Lens: account, date, scope and cost options, cost rates, both session policies. Settled web-runs/H3 and api/G4. Checked in Chromium, also at 390 pixels width, with the real API on an invented journal and three replays of the fixture; in each, gross P&L minus costs agrees with net to a cent per trade. Not checked: a real Alpaca account, the browser test suite, Firefox, Safari, a journal from before runs were recorded (only invented rows).
 - r3 2026-12-26: fixed 1, parked 1, handed over 0, dropped 2. Lens: interruptions. Offline only. The web code of the Overview was read, not run, because no web file changed. Not checked: a real Alpaca account, a journal of the owner, an interrupted replay (replay and api did that), the pages in a browser.
+- r4 2026-12-26: fixed 0, parked 0, handed over 0, dropped 3. No bug confirmed; no product code changed, one test added. Lens: fresh eyes. The built page with the real API on two invented journals (a costed replay relabeled as local live trades, two costed replays, two fake Alpaca accounts with partial exits; February to March with the clock change), 9 choices of view and account times 6 date windows: P&L, counts, win rate, expectancy, profit factor, drawdown, average R, start and end of the curve, costs, by ticker and by regime agree with a separate calculation from entry, exit, shares and cost rates. The bars held of all 898 closed trades agree with a count of session bars. Not compared on the page: average win and loss, chart drawing. Not checked: a real Alpaca account, a journal of the owner, a browser (only the served HTML was read), half days.
