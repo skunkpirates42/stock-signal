@@ -8,6 +8,8 @@
 - `trades/cashflows.py` is called only from tests; no command, page or worker passes accounting events to a replay.
 - `trades.exit_at` has two text forms: `...T14:00:00+00:00` (local) and `... 14:00:00+00:00` (Alpaca). Compare it as time, never as text. A partial Alpaca exit sets it on a trade that is still OPEN.
 - `docs/research-notes.md` says `DB_PATH` also overrides the replay database; `config.py` uses `BACKTEST_DB_PATH` for that.
+- `starting_equity` in `analytics/metrics.py` has no caller since the API leaves out replay runs that are not shown (`dashboard/app.py`). It adds up every replay run, so do not use it for replays.
+- Total P&L, ending capital and the curve count closed trades only. The realized part of a partly filled Alpaca exit appears once the rest of the position is closed.
 
 ## For other areas
 
@@ -39,9 +41,13 @@
 - R2 `cashflows.py`: `calculate_borrow` with zero quantity drops an opening borrow payable (15 becomes 0); reproduced, not reachable, same condition as R1.
 - R4 `cashflows.py` is still reached only from tests, so R1 and R2 stand.
 - R5 Max drawdown takes trades that close at the same moment in ticker order, so it could count a fall that a gain of the same moment cancels. The definition takes closed trades one by one; on the fixture, overnight and flatten, any order and netting per moment gave the same 314.29 and 347.53.
+- R6 A single trade can show 10R to 20R, up or down (earnings-like gaps of 9%): the exit really filled at the gap open, so the average is right.
+- R7 The console win/loss count leaves out BREAKEVEN trades (146 closed, 42W / 96L): seen only with prices that barely move, and every figure shown is right.
+- R8 `cashflows.py` is still reached only from tests in r3, so R1 and R2 stand.
 - R3 Console report prints profit factor "inf" when every closed trade is BREAKEVEN: not a realistic history.
 
 ## Rounds
 
 - r1 2026-12-25: fixed 3, parked 0, handed over 2, dropped 3. Not checked: a real journal, a live Alpaca fill, browser tests.
 - r2 2026-12-25: fixed 4, parked 0, handed over 0, dropped 2. One owner decision. Lens: siblings of S1 to S3 and of replay/S3. Checked and fine: time order, date windows, starting equity, partial exits, portfolio scopes in `analytics/metrics.py`. Not checked: a real journal, a real Alpaca account, the browser pages.
+- r3 2026-12-26: fixed 0, parked 0, handed over 0, dropped 2. Lens: 20 varied inputs each for (a) replays of generated bars: calm, volatile, crash, gaps, 3 to 12,000 dollars, clock changes, half days, year end, missing bars, costs, both session policies; (b) Alpaca journals written by the real broker code with a fake client and partial fills; (c) mixed journals read through `/api/metrics` with date windows and `report.py`. P&L, costs, drawdown, ending capital, counts, and bars held for (a), equal a separate calculation. Also fine: the report beside a running replay, and a journal in an invented old schema. No independent review, because no code or test changed. Not checked: a real journal, real market data, a real Alpaca account, the browser pages, `cashflows.py` on new inputs.
