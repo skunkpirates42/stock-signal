@@ -37,7 +37,7 @@
 ## Parked
 
 - A leg replaced at Alpaca (state `replaced`) never counts as finished and its successor is not discovered, so entries stay blocked. No evidence that it happens without a manual change. Next step: check in a paper account whether a partly filled target resizes the stop in place or replaces it.
-- A stock split while an Alpaca position is held overnight. Fake account, 53 shares at 188.60, both legs canceled, then 530 shares and bars at 18.80: the raw price counts as a touched stop, 53 of 530 shares are sold, the journal records a loss of about 90%, and the other 477 stay without protection. Not confirmed: whether Alpaca cancels or adjusts the legs at a split; if they rest, no market exit is sent. The missing part is the owner's answer to market-data/D2 on raw prices. Next step: after that answer, look up what Alpaca does with GTC bracket legs, then hold the exit back when the account shows a split.
+- A stock split while an Alpaca position is held overnight. Fake account, 53 shares at 188.60, both legs canceled, then 530 shares and bars at 18.80: the raw price counts as a touched stop, 53 of 530 shares are sold, the journal records a loss of about 90%, and the other 477 stay without protection. Not confirmed: whether Alpaca cancels or adjusts the legs at a split; if they rest, a touched level sends no market exit, but a session flatten cancels them and sells 53 all the same. The missing part is the owner's answer to market-data/D2 on raw prices. Next step: after that answer, look up what Alpaca does with GTC bracket legs, then hold the exit back when the account shows a split.
 
 ## Rejected
 
@@ -55,4 +55,4 @@
 
 - r1 2026-12-25: fixed 4, parked 2, handed over 2, dropped 5. Two owner decisions. Offline only, never run against Alpaca.
 - r2 2026-12-25: fixed 3, parked 0, handed over 0, dropped 2. Offline only, never run against Alpaca: the content of its open order list and the request limit are not verified there.
-- r3 2026-12-26: fixed 0, parked 1, handed over 0, dropped 2. Added one test of the SDK contract; no product code changed. Offline only, never run against Alpaca: its JSON, refusals and leg states are invented after the SDK models and docs.
+- r3 2026-12-26: fixed 0, parked 1, handed over 0, dropped 2. Added a test of the SDK contract and one for a short account that differs from the journal; no product code changed. Offline only, never run against Alpaca: its JSON, refusals and leg states are invented after the SDK models and docs.

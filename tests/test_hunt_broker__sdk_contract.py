@@ -25,6 +25,7 @@ class PaperAccount:
         self.orders = {}
         self.held = 0
         self.lose_answer = False
+        self.seen = []
 
     def _order(self, client_id, kind, side, qty, status):
         order = {
@@ -105,6 +106,7 @@ class PaperAccount:
         if method == "POST":
             return 200, self._submit(options["json"])
         if path == "orders":
+            assert options["params"]["status"] == "open"
             idle = ("filled", "canceled", "held")
             return 200, [o for o in self.orders.values() if o["status"] not in idle]
         if path == "orders:by_client_order_id":
@@ -118,6 +120,7 @@ class PaperAccount:
         return 200, order if nested else {**order, "legs": None}
 
     def request(self, method, url, **options):
+        self.seen.append(url.split("/v2/")[1])
         response = Response()
         response.status_code, body = self._answer(method, url.split("/v2/")[1], options)
         response._content = b"" if body is None else json.dumps(body).encode()
@@ -156,7 +159,10 @@ def test_short_bracket_is_followed_through_partial_target_and_session_close(
     target, stop = next(o["legs"] for o in account.orders.values() if o["legs"])
     account.fill(target, 20, 187.35)
     stop["qty"] = "33"
+    account.seen.clear()
     assert b.reconcile(), b.blocked
+    # The list of open orders names it, so it costs no request of its own.
+    assert f"orders/{target['id']}" not in account.seen
     assert b.open_positions["NVDA"]["remaining_shares"] == 33
 
     monkeypatch.setattr(config, "SESSION_POLICY", "flatten")
