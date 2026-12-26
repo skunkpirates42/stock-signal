@@ -5,7 +5,7 @@
 ## Worth knowing
 
 - `runs.manifest_json` carries `"replay_status": "unfinished"` from the start of a replay until its last commit; a finished run's row equals the exported `manifest.json` (`analytics/research_review.py` matches on that). Runs from before r1 never have the marker, so for them its absence proves nothing.
-- A replay commits once per day of bars on purpose: one transaction for the whole run would hold the write lock for minutes on long datasets.
+- A replay commits once per day of bars on purpose: one transaction for the whole run would hold the write lock for minutes on long datasets. It pauses 0.12 seconds after each day, because waiting SQLite writers look only every 100 ms (S14). A day that computes for over 30 seconds, estimated at roughly 60 symbols, would still time out another writer.
 - Replay has no clock. Anything live does only in `LiveTrader.tick` must be called by `run_portfolio`; today that is the session flatten.
 - `docs/research-notes.md` and `docs/correctness-implementation.md` say exits precede entry allocation and fills use the next close. The code, its tests and the manifest say open entries first, at the next bar's open.
 - The accounting events and `replay_historical_corrections` in `backtest.py` are reached only from tests.
@@ -38,6 +38,10 @@
 - S12 A symbol whose share price exceeds the position size (BRK.A) never traded, and nothing said so. The terminal and `report.txt` now name it. Gap in S7. 50c1651, `test_share_price_above_the_position_size_is_named`.
 - replay/H2 was fixed by api (68a6d51) and replay/H3 by research (d5f5b3d).
 - replay/H1 was fixed by accounting (accounting/S4).
+- S13 (run-queue/H3) A copy of the code without its own `.git`, inside a folder of another repository, saved the commit of that repository with a clean diff. The revision is now `unknown` unless the repository tracks `backtest.py`. ddc5040, `test_manifest_ignores_a_repository_that_does_not_track_this_code`.
+- S14 Two replays at once on one `--db`, the default included: the second ended after 30 seconds with "database is locked". Any other writer to that file starved the same way. c6e7189, `test_another_writer_gets_the_journal_between_the_days_of_a_replay`.
+- S15 A disk that filled up while the result was saved ended the finished replay in a traceback without showing the result, and the partial files made a retry with the same output refused. 0cb1d18, `test_full_disk_during_the_export_shows_the_result_and_allows_a_retry`.
+- S16 Of two replays at once with one output, the default included, the slower one ended in a traceback without showing its result. It now shows the result, names the run in the database and exits with an error. 0cb1d18, `test_output_taken_by_another_replay_meanwhile_is_kept_and_the_result_shown`.
 
 ## Parked
 
@@ -50,6 +54,8 @@
 - A file that is not a symbol map in JSON (empty, a plain list, a byte-order mark, a missing path) ends in a traceback before anything is written: hand-made, and the last line says why.
 - ISO timestamps in two formats in one symbol are refused: the message shows the value and nothing is replayed.
 - A `.meta.json` without `feed` ends in a KeyError before the replay: everything this project writes has the field.
+- A full disk under the database ends the replay with "database or disk is full": there is no complete result to show, the run stays marked unfinished, and a retry after freeing space gives the normal result.
+- A replay killed with SIGKILL harms the database or the next replay: after three kills the integrity check passed, the runs were marked unfinished and the next run gave the usual trades.
 
 ## Rounds
 
