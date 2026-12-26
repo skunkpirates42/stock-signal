@@ -1,4 +1,4 @@
-import type { Signal } from "@/lib/types";
+import type { Signal, Trade } from "@/lib/types";
 import {
   atrArithmetic,
   parseAtr,
@@ -6,6 +6,7 @@ import {
   parseVolumeRatio,
   voteTally,
 } from "@/lib/indicators";
+import { describeMissingTrade } from "@/lib/skipReason";
 import { formatMultiplier, formatPrice, formatRatio } from "@/lib/format";
 import LevelScale from "@/components/LevelScale";
 import SignalReasoning from "@/components/SignalReasoning";
@@ -13,11 +14,31 @@ import VoteTable from "@/components/VoteTable";
 
 export interface RationalePanelProps {
   signal: Signal;
+  outcome: Trade["outcome"] | null;
 }
 
-export default function RationalePanel({ signal }: RationalePanelProps) {
+// The engine casts no votes when an indicator cannot be computed, and lists the culprits.
+function uncomputedIndicators(json: string | null): string[] {
+  try {
+    const invalid: unknown = JSON.parse(json ?? "{}")?.invalid;
+    return Array.isArray(invalid) ? invalid.map(String) : [];
+  } catch {
+    return [];
+  }
+}
+
+function waitReason(uncomputed: string[], hasVotes: boolean): string {
+  if (uncomputed.length > 0)
+    return `No votes were cast, because these indicators could not be computed: ${uncomputed.join(", ")}. The engine stood aside, so no entry, stop, or target was set.`;
+  if (!hasVotes)
+    return "The engine stood aside, so no entry, stop, or target was set. The votes behind this decision were not recorded.";
+  return "The engine stood aside — indicator agreement fell short of the threshold, so no entry, stop, or target was set.";
+}
+
+export default function RationalePanel({ signal, outcome }: RationalePanelProps) {
   const rows = parseIndicators(signal.indicators_json);
   const tally = voteTally(rows);
+  const uncomputed = uncomputedIndicators(signal.indicators_json);
   const atr = parseAtr(signal.indicators_json);
   const arithmetic =
     atr !== null && signal.direction !== "WAIT" ? atrArithmetic(signal.direction, atr) : null;
@@ -34,10 +55,12 @@ export default function RationalePanel({ signal }: RationalePanelProps) {
 
         <div className="rationale-votes">
           <h3>
-            Votes — {tally.bull} bull / {tally.bear} bear / {tally.neutral} neutral
+            Votes
+            {rows.length > 0 &&
+              ` — ${tally.bull} bull / ${tally.bear} bear / ${tally.neutral} neutral`}
           </h3>
           <VoteTable rows={rows} />
-          {volumeRatio !== null && (
+          {rows.length > 0 && volumeRatio !== null && (
             <p className="rationale-volume-note">
               Confidence also factors in a volume modifier (volume ratio {formatRatio(volumeRatio)}
               ×) beyond these six directional votes.
@@ -57,11 +80,11 @@ export default function RationalePanel({ signal }: RationalePanelProps) {
                 direction={signal.direction}
               />
             )}
+          {signal.direction !== "WAIT" && outcome === null && (
+            <p className="rationale-wait-note">{describeMissingTrade(signal)}</p>
+          )}
           {signal.direction === "WAIT" ? (
-            <p className="rationale-wait-note">
-              The engine stood aside — indicator agreement fell short of the threshold, so no entry,
-              stop, or target was set.
-            </p>
+            <p className="rationale-wait-note">{waitReason(uncomputed, rows.length > 0)}</p>
           ) : (
             <dl className="rationale-level-grid">
               <div>

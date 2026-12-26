@@ -1,6 +1,6 @@
 import { fileURLToPath } from "node:url";
 import { ESLint } from "eslint";
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 
 const eslint = new ESLint({ cwd: fileURLToPath(new URL("../..", import.meta.url)) });
 
@@ -15,6 +15,11 @@ async function readerViolations(source: string, filePath = "src/lib/validation-f
 }
 
 describe("response reader lint policy", () => {
+  // Loading ESLint and its plugins can pass the time limit of one case on a busy machine.
+  beforeAll(async () => {
+    await eslint.lintText("", { filePath: "src/lib/validation-fixture.ts" });
+  }, 60_000);
+
   it.each([
     "const payload = await response.json(); payload.data.status.run_id;",
     "const payload: unknown = await response.json();",

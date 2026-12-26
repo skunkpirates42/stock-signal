@@ -4,6 +4,7 @@ import { API_BASE, READ_TIMEOUT_MS } from "@/lib/backend";
 import { readMetrics, readSignal, readSignalSearchResult, readTrade } from "@/lib/types";
 import { signalQueryParams, type SignalQuery } from "@/lib/signalSearch";
 import { dateRangeQuery, type DateRange } from "@/lib/dateRange";
+import { readPortfolio } from "@/lib/portfolio";
 import { readArrayOf, type Read } from "@/lib/parse";
 
 async function get<T>(path: string, read: Read<T>): Promise<T> {
@@ -17,11 +18,24 @@ async function get<T>(path: string, read: Read<T>): Promise<T> {
   return read(await response.json(), path);
 }
 
-export function getMetrics(source?: string, range: DateRange = {}) {
-  const params = dateRangeQuery(range);
+export interface MetricsFilter extends DateRange {
+  backend?: string;
+  account?: string;
+}
+
+export function getMetrics(source?: string, filter: MetricsFilter = {}) {
+  const params = dateRangeQuery(filter);
   if (source) params.set("source", source);
+  if (filter.backend) params.set("backend", filter.backend);
+  // A blank account name is an account too; without the parameter Flask adds all accounts up.
+  if (filter.account !== undefined) params.set("account", filter.account);
   const query = params.size ? `?${params}` : "";
   return get(`/api/metrics${query}`, readMetrics);
+}
+
+export function getPortfolios(source?: string) {
+  const query = source ? `?${new URLSearchParams({ source })}` : "";
+  return get(`/api/portfolios${query}`, readArrayOf(readPortfolio));
 }
 
 export function getSignals(opts: { source?: string; limit?: number } = {}) {

@@ -1,7 +1,9 @@
+import errno
 import hashlib
 import importlib.util
 import json
 import os
+import shutil
 import signal
 import sqlite3
 import subprocess
@@ -15,6 +17,7 @@ import pytest
 
 import demo.worker as worker_module
 from demo.jobs import FAILURE_SUMMARIES, JobStore, LeaseLost
+from demo.read_service import DemoNotFound
 from demo.replay_catalog import COST_PROFILES, build_replay_request
 from demo.replay_child import EXIT_VALIDATION_FAILED
 from demo.worker import DemoWorker
@@ -540,6 +543,376 @@ def test_lost_lease_stops_the_child_without_publishing(store, worker, tmp_path, 
     assert list((tmp_path / "worker" / "results").iterdir()) == []
 
 
+def start_worker_process(store, tmp_path, ignored_signal=None, child_setup="", worker_setup=""):
+    """Run the real command line, with a child that never finishes on its own."""
+    pid_file = tmp_path / "pid"
+    child = tmp_path / "endless_child.py"
+    child.write_text(
+        "import os, signal, time\nfrom pathlib import Path\n" + child_setup + "\n"
+        "pending = Path(%r)\npending.write_text(str(os.getpid()))\npending.rename(%r)\n"
+        "time.sleep(60)\n" % (str(pid_file) + ".tmp", str(pid_file))
+    )
+    script = (
+        "import signal, sys, demo.worker as worker\n"
+        "worker.configure_logging = lambda name: None\n"
+        "worker.CHILD_COMMAND = (sys.executable, %r)\n"
+        # A test run in the background or under nohup would pass on ignored signals.
+        "signal.signal(signal.SIGINT, signal.default_int_handler)\n"
+        "signal.signal(signal.SIGHUP, signal.SIG_DFL)\n"
+        "ignored = %r\n"
+        "if ignored: signal.signal(ignored, signal.SIG_IGN)\n"
+        "%s\n"
+        "sys.exit(worker.main(['--job-db', %r, '--root', %r]))\n"
+        % (str(child), ignored_signal, worker_setup, str(store.db_path), str(tmp_path / "worker"))
+    )
+    process = subprocess.Popen([sys.executable, "-c", script], cwd=str(ROOT))
+    wait_for(pid_file.exists, seconds=30)
+    return process, int(pid_file.read_text())
+
+
+def test_worker_names_the_queue_it_reads(tmp_path):
+    # Started with another DB_PATH than the dashboard, a worker waits on an empty queue of its own.
+    # The user can only find out by comparing the paths that both print.
+    completed = subprocess.run(
+        [sys.executable, "-m", "demo.worker", "--once"],
+        cwd=str(tmp_path),
+        env={
+            "PATH": os.environ["PATH"],
+            "PYTHONPATH": str(ROOT),
+            "DB_PATH": "fixture.db",
+            "DEMO_JOB_DB_PATH": "",
+        },
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert completed.returncode == 0, completed.stderr
+    assert str(tmp_path / "demo-jobs.db") in completed.stdout
+
+
+@pytest.mark.parametrize("signal_name", ["SIGINT", "SIGTERM", "SIGHUP"])
+def test_stopping_the_worker_returns_its_run_to_the_queue(store, tmp_path, signal_name):
+    job_id, _ = store.submit("local", run_request())
+    process, child_pid = start_worker_process(store, tmp_path)
+    try:
+        process.send_signal(getattr(signal, signal_name))
+        process.wait(timeout=20)
+    finally:
+        process.kill()
+    assert process_is_gone(child_pid)
+    assert list((tmp_path / "worker" / "attempts").iterdir()) == []
+    status = store.job_detail("local", job_id)["data"]["status"]
+    # A stop the user asked for must not use up an attempt of a run that did nothing wrong.
+    assert (status["state"], status["attempt"]["value"]) == ("queued", 0)
+    contract.validate(contract.envelope(status))
+    assert store.claim_next(lease_seconds=5).attempt == 1
+
+
+def test_stop_that_arrives_while_the_replay_starts_leaves_no_replay_behind(store, tmp_path):
+    job_id, _ = store.submit("local", run_request())
+    # Ctrl-C lands after the replay process exists, but before its worker watches it.
+    process, child_pid = start_worker_process(
+        store,
+        tmp_path,
+        worker_setup=(
+            "import os, pathlib, time\n"
+            "start = worker.subprocess.Popen\n"
+            "def interrupted_start(command, *args, **kwargs):\n"
+            "    child = start(command, *args, **kwargs)\n"
+            "    if command[0] == sys.executable:\n"
+            "        while not pathlib.Path(%r).exists(): time.sleep(0.05)\n"
+            "        os.kill(os.getpid(), signal.SIGINT)\n"
+            "        time.sleep(0.2)\n"
+            "    return child\n"
+            "worker.subprocess.Popen = interrupted_start\n" % str(tmp_path / "pid")
+        ),
+    )
+    try:
+        assert process.wait(timeout=20) == 0
+        assert process_is_gone(child_pid)
+    finally:
+        process.kill()
+        if not process_is_gone(child_pid):
+            os.kill(child_pid, signal.SIGKILL)
+    status = store.job_detail("local", job_id)["data"]["status"]
+    assert (status["state"], status["attempt"]["value"]) == ("queued", 0)
+
+
+def test_stop_during_a_replay_that_cannot_start_still_ends_the_worker(store, worker, monkeypatch):
+    job_id, _ = store.submit("local", run_request())
+
+    def stopped_and_failed(*args, **kwargs):
+        worker.request_stop()
+        raise OSError(errno.EAGAIN, "Resource temporarily unavailable")
+
+    monkeypatch.setattr(worker_module.subprocess, "Popen", stopped_and_failed)
+    assert worker.run_once() == "queued"
+    with pytest.raises(SystemExit):
+        worker.run_once()
+    assert store.job_detail("local", job_id)["data"]["status"]["state"] == "queued"
+
+
+def test_stop_right_after_the_claim_returns_the_run_without_starting_it(store, worker, monkeypatch):
+    job_id, _ = store.submit("local", run_request())
+    claim = store.claim_next
+
+    def stopped_after_the_claim(**kwargs):
+        job = claim(**kwargs)
+        worker.request_stop()
+        return job
+
+    monkeypatch.setattr(store, "claim_next", stopped_after_the_claim)
+    monkeypatch.setattr(worker_module.subprocess, "Popen", lambda *a, **k: pytest.fail("started"))
+    with pytest.raises(SystemExit):
+        worker.run_once()
+    status = store.job_detail("local", job_id)["data"]["status"]
+    assert (status["state"], status["attempt"]["value"]) == ("queued", 0)
+
+
+@pytest.mark.parametrize("ending, state", [("broken", "queued"), ("finished", "completed")])
+def test_stop_while_an_attempt_is_wrapped_up_settles_its_run_first(
+    store, worker, tmp_path, monkeypatch, ending, state
+):
+    job_id, _ = store.submit("local", run_request())
+    if ending == "broken":
+        fake_child(monkeypatch, tmp_path, "time.sleep(60)\n")
+
+        def disk_full(*args, **kwargs):
+            raise sqlite3.OperationalError("database or disk is full")
+
+        monkeypatch.setattr(store, "heartbeat", disk_full)
+    stop = worker_module._stop
+
+    def interrupted_stop(child):
+        worker.request_stop()
+        stop(child)
+
+    monkeypatch.setattr(worker_module, "_stop", interrupted_stop)
+    assert worker.run_once() == state
+    assert store.job_detail("local", job_id)["data"]["status"]["state"] == state
+    with pytest.raises(SystemExit):
+        worker.run_once()
+
+
+def test_second_ctrl_c_does_not_interrupt_the_cleanup(store, tmp_path):
+    job_id, _ = store.submit("local", run_request())
+    process, child_pid = start_worker_process(
+        store, tmp_path, child_setup="signal.signal(signal.SIGTERM, signal.SIG_IGN)"
+    )
+    try:
+        process.send_signal(signal.SIGINT)
+        time.sleep(1)
+        process.send_signal(signal.SIGINT)
+        process.wait(timeout=20)
+    finally:
+        process.kill()
+    wait_for(lambda: process_is_gone(child_pid))
+    assert store.job_detail("local", job_id)["data"]["status"]["state"] == "queued"
+
+
+def test_stopping_the_worker_settles_a_pending_cancel(store, worker, monkeypatch):
+    job_id, _ = store.submit("local", run_request())
+
+    def stopped(job, attempt_dir):
+        store.request_cancel("local", job.id)
+        raise SystemExit(0)
+
+    monkeypatch.setattr(worker, "_supervise", stopped)
+    with pytest.raises(SystemExit):
+        worker.run_once()
+    assert store.job_detail("local", job_id)["data"]["status"]["state"] == "cancelled"
+
+
+def test_worker_started_with_nohup_survives_the_closed_terminal(store, tmp_path):
+    job_id, _ = store.submit("local", run_request())
+    process, child_pid = start_worker_process(store, tmp_path, int(signal.SIGHUP))
+    try:
+        process.send_signal(signal.SIGHUP)
+        time.sleep(1)
+        assert process.poll() is None and not process_is_gone(child_pid)
+    finally:
+        process.terminate()
+        process.wait(timeout=20)
+    assert store.job_detail("local", job_id)["data"]["status"]["state"] == "queued"
+
+
+@pytest.mark.parametrize("deleted", ["attempts", "logs", "results"])
+def test_worker_survives_a_deleted_working_folder(store, worker, tmp_path, deleted):
+    # The worker never sweeps leftovers itself, so a user may clear these folders while it waits.
+    job_id, _ = store.submit("local", run_request())
+    shutil.rmtree(tmp_path / "worker" / deleted)
+    assert worker.run_once() == "completed"
+    assert store.job_detail("local", job_id)["data"]["result"] is not None
+    assert (tmp_path / "worker" / "logs" / job_id / "attempt-1.log").is_file()
+    assert list((tmp_path / "worker" / "attempts").iterdir()) == []
+
+
+def test_full_disk_retries_the_run_once_and_keeps_the_worker(store, worker, tmp_path, monkeypatch):
+    pid_file = tmp_path / "pid"
+    fake_child(
+        monkeypatch,
+        tmp_path,
+        "Path(%r).write_text(str(os.getpid()))\ntime.sleep(60)\n" % str(pid_file),
+    )
+    job_id, _ = store.submit("local", run_request())
+    heartbeat, abandon = store.heartbeat, store.abandon
+
+    def attempt_files():
+        return list((tmp_path / "worker" / "attempts").iterdir())
+
+    def disk_full(*args, **kwargs):
+        wait_for(lambda: pid_file.exists() and pid_file.read_text())
+        raise sqlite3.OperationalError("database or disk is full")
+
+    def settling_needs_the_space_of_the_attempt(*args, **kwargs):
+        if attempt_files():
+            raise sqlite3.OperationalError("database or disk is full")
+        return abandon(*args, **kwargs)
+
+    monkeypatch.setattr(store, "heartbeat", disk_full)
+    monkeypatch.setattr(store, "abandon", settling_needs_the_space_of_the_attempt)
+    assert worker.run_once() == "queued"
+    assert process_is_gone(int(pid_file.read_text()))
+    assert worker.run_once() == "failed"
+    status = store.job_detail("local", job_id)["data"]["status"]
+    assert (status["state"], status["failure"]["code"]) == ("failed", "execution_failed")
+
+    monkeypatch.setattr(store, "heartbeat", heartbeat)
+    fake_child(monkeypatch, tmp_path, "sys.exit(1)\n")
+    next_id, _ = store.submit("local", run_request(idempotency_key="click-0002"))
+    assert worker.run_once() == "failed"
+    assert store.job_detail("local", next_id)["data"]["status"]["state"] == "failed"
+
+
+def test_result_that_could_not_be_recorded_is_replayed(store, worker, monkeypatch):
+    job_id, _ = store.submit("local", run_request())
+    complete = store.complete
+
+    def disk_full(*args, **kwargs):
+        raise sqlite3.OperationalError("database or disk is full")
+
+    monkeypatch.setattr(store, "complete", disk_full)
+    assert worker.run_once() == "queued"
+    monkeypatch.setattr(store, "complete", complete)
+    assert worker.run_once() == "completed"
+    assert store.job_detail("local", job_id)["data"]["result"] is not None
+
+
+def test_broken_attempt_with_a_pending_cancel_ends_cancelled(store, worker, tmp_path, monkeypatch):
+    fake_child(monkeypatch, tmp_path, "time.sleep(60)\n")
+    job_id, _ = store.submit("local", run_request())
+
+    def cancelled_on_a_full_disk(*args, **kwargs):
+        store.request_cancel("local", job_id)
+        raise sqlite3.OperationalError("database or disk is full")
+
+    monkeypatch.setattr(store, "heartbeat", cancelled_on_a_full_disk)
+    assert worker.run_once() == "cancelled"
+    assert store.job_detail("local", job_id)["data"]["status"]["state"] == "cancelled"
+
+
+def test_worker_that_cannot_prepare_an_attempt_leaves_the_queue_alone(store, worker, monkeypatch):
+    job_id, _ = store.submit("local", run_request())
+    write_text = Path.write_text
+
+    def disk_full(path, *args, **kwargs):
+        if path.name == "job.json":
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return write_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "write_text", disk_full)
+    with pytest.raises(OSError):
+        worker.run_once()
+    status = store.job_detail("local", job_id)["data"]["status"]
+    assert (status["state"], status["attempt"]["value"]) == ("queued", 0)
+
+
+FAIL_FOR_A_MOMENT = """
+import sqlite3
+from pathlib import Path
+worker.POLL_SECONDS = 0.05
+worker.DemoWorker.__init__.__kwdefaults__.update(lease_seconds=2.0, heartbeat_seconds=0.2)
+def fail(owner, name, error, times=3, applies=lambda *args: True):
+    original, failures = getattr(owner, name), [error] * times
+    def wrapped(*args, **kwargs):
+        if failures and applies(*args):
+            raise failures.pop()
+        return original(*args, **kwargs)
+    setattr(owner, name, wrapped)
+locked = sqlite3.OperationalError("database is locked")
+full = sqlite3.OperationalError("database or disk is full")
+"""
+
+
+@pytest.mark.parametrize(
+    "fault, attempt",
+    [
+        ("fail(worker.JobStore, 'recover_expired_leases', locked)", 1),
+        ("fail(worker.JobStore, 'claim_next', full)", 1),
+        (
+            "fail(Path, 'write_text', OSError(28, 'No space left on device'),"
+            " applies=lambda path, *_: path.name == 'job.json')",
+            1,
+        ),
+        (
+            "fail(worker.JobStore, 'heartbeat', full, times=1)\n"
+            "fail(worker.JobStore, 'abandon', full, times=1)",
+            2,
+        ),
+    ],
+    ids=["recover", "claim", "prepare", "settle"],
+)
+def test_worker_outlives_a_job_store_that_fails_for_a_moment(store, tmp_path, fault, attempt):
+    # A worker that ends here leaves every later run waiting, long after the disk has space again.
+    job_id, _ = store.submit("local", run_request())
+    process, _ = start_worker_process(store, tmp_path, worker_setup=FAIL_FOR_A_MOMENT + fault)
+
+    def status():
+        return store.job_detail("local", job_id)["data"]["status"]
+
+    try:
+        wait_for(
+            lambda: (status()["state"], status()["attempt"]["value"]) == ("running", attempt),
+            seconds=20,
+        )
+        assert process.poll() is None
+    finally:
+        process.terminate()
+        process.wait(timeout=20)
+    assert status()["state"] == "queued"
+
+
+def test_single_run_worker_still_reports_a_broken_job_store(tmp_path):
+    completed = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import sqlite3, sys, demo.worker as worker\n"
+            "worker.configure_logging = lambda name: None\n"
+            "def broken(self): raise sqlite3.OperationalError('database is locked')\n"
+            "worker.JobStore.recover_expired_leases = broken\n"
+            "sys.exit(worker.main(['--once', '--job-db', %r]))" % str(tmp_path / "jobs.db"),
+        ],
+        cwd=str(ROOT),
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert completed.returncode != 0
+    assert "database is locked" in completed.stderr
+
+
+def test_log_that_cannot_be_kept_does_not_end_the_worker(store, worker, tmp_path, monkeypatch):
+    fake_child(
+        monkeypatch,
+        tmp_path,
+        "import shutil\nshutil.rmtree(attempt.parents[1] / 'logs')\nsys.exit(1)\n",
+    )
+    store.submit("local", run_request())
+    assert worker.run_once() == "failed"
+    assert list((tmp_path / "worker" / "attempts").iterdir()) == []
+
+
 def test_result_published_after_recovery_took_the_job_is_removed(
     store, worker, tmp_path, monkeypatch
 ):
@@ -621,3 +994,33 @@ def test_kept_log_never_holds_part_of_a_secret_split_at_the_read_start(
 def test_heartbeat_must_be_shorter_than_the_lease(store, tmp_path):
     with pytest.raises(ValueError):
         DemoWorker(store, tmp_path / "worker", lease_seconds=5, heartbeat_seconds=5)
+
+
+def test_deleted_job_database_starts_an_empty_queue_for_the_running_worker(store, worker):
+    lost_id, _ = store.submit("local", run_request())
+    for suffix in ("", "-wal", "-shm"):
+        Path(str(store.db_path) + suffix).unlink(missing_ok=True)
+    # The worker looks for work first: it must neither die nor find the deleted run.
+    assert worker.run_once() is None
+    assert store.list_jobs("local")["data"]["runs"] == []
+    with pytest.raises(DemoNotFound):
+        store.job_detail("local", lost_id)
+    job_id, _ = store.submit("local", run_request())
+    assert worker.run_once() == "completed"
+    assert store.job_detail("local", job_id)["data"]["status"]["state"] == "completed"
+
+
+def test_job_database_deleted_during_a_replay_ends_only_that_replay(
+    store, worker, tmp_path, monkeypatch
+):
+    store.submit("local", run_request())
+    delete_the_history = (
+        "import pathlib, time\n"
+        "[pathlib.Path(%r + end).unlink(missing_ok=True) for end in ('', '-wal', '-shm')]\n"
+        "time.sleep(60)\n" % str(store.db_path)
+    )
+    monkeypatch.setattr(worker_module, "CHILD_COMMAND", (sys.executable, "-c", delete_the_history))
+    worker.heartbeat_seconds = 0.2
+    assert worker.run_once() == "lease_lost"
+    assert list((tmp_path / "worker" / "attempts").iterdir()) == []
+    assert worker.run_once() is None

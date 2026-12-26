@@ -142,6 +142,55 @@ def equity_curve(trades, starting_capital: float = None):
     return points
 
 
+_CLOSED_AT = "COALESCE(t.exit_at,t.closed_at)"
+_CLOSE_DAY = f"substr({_CLOSED_AT},1,10)"
+
+
+def starting_equity(
+    db_path: str = None,
+    source: str = None,
+    backend=None,
+    account=None,
+    closed_from: str = None,
+) -> float:
+    """Equity at the start of a window: the base capital plus the P&L closed before it."""
+    if not closed_from:
+        return config.STARTING_CAPITAL
+    from db.logger import scope_sql
+
+    clauses, params = scope_sql(source, backend, account, "t.")
+    clauses += [f"t.outcome IN ({','.join('?' for _ in CLOSED)})", f"{_CLOSE_DAY} < ?"]
+    conn = sqlite3.connect(db_path or config.DB_PATH)
+    earlier = conn.execute(
+        "SELECT COALESCE(SUM(t.pnl),0) FROM trades t WHERE " + " AND ".join(clauses),
+        [*params, *CLOSED, closed_from],
+    ).fetchone()[0]
+    conn.close()
+    return round(config.STARTING_CAPITAL + earlier, 2)
+
+
+def load_portfolios(db_path: str = None, source: str = None) -> list[dict]:
+    """The accounts that hold trades: with results first, then the latest journaled.
+
+    Each has its own capital, so their trades do not belong on one equity curve. Replays
+    share the backend and account names of the live simulator, so the source tells them apart.
+    """
+    from db.logger import scope_sql
+
+    clauses, params = scope_sql(source)
+    conn = sqlite3.connect(db_path or config.DB_PATH)
+    conn.row_factory = sqlite3.Row
+    rows = conn.execute(
+        "SELECT source, backend, account, SUM(outcome IN "
+        f"({','.join('?' for _ in CLOSED)})) AS n_closed FROM trades"
+        + (" WHERE " + " AND ".join(clauses) if clauses else "")
+        + " GROUP BY source, backend, account ORDER BY n_closed = 0, MAX(id) DESC",
+        [*CLOSED, *params],
+    ).fetchall()
+    conn.close()
+    return [dict(r) for r in rows]
+
+
 def load_closed_trades(
     db_path: str = None,
     source: str = None,
@@ -167,17 +216,21 @@ def load_closed_trades(
     from db.logger import scope_sql
 
     clauses, params = scope_sql(source, backend, account, "t.")
-    close_day = "substr(COALESCE(t.exit_at,t.closed_at),1,10)"
-    # Open trades have no close date and stay in every window as current state.
+    # Open trades are current state and stay in every window. A partial broker exit gives
+    # one an exit_at, so the outcome decides, not the missing date.
+    still_open = f"t.outcome='OPEN' OR {_CLOSED_AT} IS NULL"
     if closed_from:
-        clauses.append(f"(COALESCE(t.exit_at,t.closed_at) IS NULL OR {close_day} >= ?)")
+        clauses.append(f"({still_open} OR {_CLOSE_DAY} >= ?)")
         params.append(closed_from)
     if closed_to:
-        clauses.append(f"(COALESCE(t.exit_at,t.closed_at) IS NULL OR {close_day} <= ?)")
+        clauses.append(f"({still_open} OR {_CLOSE_DAY} <= ?)")
         params.append(closed_to)
     if clauses:
         sql += " WHERE " + " AND ".join(clauses)
-    sql += " ORDER BY COALESCE(t.exit_at,t.closed_at) IS NULL, COALESCE(t.exit_at,t.closed_at), t.ticker, t.id"
+    # Local fills are journaled as "...T14:00", Alpaca fills as "... 14:00". As text every
+    # Alpaca exit would sort before every local exit of the same day.
+    at = f"julianday({_CLOSED_AT})"
+    sql += f" ORDER BY {at} IS NULL, {at}, {_CLOSED_AT}, t.ticker, t.id"
     rows = conn.execute(sql, params).fetchall()
     conn.close()
     return [dict(r) for r in rows]

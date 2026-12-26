@@ -10,9 +10,11 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import logging
 import os
 import shutil
 import signal
+import sqlite3
 import subprocess
 import sys
 import time
@@ -23,7 +25,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from dotenv import dotenv_values
 
 import config
-from app_logging import configure_logging
+from app_logging import configure_logging, log_event
 
 from .artifacts import RUN_ARTIFACTS, ArtifactIndex
 from .availability import available, unavailable
@@ -31,10 +33,14 @@ from .jobs import PHASES, ClaimedJob, JobStore, LeaseLost, PublishedArtifact, Pu
 from .replay_catalog import COST_PROFILES, ROOT
 from .replay_child import CREDENTIAL_NAME_WORDS, EXIT_INPUT_UNAVAILABLE, EXIT_VALIDATION_FAILED
 
+logger = logging.getLogger(__name__)
+
 CHILD_COMMAND = (sys.executable, "-E", "-s", "-m", "demo.replay_child")
-# These shape the strategy fingerprint, so the child must see the server's values to
-# rebuild the same strategy_version. Credentials and everything else stay behind.
-PASSED_ENVIRONMENT = ("PATH", "LANG", "SESSION_POLICY", "BAR_LATENESS_SECONDS", "ACCOUNT_NAMESPACE")
+# Credentials and everything else stay behind.
+PASSED_ENVIRONMENT = ("PATH", "LANG")
+# These shape the strategy fingerprint. The worker runs in its own terminal and can hold other
+# values than the server that queued the run, so the child gets the ones recorded with it.
+STRATEGY_ENVIRONMENT = ("SESSION_POLICY", "BAR_LATENESS_SECONDS", "ACCOUNT_NAMESPACE")
 PUBLISHED_FILES = (
     "manifest.json",
     "metrics.json",
@@ -231,20 +237,50 @@ class DemoWorker:
             root / "logs",
             root / "results",
         )
-        for directory in (self.attempts_dir, self.logs_dir, self.results_dir):
-            directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self._make_directories()
         self.lease_seconds = lease_seconds
         self.heartbeat_seconds = heartbeat_seconds
         self.timeout_seconds = timeout_seconds
+        self._stop_held = False
+        self._stop_pending = False
+
+    def request_stop(self) -> None:
+        """Exit from a signal handler, or as soon as the current attempt can be left cleanly."""
+        self._stop_pending = True
+        if not self._stop_held:
+            sys.exit(0)
+
+    def _allow_stop(self) -> None:
+        self._stop_held = False
+        if self._stop_pending:
+            sys.exit(0)
+
+    def _make_directories(self) -> None:
+        for directory in (self.attempts_dir, self.logs_dir, self.results_dir):
+            directory.mkdir(parents=True, exist_ok=True, mode=0o700)
 
     def run_once(self) -> Optional[str]:
+        # A stop that was held while the last attempt was wrapped up is still due.
+        self._allow_stop()
+        # A user may have cleared these while the worker was waiting. Before the claim, so that a
+        # root that is gone for good leaves the run in the queue.
+        self._make_directories()
         self.store.recover_expired_leases()
-        job = self.store.claim_next(lease_seconds=self.lease_seconds)
+        # From the claim until the replay process is watched, a stop would leave a run without
+        # a worker, or a process that nobody ends. _supervise allows it again.
+        self._stop_held = True
+        try:
+            job = self.store.claim_next(lease_seconds=self.lease_seconds)
+        except BaseException:
+            self._stop_held = False
+            raise
         if job is None:
+            self._allow_stop()
             return None
         attempt_dir = self.attempts_dir / job.lease_token
-        attempt_dir.mkdir(mode=0o700)
+        prepared = False
         try:
+            attempt_dir.mkdir(mode=0o700)
             (attempt_dir / "job.json").write_text(
                 json.dumps(
                     {
@@ -254,15 +290,49 @@ class DemoWorker:
                     }
                 )
             )
+            prepared = True
             return self._supervise(job, attempt_dir)
         except LeaseLost:
             return "lease_lost"
+        except (KeyboardInterrupt, SystemExit):
+            # The child is stopped by now. Without this the run shows as running until some
+            # later worker recovers it, and two ordinary stops would fail it as worker_lost.
+            try:
+                self.store.release(job.id, job.lease_token)
+            except (LeaseLost, sqlite3.Error):
+                pass  # Already settled, or left for lease recovery.
+            raise
+        except Exception:
+            if not prepared:
+                # Nothing has run, and every other queued run would fail the same way. Keep them
+                # all queued instead of using them up.
+                shutil.rmtree(attempt_dir, ignore_errors=True)
+                try:
+                    self.store.release(job.id, job.lease_token)
+                except (LeaseLost, sqlite3.Error):
+                    pass  # Left for lease recovery; the first error says more.
+                raise
+            # One broken attempt must not end the worker: its run would show as running and
+            # every later run would wait for a worker that is gone.
+            log_event(logger, "replay_attempt_broken", logging.ERROR, exc_info=True, run=job.id)
         finally:
-            self._keep_sanitized_log(job, attempt_dir)
+            try:
+                self._keep_sanitized_log(job, attempt_dir)
+            except OSError as exc:
+                log_event(
+                    logger, "replay_log_not_kept", logging.WARNING, run=job.id, error=str(exc)
+                )
             shutil.rmtree(attempt_dir, ignore_errors=True)
+        # Only now, because on a full disk the job store may need the space of the attempt.
+        try:
+            return self.store.abandon(job.id, job.lease_token)
+        except LeaseLost:
+            return "lease_lost"
 
     def _child_environment(self, job: ClaimedJob, attempt_dir: Path) -> Dict[str, str]:
         environment = {name: os.environ[name] for name in PASSED_ENVIRONMENT if name in os.environ}
+        queued_settings = job.strategy_configuration["configuration"]
+        environment.update({name: str(queued_settings[name]) for name in STRATEGY_ENVIRONMENT})
         environment.update(COST_PROFILES[job.request["cost_profile_id"]].child_environment())
         environment.update(
             BROKER="local",
@@ -281,6 +351,8 @@ class DemoWorker:
         return phase if phase in PHASES else None
 
     def _supervise(self, job: ClaimedJob, attempt_dir: Path) -> str:
+        if self._stop_pending:
+            sys.exit(0)
         with open(attempt_dir / "child.log", "wb") as log:
             child = subprocess.Popen(
                 [*CHILD_COMMAND, str(attempt_dir)],
@@ -293,6 +365,7 @@ class DemoWorker:
             )
         interrupted_by = None
         try:
+            self._allow_stop()
             deadline = time.monotonic() + self.timeout_seconds
             while True:
                 try:
@@ -315,6 +388,8 @@ class DemoWorker:
                     interrupted_by = "cancel"
                     break
         finally:
+            # Held until the next run_once, so that a stop cannot leave the process or its run.
+            self._stop_held = True
             # The only stop per attempt: a second one after the group is gone could hit a reused ID.
             _stop(child)
         if interrupted_by == "timeout":
@@ -481,10 +556,38 @@ def main(argv: Optional[List[str]] = None) -> int:
         args.root or Path(args.job_db).with_name("demo-worker"),
         timeout_seconds=args.timeout,
     )
-    # Exit through Python so the supervising finally block stops a running child.
-    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    # A worker started with other settings than the dashboard waits for runs that never come.
+    print(f"Job database: {Path(args.job_db).resolve()}", flush=True)
+    # Exit through Python so a running child is stopped and its run goes back to the queue.
+    stop_signals = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+
+    def stop(*_: Any) -> None:
+        # An impatient second Ctrl-C must not cut the cleanup short; it takes seconds at most.
+        for stop_signal in stop_signals:
+            signal.signal(stop_signal, signal.SIG_IGN)
+        worker.request_stop()
+
+    for stop_signal in stop_signals:
+        # A signal ignored at startup (nohup) must stay ignored.
+        if signal.getsignal(stop_signal) != signal.SIG_IGN:
+            signal.signal(stop_signal, stop)
+    failing = False
     while True:
-        outcome = worker.run_once()
+        try:
+            outcome = worker.run_once()
+        except (OSError, sqlite3.OperationalError) as exc:
+            # A full disk or a locked job database often passes. A worker that ended here would
+            # leave every later run waiting. An unsettled run is recovered once its lease
+            # lapses.
+            if args.once:
+                raise
+            if not failing:
+                log_event(logger, "worker_waiting", logging.WARNING, exc_info=True, error=str(exc))
+            failing, outcome = True, None
+        else:
+            if failing:
+                log_event(logger, "worker_resumed", logging.WARNING)
+            failing = False
         if args.once:
             return 0
         if outcome is None:

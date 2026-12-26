@@ -3,14 +3,18 @@
 import argparse
 import hashlib
 import json
+import os
 import subprocess
+import sys
+import tempfile
+import time
 from pathlib import Path
 
 import pandas as pd
 
 import config
 from analytics.metrics import compute_metrics, equity_curve, format_report
-from data.sessions import in_regular_hours, utc
+from data.sessions import in_regular_hours, session_bounds, utc
 from data.source import active_source_name, get_bars
 from db.logger import (
     ACCOUNTING_VERSION,
@@ -23,8 +27,10 @@ from db.logger import (
     replay_connection,
     start_run,
 )
-from live.trader import LiveTrader
-from trades.executor import PaperBroker
+from live.trader import MAX_ENTRY_DELAY, LiveTrader
+from trades.executor import FillPolicy, PaperBroker
+
+JOURNAL_PAUSE_SECONDS = 0.12
 
 
 def normalize_bars(df):
@@ -40,6 +46,12 @@ def normalize_bars(df):
     df = df.drop_duplicates("timestamp").sort_values("timestamp").reset_index(drop=True)
     import numpy as np
 
+    # A dataset made from CSV holds its numbers as text; the checks and the replay need numbers.
+    for column in required[1:]:
+        if not pd.api.types.is_numeric_dtype(df[column]):
+            # Whole numbers stay whole, so the dataset hash equals that of the same numbers.
+            whole = pd.api.types.is_integer_dtype(pd.to_numeric(df[column]))
+            df[column] = df[column].astype(int if whole else float)
     values = df[required[1:]].to_numpy(dtype=float)
     if (
         not np.isfinite(values).all()
@@ -55,18 +67,52 @@ def normalize_bars(df):
     return df[df.timestamp.map(in_regular_hours)].reset_index(drop=True)
 
 
+def check_replayable(bars):
+    """Refuse a dataset the five-minute engine would replay to an empty, plausible result."""
+    step = pd.Timedelta(minutes=5)
+    if not bars:
+        raise ValueError("Dataset has no symbols")
+    gaps = []
+    for symbol, df in sorted(bars.items()):
+        if df.empty:
+            raise ValueError(f"{symbol} has no bars")
+        try:
+            times = normalize_bars(df).timestamp
+        except ValueError as exc:
+            raise ValueError(f"{symbol}: {exc}") from exc
+        if times.empty:
+            first = pd.to_datetime(df["timestamp"], utc=True).min()
+            raise ValueError(
+                f"{symbol} has no regular-hours bars (earliest timestamp read as {first}); "
+                "timestamps must be ISO 8601"
+            )
+        if (times != times.dt.floor("5min")).any():
+            raise ValueError(f"{symbol} does not hold five-minute bars")
+        if len(times) > 1:
+            gaps.append(times.diff().min())
+    # A thinly traded symbol can lack adjacent bars, so judge the dataset as a whole.
+    if gaps and min(gaps) != step:
+        raise ValueError("Dataset does not hold five-minute bars")
+
+
 def manifest_for(bars, feed, gate="baseline"):
     canonical = {
         s: [{**r, "timestamp": utc(r["timestamp"]).isoformat()} for r in df.to_dict("records")]
         for s, df in sorted(bars.items())
     }
     serialized = json.dumps(canonical, sort_keys=True, separators=(",", ":"))
+    root = Path(__file__).resolve().parent
     try:
-        revision = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
-        diff = subprocess.check_output(["git", "diff", "--binary"])
+        # The code's repository, not the caller's working directory; staged edits count.
+        # A copy without its own repository can lie inside one that knows nothing about it.
+        if not subprocess.check_output(["git", "ls-files", "--", "*.py"], cwd=root):
+            raise FileNotFoundError("the enclosing repository tracks none of this code")
+        revision = subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], cwd=root, text=True
+        ).strip()
+        diff = subprocess.check_output(["git", "diff", "--binary", "HEAD"], cwd=root)
     except (OSError, subprocess.CalledProcessError):
         revision, diff = "unknown", b""
-    root = Path(__file__).resolve().parent
     code_files = sorted(
         [
             p
@@ -302,7 +348,9 @@ def run_portfolio(
     manifest.update(metadata or {})
     manifest["evaluation_start"] = str(evaluation_start) if evaluation_start else None
     init_db(db_path)
-    run_id = start_run(manifest, db_path)
+    # Completed days are committed as the replay goes. The marker is cleared only by the
+    # commit that ends the run, so rows left by an interrupted run stay recognizable.
+    run_id = start_run({**manifest, "replay_status": "unfinished"}, db_path)
     broker = PaperBroker()
     # A fixed-trade restatement needs a full accounting book for reconciliation while
     # retaining every pre-existing execution decision, quantity and fill.  Its overlay
@@ -344,15 +392,29 @@ def run_portfolio(
     posting_statuses = []
     with replay_connection(db_path) as conn:
         previous_day = None
+        flatten_at = None
         for ts in sorted(events):
             if ts.date() != previous_day:
-                conn.commit()
+                if conn.in_transaction:
+                    conn.commit()
+                    # The next day takes the write lock again at once. SQLite's waiting
+                    # writers look only every 100 ms, so without a pause they would starve.
+                    time.sleep(JOURNAL_PAUSE_SECONDS)
                 previous_day = ts.date()
+            # Live marks positions on the clock five minutes before the close. Replay has
+            # no clock, so do it before the first batch at or after that moment; otherwise
+            # a symbol without a bar there would silently keep its position overnight.
+            if flatten_at is not None and ts >= flatten_at:
+                trader.tick(flatten_at)
+                flatten_at = None
             # Only accounting known by the open may fund open-price allocation.
             posting_statuses.extend(
                 _apply_accounting_events(pending_accounting, ts, accounting_broker, run_id, db_path)
             )
             trader.process_batch(events[ts])
+            if config.SESSION_POLICY == "flatten":
+                closing = session_bounds(ts)[1] - pd.Timedelta(minutes=5)
+                flatten_at = closing if ts < closing else None
             posting_statuses.extend(
                 _apply_accounting_events(
                     pending_accounting,
@@ -364,6 +426,10 @@ def run_portfolio(
             )
         # Post-window events are deliberately retained as pending, not forced into the
         # window or converted into assumed settlement cash.
+        conn.execute(
+            "UPDATE runs SET manifest_json=? WHERE id=?",
+            (json.dumps(manifest, sort_keys=True), run_id),
+        )
     with _connect(db_path) as conn:
         trades = [
             dict(r)
@@ -397,28 +463,76 @@ def run_portfolio(
     }
 
 
-def export_result(result, directory):
+RESULT_FILES = (
+    "manifest.json",
+    "bars.json",
+    "bars.meta.json",
+    "metrics.json",
+    "trades.json",
+    "cashflows.json",
+    "accounting.json",
+    "report.txt",
+)
+
+
+def check_output_directory(directory):
+    """Raise before any work is done if an export would replace existing files."""
     path = Path(directory)
-    if (path / "manifest.json").exists():
+    if path.exists() and not path.is_dir():
+        raise ValueError(f"Output is not a directory: {path}")
+    if any((path / name).exists() for name in RESULT_FILES):
         raise ValueError(
             "Refusing to overwrite a saved result directory; choose a new output directory"
         )
-    path.mkdir(parents=True, exist_ok=True)
-    (path / "bars.json").write_text(
-        json.dumps(result["dataset"], sort_keys=True, separators=(",", ":")) + "\n"
-    )
-    (path / "bars.meta.json").write_text(json.dumps({"feed": result["manifest"]["feed"]}) + "\n")
-    for key in ("manifest", "metrics", "trades"):
-        (path / (key + ".json")).write_text(
-            json.dumps(result[key], indent=2, sort_keys=True, allow_nan=False) + "\n"
+
+
+def result_notes(result):
+    """What a reader must know before trusting the numbers of a result."""
+    settings = result["manifest"]["settings"]
+    if any(settings[k] for k in ("SPREAD_BPS", "SLIPPAGE_BPS", "FEE_PER_SHARE")):
+        notes = ["Costs are modeled, not measured spread."]
+    else:
+        notes = ["Costs: none modeled; P&L is before any trading cost."]
+    # Mirrors the entry rule in LiveTrader.process_batch: decide on a full window, then fill
+    # at a bar of the same session that opens in time and is not the session's last.
+    step, idle, unaffordable = pd.Timedelta(minutes=5), [], []
+    traded = {t["ticker"] for t in result["trades"]}
+    # Entries are sized from realized equity, so this is the most that one ever could spend.
+    budget = settings["POSITION_PCT"] * max(p["equity"] for p in result["metrics"]["equity"])
+    costs = FillPolicy(*(settings[k] for k in ("SPREAD_BPS", "SLIPPAGE_BPS", "FEE_PER_SHARE")))
+    start = result["manifest"].get("evaluation_start")
+    for symbol, rows in sorted(result["dataset"].items()):
+        usable = [(utc(r["timestamp"]), r["open"]) for r in rows[config.WARMUP_BARS - 1 :]]
+        if start:
+            usable = [bar for bar in usable if bar[0] >= utc(start)]
+        prices = [
+            price + costs.cost(price, 1)
+            for (decided, _), (fill, price) in zip(usable, usable[1:])
+            if fill - (decided + step) <= MAX_ENTRY_DELAY
+            and fill + step < session_bounds(decided)[1]
+        ]
+        if not prices:
+            idle.append(symbol)
+        elif symbol not in traded and min(prices) > budget:
+            unaffordable.append(symbol)
+    if unaffordable:
+        notes.append(
+            f"No trade was possible in {', '.join(unaffordable)}: one share costs more than "
+            f"a position may, which is {settings['POSITION_PCT']:.0%} of capital."
         )
-    (path / "cashflows.json").write_text(
-        json.dumps(result["cashflows"], indent=2, sort_keys=True, allow_nan=False) + "\n"
-    )
-    (path / "accounting.json").write_text(
-        json.dumps(result["accounting"], indent=2, sort_keys=True, allow_nan=False) + "\n"
-    )
-    (path / "report.txt").write_text(
+    if idle:
+        notes.append(
+            f"No trade was possible in {', '.join(idle)}: an entry needs {config.WARMUP_BARS} "
+            "bars and then a bar at most ten minutes later in the same session."
+        )
+    return notes
+
+
+def _result_files(result):
+    def pretty(key):
+        return json.dumps(result[key], indent=2, sort_keys=True, allow_nan=False) + "\n"
+
+    report = (
         format_report(result["metrics"])
         + "\n\n"
         + f"Censored positions: {result['censored_positions']}; pending candidates: {result['pending_candidates']}\n"
@@ -427,9 +541,35 @@ def export_result(result, directory):
         + "Entry fill policy: next observed five-minute open; signal levels retained; crossed levels reject entry.\n"
         + "Exit policy: touching bar stop/target level or gap open; stop wins ties, including gaps.\n"
         + "Session exits: observed close before session end, otherwise pending next executable close.\n"
-        + "Costs are modeled, not measured spread.\n"
+        + "\n".join(result_notes(result))
+        + "\n"
         + f"Feed: {result['manifest']['feed']}. Dataset: {result['manifest']['dataset_sha256']}\n"
     )
+    return {
+        "bars.json": json.dumps(result["dataset"], sort_keys=True, separators=(",", ":")) + "\n",
+        "bars.meta.json": json.dumps({"feed": result["manifest"]["feed"]}) + "\n",
+        "manifest.json": pretty("manifest"),
+        "metrics.json": pretty("metrics"),
+        "trades.json": pretty("trades"),
+        "cashflows.json": pretty("cashflows"),
+        "accounting.json": pretty("accounting"),
+        "report.txt": report,
+    }
+
+
+def export_result(result, directory):
+    path = Path(directory)
+    check_output_directory(path)
+    path.mkdir(parents=True, exist_ok=True)
+    # A full disk or a stop halfway must not leave files that pass for a saved result and
+    # block the next attempt, so write everything aside first.
+    with tempfile.TemporaryDirectory(prefix=".saving-", dir=path) as staging:
+        files = _result_files(result)
+        for name, text in files.items():
+            (Path(staging) / name).write_text(text)
+        check_output_directory(path)  # another replay may have saved here in the meantime
+        for name in files:
+            os.rename(Path(staging) / name, path / name)
 
 
 def replay_historical_corrections(
@@ -453,8 +593,7 @@ def replay_historical_corrections(
     results = {}
     for name, variant in sorted(variants.items()):
         target = root / name
-        if (target / "manifest.json").exists():
-            raise ValueError(f"Refusing to overwrite saved correction result: {target}")
+        check_output_directory(target)
         target.mkdir(parents=True, exist_ok=True)
         result = run_portfolio(
             bars,
@@ -485,23 +624,48 @@ def main():
     parser.add_argument("--output", default="research-output")
     parser.add_argument("--db", default=config.BACKTEST_DB_PATH)
     args = parser.parse_args()
+    try:
+        check_output_directory(args.output)
+    except ValueError as exc:
+        parser.error(str(exc))
     if args.dataset:
         bars = {
             s: pd.DataFrame(rows) for s, rows in json.loads(Path(args.dataset).read_text()).items()
         }
+        try:
+            check_replayable(bars)
+        except ValueError as exc:
+            parser.error(f"--dataset: {exc}")
         meta = Path(args.dataset).with_suffix(".meta.json")
         feed = json.loads(meta.read_text())["feed"] if meta.exists() else "saved:unknown provenance"
     else:
         bars = {s: get_bars(s, config.BACKTEST_BARS) for s in config.WATCHLIST}
         feed = active_source_name()
+    try:
+        Path(args.output).mkdir(parents=True, exist_ok=True)
+        if not os.access(args.output, os.W_OK):
+            raise PermissionError(f"No write access to {args.output}")
+    except OSError as exc:
+        parser.error(f"--output: {exc}")
     result = run_portfolio(
         bars,
         args.db,
         feed,
         metadata={"command": ["backtest.py", "--dataset", args.dataset, "--output", args.output]},
     )
-    export_result(result, args.output)
+    unsaved = None
+    try:
+        export_result(result, args.output)  # before printing, which fails if a pipe closes early
+    except (OSError, ValueError) as exc:
+        unsaved = exc
     print(format_report(result["metrics"]))
+    print("\n".join(result_notes(result)))
+    print(f"Feed: {feed}")
+    if unsaved:
+        sys.exit(
+            f"The result was not saved to {args.output}: {unsaved}\n"
+            f"Run {result['run_id']} is in {args.db}"
+        )
     print(f"Artifacts: {args.output}; run: {result['run_id']}")
 
 

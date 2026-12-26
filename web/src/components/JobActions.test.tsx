@@ -135,6 +135,23 @@ async function changeVisibility(next: DocumentVisibilityState) {
   });
 }
 
+it.each(["completed", "cancel_requested"] as const)(
+  "drops the message of a failed cancel once the run is %s",
+  async (state) => {
+    fetchResponse.mockResolvedValueOnce(
+      Response.json({ error: { code: "job_store_busy" } }, { status: 503 }),
+    );
+    const view = render(<JobActions status={status("running")} />);
+    fireEvent.click(screen.getByRole("button", { name: "Cancel run" }));
+    await advanceTime(0);
+    expect(screen.getByRole("alert")).toBeTruthy();
+    view.rerender(<JobActions status={status(state)} />);
+    expect(screen.queryByRole("alert")).toBeNull();
+    view.rerender(<JobActions status={status(state)} workerSilent />);
+    expect(screen.queryByRole("alert")).toBeNull();
+  },
+);
+
 it("retries failed cancellation, disables duplicate requests, and refreshes after success", async () => {
   fetchResponse.mockRejectedValueOnce(new Error("offline"));
   const view = render(<JobActions status={status("running")} />);
@@ -178,6 +195,24 @@ it("recovers cancellation controls after a stalled body and confirms a retry", a
   await act(async () => fireEvent.click(screen.getByRole("button", { name: "Cancel run" })));
   expect(screen.queryByRole("alert")).toBeNull();
   expect(navigation.refresh).toHaveBeenCalledTimes(refreshesBeforeRetry + 1);
+});
+
+it("lets the user settle a pending cancel once its worker is silent, but not before", async () => {
+  vi.setSystemTime("2026-06-10T14:00:30Z");
+  const pending = detail("cancel_requested");
+  pending.status.heartbeat_at = available("2026-06-10T14:00:00Z");
+  const view = render(<JobDetail detail={pending} warnings={[]} />);
+  expect(screen.queryByRole("button", { name: "Cancel run" })).toBeNull();
+
+  vi.setSystemTime("2026-06-10T14:00:31Z");
+  view.rerender(<JobDetail detail={pending} warnings={[]} />);
+  fetchResponse.mockResolvedValueOnce(Response.json({ data: { status: { run_id: runId } } }));
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Cancel run" })));
+  expect(fetchResponse).toHaveBeenCalledWith(
+    `/api/demo/v1/runs/${runId}/cancel`,
+    expect.objectContaining({ method: "POST" }),
+  );
+  expect(navigation.refresh).toHaveBeenCalled();
 });
 
 it("pauses refresh while hidden, resumes on visibility, and removes listeners on unmount", async () => {

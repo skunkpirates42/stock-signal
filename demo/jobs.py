@@ -34,7 +34,8 @@ PHASES = ("validating", "replaying", "exporting", "verifying")
 # Summaries are fixed per code so no worker text (paths, tracebacks, credentials) can
 # reach the API. Details belong in a private, sanitized log artifact.
 FAILURE_SUMMARIES = {
-    "validation_failed": "The run request no longer passes validation.",
+    "validation_failed": "The code, settings or dataset no longer match the queued run. "
+    "Restart the dashboard and the worker, then queue it again.",
     "input_unavailable": "The approved dataset could not be read.",
     "timeout": "The replay exceeded its time limit.",
     "worker_lost": "The worker stopped reporting before the run finished.",
@@ -152,7 +153,17 @@ class JobStore:
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(str(self.db_path), timeout=30, isolation_level=None)
         conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA busy_timeout = 30000")
+        try:
+            conn.execute("PRAGMA busy_timeout = 30000")
+            # The user can clear the run history by deleting the file while the dashboard and the
+            # worker run. Only the last table of the schema proves that all of it is there.
+            if not conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='demo_job_artifacts'"
+            ).fetchone():
+                self._create_schema(conn)
+        except BaseException:
+            conn.close()
+            raise
         return conn
 
     @contextmanager
@@ -176,60 +187,60 @@ class JobStore:
         return now.isoformat(), now.timestamp()
 
     def init_db(self) -> None:
-        conn = self._connect()
-        try:
-            conn.execute("PRAGMA journal_mode = WAL")
-            conn.executescript(
-                """
-                CREATE TABLE IF NOT EXISTS demo_jobs (
-                    seq INTEGER PRIMARY KEY AUTOINCREMENT,
-                    id TEXT NOT NULL UNIQUE,
-                    owner_id TEXT NOT NULL,
-                    idempotency_key TEXT NOT NULL,
-                    request_fingerprint TEXT NOT NULL,
-                    request_json TEXT NOT NULL,
-                    normalized_run_json TEXT NOT NULL,
-                    strategy_configuration_json TEXT NOT NULL,
-                    state TEXT NOT NULL CHECK (state IN
-                        ('queued','running','cancel_requested','completed','failed','cancelled')),
-                    phase TEXT CHECK (phase IS NULL OR phase IN
-                        ('validating','replaying','exporting','verifying')),
-                    created_at TEXT NOT NULL,
-                    started_at TEXT,
-                    ended_at TEXT,
-                    heartbeat_at TEXT,
-                    attempt INTEGER NOT NULL DEFAULT 0,
-                    lease_token TEXT,
-                    lease_expires_at REAL,
-                    engine_run_id TEXT,
-                    result_id TEXT,
-                    failure_json TEXT,
-                    cancel_requested_at TEXT,
-                    cancel_requester_id TEXT,
-                    UNIQUE (owner_id, idempotency_key)
-                );
-                CREATE INDEX IF NOT EXISTS demo_jobs_owner_seq ON demo_jobs(owner_id, seq);
-                CREATE INDEX IF NOT EXISTS demo_jobs_state_seq ON demo_jobs(state, seq);
-                CREATE TABLE IF NOT EXISTS demo_job_results (
-                    id TEXT PRIMARY KEY,
-                    job_id TEXT NOT NULL UNIQUE REFERENCES demo_jobs(id),
-                    directory TEXT NOT NULL UNIQUE,
-                    result_json TEXT NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS demo_job_artifacts (
-                    id TEXT PRIMARY KEY,
-                    result_id TEXT NOT NULL REFERENCES demo_job_results(id),
-                    kind TEXT NOT NULL,
-                    relative_path TEXT NOT NULL,
-                    sha256 TEXT NOT NULL,
-                    mime_type TEXT NOT NULL,
-                    byte_size INTEGER NOT NULL,
-                    UNIQUE (result_id, relative_path)
-                );
-                """
-            )
-        finally:
-            conn.close()
+        self._connect().close()
+
+    @staticmethod
+    def _create_schema(conn: sqlite3.Connection) -> None:
+        conn.execute("PRAGMA journal_mode = WAL")
+        conn.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS demo_jobs (
+                seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                id TEXT NOT NULL UNIQUE,
+                owner_id TEXT NOT NULL,
+                idempotency_key TEXT NOT NULL,
+                request_fingerprint TEXT NOT NULL,
+                request_json TEXT NOT NULL,
+                normalized_run_json TEXT NOT NULL,
+                strategy_configuration_json TEXT NOT NULL,
+                state TEXT NOT NULL CHECK (state IN
+                    ('queued','running','cancel_requested','completed','failed','cancelled')),
+                phase TEXT CHECK (phase IS NULL OR phase IN
+                    ('validating','replaying','exporting','verifying')),
+                created_at TEXT NOT NULL,
+                started_at TEXT,
+                ended_at TEXT,
+                heartbeat_at TEXT,
+                attempt INTEGER NOT NULL DEFAULT 0,
+                lease_token TEXT,
+                lease_expires_at REAL,
+                engine_run_id TEXT,
+                result_id TEXT,
+                failure_json TEXT,
+                cancel_requested_at TEXT,
+                cancel_requester_id TEXT,
+                UNIQUE (owner_id, idempotency_key)
+            );
+            CREATE INDEX IF NOT EXISTS demo_jobs_owner_seq ON demo_jobs(owner_id, seq);
+            CREATE INDEX IF NOT EXISTS demo_jobs_state_seq ON demo_jobs(state, seq);
+            CREATE TABLE IF NOT EXISTS demo_job_results (
+                id TEXT PRIMARY KEY,
+                job_id TEXT NOT NULL UNIQUE REFERENCES demo_jobs(id),
+                directory TEXT NOT NULL UNIQUE,
+                result_json TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS demo_job_artifacts (
+                id TEXT PRIMARY KEY,
+                result_id TEXT NOT NULL REFERENCES demo_job_results(id),
+                kind TEXT NOT NULL,
+                relative_path TEXT NOT NULL,
+                sha256 TEXT NOT NULL,
+                mime_type TEXT NOT NULL,
+                byte_size INTEGER NOT NULL,
+                UNIQUE (result_id, relative_path)
+            );
+            """
+        )
 
     def submit(self, owner_id: str, request: Any) -> Tuple[str, bool]:
         if not isinstance(owner_id, str) or not owner_id:
@@ -399,12 +410,16 @@ class JobStore:
 
     def request_cancel(self, owner_id: str, job_id: str) -> Dict[str, Any]:
         with self._transaction() as conn:
-            requested_at, _ = self._now()
+            requested_at, now = self._now()
             row = self._owned_row(conn, owner_id, job_id)
-            if row["state"] == "queued":
+            # Without a live lease no worker is left to confirm the cancel, so settle it here.
+            abandoned = row["state"] in ACTIVE_STATES and row["lease_expires_at"] < now
+            if row["state"] == "queued" or abandoned:
                 conn.execute(
-                    """UPDATE demo_jobs SET state='cancelled', ended_at=?, cancel_requested_at=?,
-                           cancel_requester_id=? WHERE id=?""",
+                    """UPDATE demo_jobs SET state='cancelled', ended_at=?,
+                           cancel_requested_at=COALESCE(cancel_requested_at, ?),
+                           cancel_requester_id=COALESCE(cancel_requester_id, ?),
+                           lease_token=NULL, lease_expires_at=NULL WHERE id=?""",
                     (requested_at, requested_at, requester_id_for(owner_id), row["id"]),
                 )
             elif row["state"] == "running":
@@ -534,6 +549,25 @@ class JobStore:
                 (ended_at, job_id),
             )
 
+    def release(self, job_id: str, lease_token: str) -> None:
+        """Give back a run whose worker is being stopped on purpose, without using up an attempt."""
+        with self._transaction() as conn:
+            ended_at, _ = self._now()
+            # As in complete(), a matching token means recovery has not taken the job.
+            row = self._leased_row(conn, job_id, lease_token, None)
+            if row["state"] == "cancel_requested":
+                conn.execute(
+                    """UPDATE demo_jobs SET state='cancelled', ended_at=?,
+                           lease_token=NULL, lease_expires_at=NULL WHERE id=?""",
+                    (ended_at, job_id),
+                )
+            else:
+                conn.execute(
+                    """UPDATE demo_jobs SET state='queued', phase=NULL, started_at=NULL, heartbeat_at=NULL,
+                           attempt=attempt-1, lease_token=NULL, lease_expires_at=NULL WHERE id=?""",
+                    (job_id,),
+                )
+
     def recover_expired_leases(self) -> Dict[str, str]:
         outcomes: Dict[str, str] = {}
         with self._transaction() as conn:
@@ -543,31 +577,45 @@ class JobStore:
                 (*ACTIVE_STATES, now),
             ).fetchall()
             for row in expired:
-                if row["state"] == "cancel_requested":
-                    conn.execute(
-                        """UPDATE demo_jobs SET state='cancelled', ended_at=?,
-                               lease_token=NULL, lease_expires_at=NULL WHERE id=?""",
-                        (recovered_at, row["id"]),
-                    )
-                    outcomes[row["id"]] = "cancelled"
-                elif row["attempt"] < MAX_ATTEMPTS:
-                    # A replay writes nothing public until complete() records its result, so
-                    # an unfinished attempt can safely run once more in a fresh directory.
-                    conn.execute(
-                        """UPDATE demo_jobs SET state='queued', phase=NULL, started_at=NULL, heartbeat_at=NULL,
-                               lease_token=NULL, lease_expires_at=NULL WHERE id=?""",
-                        (row["id"],),
-                    )
-                    outcomes[row["id"]] = "queued"
-                else:
-                    failure = self._failure("worker_lost", recovered_at, False)
-                    conn.execute(
-                        """UPDATE demo_jobs SET state='failed', ended_at=?, failure_json=?,
-                               lease_token=NULL, lease_expires_at=NULL WHERE id=?""",
-                        (recovered_at, json.dumps(failure), row["id"]),
-                    )
-                    outcomes[row["id"]] = "failed"
+                outcomes[row["id"]] = self._settle_lost_attempt(
+                    conn, row, recovered_at, "worker_lost"
+                )
         return outcomes
+
+    def abandon(self, job_id: str, lease_token: str) -> str:
+        """Settle an attempt that broke inside a living worker as if the worker had been lost."""
+        with self._transaction() as conn:
+            ended_at, _ = self._now()
+            # As in complete(), a matching token means recovery has not taken the job.
+            row = self._leased_row(conn, job_id, lease_token, None)
+            return self._settle_lost_attempt(conn, row, ended_at, "execution_failed")
+
+    def _settle_lost_attempt(
+        self, conn: sqlite3.Connection, row: sqlite3.Row, at: str, failure_code: str
+    ) -> str:
+        if row["state"] == "cancel_requested":
+            conn.execute(
+                """UPDATE demo_jobs SET state='cancelled', ended_at=?,
+                       lease_token=NULL, lease_expires_at=NULL WHERE id=?""",
+                (at, row["id"]),
+            )
+            return "cancelled"
+        if row["attempt"] < MAX_ATTEMPTS:
+            # A replay writes nothing public until complete() records its result, so
+            # an unfinished attempt can safely run once more in a fresh directory.
+            conn.execute(
+                """UPDATE demo_jobs SET state='queued', phase=NULL, started_at=NULL, heartbeat_at=NULL,
+                       lease_token=NULL, lease_expires_at=NULL WHERE id=?""",
+                (row["id"],),
+            )
+            return "queued"
+        failure = self._failure(failure_code, at, False)
+        conn.execute(
+            """UPDATE demo_jobs SET state='failed', ended_at=?, failure_json=?,
+                   lease_token=NULL, lease_expires_at=NULL WHERE id=?""",
+            (at, json.dumps(failure), row["id"]),
+        )
+        return "failed"
 
     @staticmethod
     def _failure(code: str, at: str, retryable: bool) -> Dict[str, Any]:

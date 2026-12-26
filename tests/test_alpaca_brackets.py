@@ -5,7 +5,7 @@ from types import SimpleNamespace as NS
 import pytest
 
 from db.logger import _connect
-from tests.test_alpaca_broker import LONG, FakeClient
+from tests.test_alpaca_broker import LONG, FakeClient, LegacyBroker, api_error
 from trades.alpaca_broker import AlpacaBroker
 
 
@@ -152,6 +152,48 @@ def test_missing_legs_and_double_fill_block_new_entries(tmp_path):
     assert not b.reconcile()
     assert len(c.submitted) == 1
     assert b.open_position({**LONG, "ticker": "MSFT"}, 1) is None
+
+
+@pytest.mark.parametrize("target_qty, pnl", [(100, 350.0), (60, 110.0)])
+def test_both_legs_filling_blocks_only_until_the_extra_shares_are_bought_back(
+    tmp_path, target_qty, pnl
+):
+    c, b = setup(tmp_path)
+    parent = c.submitted[0]
+    c.fill(parent + "-limit", target_qty, 104, "filled" if target_qty == 100 else "canceled")
+    c.fill(parent + "-stop", 100, 98)
+    for _ in range(2):
+        assert not b.reconcile() and "exposure mismatch" in b.blocked
+    # Only the shares it had, bought at 100.5: 60 x 3.5 - 40 x 2.5 after a partial target.
+    with _connect(b.db_path) as conn:
+        trade = conn.execute("SELECT * FROM trades").fetchone()
+        assert (trade["outcome"], trade["pnl"], trade["remaining_shares"]) == ("WIN", pnl, 0)
+        extra = conn.execute("SELECT * FROM orders WHERE id LIKE '%-stop'").fetchone()
+        assert extra["filled_qty"] == 100 and f"{target_qty} of 100" in extra["last_error"]
+    assert [kind for kind, _ in b.events] == ["open", "close"]
+
+    c.positions["NVDA"] = 0  # bought back by hand
+    b = AlpacaBroker(client=c, db_path=b.db_path)
+    assert b.reconcile(), b.blocked
+    assert b.open_position({**LONG, "ticker": "MSFT"}, 1)
+
+
+def test_stop_filling_in_steps_past_a_partial_target_ends_the_trade_as_a_stop(tmp_path):
+    c, b = setup(tmp_path)
+    parent = c.submitted[0]
+    c.fill(parent + "-limit", 60, 104, "canceled")
+    c.fill(parent + "-stop", 20, 98, "partially_filled")
+    b.reconcile()
+    assert b.open_positions["NVDA"]["remaining_shares"] == 20
+    c.fill(parent + "-stop", 50, 98, "partially_filled")
+    # The account can report the extra sale a moment after the order does.
+    c.positions["NVDA"] = 0
+    assert not b.reconcile()
+    c.fill(parent + "-stop", 100, 98)
+    b.reconcile()
+    with _connect(b.db_path) as conn:
+        trade = conn.execute("SELECT * FROM trades").fetchone()
+    assert (trade["pnl"], trade["remaining_shares"], trade["exit_reason"]) == (110, 0, "stop")
 
 
 def test_rounding_and_invalid_levels_never_submit(tmp_path):
@@ -350,3 +392,149 @@ def test_session_flatten_resolves_lost_entry_response_without_resubmitting(tmp_p
     trader.tick("2026-10-28T19:56:01Z")
     assert len(c.submitted) == 1 and c.submitted[0] in c.cancels
     assert not b.has_open("NVDA")
+
+
+def _hold(c, b, *tickers):
+    for ticker in tickers:
+        b.open_position({**LONG, "ticker": ticker}, 0)
+    assert b.reconcile()
+
+
+def _flatten(c, b, monkeypatch, ticks=4):
+    import config
+    from live.trader import LiveTrader
+
+    monkeypatch.setattr(config, "SESSION_POLICY", "flatten")
+    trader = LiveTrader(["AAPL", "MSFT", "NVDA"], b.db_path, broker=b)
+    for second in range(ticks):
+        trader.tick(f"2026-10-28T19:56:{second * 5:02d}Z")
+
+
+def test_flatten_exits_a_position_while_another_order_is_unresolved(tmp_path, monkeypatch):
+    c = BracketClient()
+    b = AlpacaBroker(client=c, db_path=str(tmp_path / "flatten.db"))
+    _hold(c, b, "NVDA", "MSFT")
+    c.fail = "before"
+    b.open_position({**LONG, "ticker": "AAPL"}, 0)
+    c.fail = None
+    _flatten(c, b, monkeypatch)
+    assert not b.open_positions and not c.get_all_positions()
+    assert len(c.submitted) == 4  # two entries, one exit each
+    assert b.blocked  # the unknown AAPL order still stops new entries
+
+
+def test_flatten_keeps_protection_when_exposure_is_not_confirmed(tmp_path, monkeypatch):
+    c = BracketClient()
+    b = AlpacaBroker(client=c, db_path=str(tmp_path / "flatten.db"))
+    _hold(c, b, "NVDA", "MSFT")
+    c.positions["NVDA"] = 60  # 40 shares sold by hand
+    _flatten(c, b, monkeypatch)
+    assert set(b.open_positions) == {"NVDA"}
+    parent = c.submitted[0]
+    assert {c.orders[parent + leg].status for leg in ("-limit", "-stop")} == {"new"}
+    assert c.positions == {"NVDA": 60, "MSFT": 0}
+
+
+def test_flatten_retries_an_exit_the_broker_refused(tmp_path, monkeypatch):
+    c, b = setup(tmp_path)
+    _flatten(c, b, monkeypatch, ticks=1)  # both legs canceled
+    c.fail = api_error(403, "insufficient qty available for order")
+    _flatten(c, b, monkeypatch, ticks=1)
+    assert b.open_positions["NVDA"]["remaining_shares"] == 100
+    c.fail = None
+    _flatten(c, b, monkeypatch, ticks=2)
+    assert not b.open_positions and not c.get_all_positions()
+    assert len(c.submitted) == 2
+
+
+@pytest.mark.parametrize("bracket", [True, False])
+def test_flatten_leaves_a_working_exit_alone(tmp_path, monkeypatch, bracket):
+    c = BracketClient()
+    b = (AlpacaBroker if bracket else LegacyBroker)(client=c, db_path=str(tmp_path / "exit.db"))
+    b.open_position(LONG, 0)
+    c.next_state = "new"
+    _flatten(c, b, monkeypatch, ticks=4)
+    exit_order = c.submitted[-1]
+    c.fill(exit_order, 40, 100, "partially_filled")
+    _flatten(c, b, monkeypatch, ticks=2)
+    assert len(c.submitted) == 2 and exit_order not in c.cancels
+    c.fill(exit_order, 100, 100)
+    _flatten(c, b, monkeypatch, ticks=1)
+    assert not b.open_positions and not c.get_all_positions()
+
+
+def test_accepted_entry_blocks_other_entries_until_it_fills(tmp_path):
+    c = BracketClient()
+    c.next_state = "accepted"
+    b = AlpacaBroker(client=c, db_path=str(tmp_path / "entry.db"))
+    b.open_position(LONG, 0)
+    assert not b.reconcile()
+    assert b.open_position({**LONG, "ticker": "MSFT"}, 0) is None
+    c.fill(c.submitted[0], 100, 100.5)
+    c.next_state = "filled"
+    assert b.reconcile(), b.blocked
+    assert b.open_position({**LONG, "ticker": "MSFT"}, 0)
+
+
+def test_flatten_keeps_protection_when_positions_become_unreadable(tmp_path, monkeypatch):
+    c, b = setup(tmp_path)
+    assert b.reconcile()  # exposure was confirmed before the outage
+    c.fail = "positions"
+    _flatten(c, b, monkeypatch, ticks=2)
+    assert not c.cancels
+    c.fail = None
+    _flatten(c, b, monkeypatch)
+    assert not b.open_positions and len(c.submitted) == 2
+
+
+def end_both_legs(c, b):
+    parent = c.submitted[0]
+    c.orders[parent + "-stop"].status = "canceled"
+    c.orders[parent + "-limit"].status = "expired"
+    b.reconcile()
+    return parent
+
+
+@pytest.mark.parametrize("reason,bar", [("stop", (99, 97)), ("target", (105, 101))])
+def test_bar_exits_at_market_once_both_legs_ended_without_a_fill(tmp_path, reason, bar):
+    from live.trader import LiveTrader
+
+    c, b = setup(tmp_path)
+    trader = LiveTrader(["NVDA"], b.db_path, broker=b)
+    end_both_legs(c, b)
+    high, low = bar
+    trader.process_batch(
+        {
+            "NVDA": {
+                "timestamp": "2026-10-28T18:00Z",
+                "open": 100,
+                "high": high,
+                "low": low,
+                "close": 100,
+                "volume": 1000,
+            }
+        }
+    )
+    assert len(c.submitted) == 2 and not b.has_open("NVDA")
+    with _connect(b.db_path) as conn:
+        assert conn.execute("SELECT exit_reason FROM trades").fetchone()[0] == reason
+
+
+@pytest.mark.parametrize("live_leg", ["-stop", "-limit"])
+def test_no_market_exit_while_one_leg_still_rests(tmp_path, live_leg):
+    c, b = setup(tmp_path)
+    parent = c.submitted[0]
+    ended = "-limit" if live_leg == "-stop" else "-stop"
+    c.orders[parent + ended].status = "canceled"
+    b.reconcile()
+    assert b.close_position("NVDA", 98, "LOSS", 1, exit_reason="stop") is None
+    assert len(c.submitted) == 1
+
+
+def test_no_market_exit_when_the_broker_does_not_hold_the_shares(tmp_path):
+    c, b = setup(tmp_path)
+    parent = c.submitted[0]
+    c.positions["NVDA"] = 0
+    end_both_legs(c, b)
+    assert b.close_position("NVDA", 98, "LOSS", 1, exit_reason="stop") is None
+    assert c.submitted == [parent]

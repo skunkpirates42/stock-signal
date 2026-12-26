@@ -1,3 +1,4 @@
+from datetime import datetime, timedelta, timezone
 from unittest.mock import Mock
 
 import pytest
@@ -124,3 +125,10 @@ def test_clock_failure_does_not_report_closed(monkeypatch):
     monkeypatch.setenv("ALPACA_SECRET_KEY", "offline")
     monkeypatch.setattr("dashboard.prices.requests.get", Mock(side_effect=requests.Timeout()))
     assert MarketStatus().get()["market_open"] is None
+
+
+@pytest.mark.parametrize("ahead,shown", [(3, True), (60, False)])
+def test_price_from_a_slightly_faster_clock_is_shown(monkeypatch, ahead, shown):
+    stamp = datetime.now(timezone.utc) + timedelta(seconds=ahead)
+    configure(monkeypatch, {"SPY": {"p": 100, "t": stamp.isoformat()}})
+    assert ("SPY" in PositionPrices().get(["SPY"])["prices"]) is shown

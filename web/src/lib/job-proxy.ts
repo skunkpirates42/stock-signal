@@ -6,6 +6,9 @@ import { logUpstreamError, logUpstreamStatus } from "@/lib/log";
 
 const MAX_BODY_BYTES = 4096;
 const MAX_REPLY_BYTES = 1024 * 1024;
+// Longer than the slowest answer: the job store waits 30 seconds for a locked database, after the
+// seconds that checking a large dataset takes. Shorter than RUN_REQUEST_TIMEOUT_MS in the browser.
+const MUTATION_TIMEOUT_MS = 40_000;
 const HEADERS = { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" };
 const FIELDS = [
   "strategy_id",
@@ -94,6 +97,13 @@ async function boundedReply(response: Response): Promise<unknown> {
   return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(body));
 }
 
+/** After a timeout, unlike a refused connection, the service may have done what was asked. */
+function upstreamFailure(exc: unknown, code: string, message: string): Response {
+  return exc instanceof Error && exc.name === "TimeoutError"
+    ? error(504, "demo_timeout", "The local demo service did not answer in time.")
+    : error(502, code, message);
+}
+
 async function upstreamPost(path: string, body: object): Promise<Response> {
   const upstreamPath = `/api/demo/v1${path}`;
   let response: Response;
@@ -104,22 +114,18 @@ async function upstreamPost(path: string, body: object): Promise<Response> {
       redirect: "manual",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(30000),
+      signal: AbortSignal.timeout(MUTATION_TIMEOUT_MS),
     });
   } catch (exc) {
     logUpstreamError(upstreamPath, exc);
-    return error(502, "demo_unavailable", "The local demo service is unavailable.");
+    return upstreamFailure(exc, "demo_unavailable", "The local demo service is unavailable.");
   }
   if (
     ![200, 202, 400, 404, 409, 411, 413, 415, 503].includes(response.status) ||
     !response.headers.get("content-type")?.startsWith("application/json")
   ) {
     logUpstreamStatus(upstreamPath, response.status);
-    return error(
-      502,
-      "demo_unavailable",
-      "The local demo service returned an unexpected response.",
-    );
+    return error(502, "demo_failed", "The local demo service returned an unexpected response.");
   }
   try {
     const payload = await boundedReply(response);
@@ -134,7 +140,11 @@ async function upstreamPost(path: string, body: object): Promise<Response> {
     return Response.json(payload, { status: response.status, headers });
   } catch (exc) {
     logUpstreamError(upstreamPath, exc);
-    return error(502, "demo_unavailable", "The local demo service returned an invalid response.");
+    return upstreamFailure(
+      exc,
+      "demo_failed",
+      "The local demo service returned an invalid response.",
+    );
   }
 }
 

@@ -11,6 +11,7 @@ deterministic template, so the pipeline always produces reasoning and runs fully
 
 import json
 import os
+import re
 
 import config
 
@@ -29,6 +30,7 @@ def signal_from_row(row) -> dict:
         "rr": row["rr"],
         "votes": parsed.get("votes", {}),
         "vote_tally": parsed.get("tally", {"bull": 0, "bear": 0, "neutral": 0}),
+        "invalid": parsed.get("invalid", []),
     }
 
 
@@ -37,6 +39,12 @@ def _template_reasoning(signal: dict) -> str:
     tally = signal["vote_tally"]
     votes = signal["votes"]
     direction = signal["direction"]
+
+    if signal.get("invalid"):
+        return (
+            f"{signal['ticker']}: no votes were cast because these indicators could not be "
+            f"computed: {', '.join(signal['invalid'])}. Standing aside."
+        )
 
     if direction == "WAIT":
         return (
@@ -60,23 +68,17 @@ def _template_reasoning(signal: dict) -> str:
 
 
 def _prompt_for(signal: dict) -> str:
-    facts = json.dumps(
-        {
-            k: signal.get(k)
-            for k in (
-                "ticker",
-                "direction",
-                "confidence",
-                "entry",
-                "stop",
-                "target",
-                "rr",
-                "votes",
-                "vote_tally",
-            )
-        }
-    )
-    if signal["direction"] == "WAIT":
+    keys = ["ticker", "direction", "confidence", "entry", "stop", "target", "rr"]
+    # Without valid inputs nobody voted; the stored tally is only a placeholder.
+    keys += ["invalid"] if signal.get("invalid") else ["votes", "vote_tally"]
+    facts = json.dumps({k: signal.get(k) for k in keys})
+    if signal.get("invalid"):
+        task = (
+            "Explain in at most two sentences that this rule-based engine stood aside "
+            "(WAIT) on this bar without voting, because the indicators listed under "
+            "'invalid' could not be computed."
+        )
+    elif signal["direction"] == "WAIT":
         task = (
             "Explain in at most two sentences why this rule-based engine stood aside "
             "(WAIT) on this bar, referencing which indicator votes disagreed."
@@ -97,6 +99,30 @@ def _prompt_for(signal: dict) -> str:
     )
 
 
+# Current Claude models think first, and that counts against max_tokens.
+ANTHROPIC_MAX_TOKENS = 4096
+
+
+def finished_text(message) -> str:
+    """Text of a completed Claude answer. A saved explanation is final, so refuse a partial one."""
+    if message.stop_reason != "end_turn":
+        raise ValueError("unfinished response: %s" % message.stop_reason)
+    text = "".join(b.text for b in message.content if b.type == "text").strip()
+    if not text:
+        raise ValueError("empty response")
+    return text
+
+
+def _groq_options(model: str) -> dict:
+    """Only reasoning models accept reasoning_effort, and each family has values of its own."""
+    if model.startswith("qwen/"):
+        # Without this, qwen3.6 emits its <think> scratchpad into content.
+        return {"max_tokens": 300, "reasoning_effort": "none"}
+    if model.startswith("openai/gpt-oss"):
+        return {"max_tokens": 1024, "reasoning_effort": "low"}  # cannot be switched off
+    return {"max_tokens": 300}
+
+
 def _anthropic_reasoning(signal: dict):
     from anthropic import Anthropic
 
@@ -106,34 +132,41 @@ def _anthropic_reasoning(signal: dict):
     client = Anthropic(timeout=10.0, max_retries=0)
     resp = client.messages.create(
         model=config.LLM_MODEL,
-        max_tokens=300,
+        max_tokens=ANTHROPIC_MAX_TOKENS,
         messages=[{"role": "user", "content": _prompt_for(signal)}],
     )
-    text = "".join(b.text for b in resp.content if b.type == "text").strip()
-    if not text:
-        raise ValueError("empty response")
-    return text, "anthropic:%s" % config.LLM_MODEL
+    return finished_text(resp), "anthropic:%s" % config.LLM_MODEL
 
 
 def _groq_reasoning(signal: dict):
     from openai import OpenAI
 
+    # Given a blank key, the SDK asks for OPENAI_API_KEY, which would not help here.
+    api_key = os.environ.get("GROQ_API_KEY")
+    if not api_key:
+        raise ValueError("GROQ_API_KEY is not set")
+
     # See _anthropic_reasoning: this also runs inside the live bar handler and must not
     # stall the event loop, so keep the timeout short and skip retries.
     client = OpenAI(
-        api_key=os.environ["GROQ_API_KEY"],
+        api_key=api_key,
         base_url=config.GROQ_BASE_URL,
         timeout=10.0,
         max_retries=0,
     )
     resp = client.chat.completions.create(
         model=config.GROQ_MODEL,
-        max_tokens=300,
         messages=[{"role": "user", "content": _prompt_for(signal)}],
-        # qwen3.6 is a reasoning model; without this it emits <think> scratchpad into content
-        reasoning_effort="none",
+        **_groq_options(config.GROQ_MODEL),
     )
-    text = (resp.choices[0].message.content or "").strip()
+    if resp.choices[0].finish_reason != "stop":
+        raise ValueError("unfinished response: %s" % resp.choices[0].finish_reason)
+    # Other reasoning models may put their scratchpad in front of the answer.
+    text = re.sub(
+        r"^\s*<think>.*?</think>", "", resp.choices[0].message.content or "", flags=re.S
+    ).strip()
+    if text.startswith("<think>"):
+        raise ValueError("unfinished response: no answer after the scratchpad")
     if not text:
         raise ValueError("empty response")
     return text, "groq:%s" % config.GROQ_MODEL

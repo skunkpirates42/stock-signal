@@ -12,7 +12,7 @@ export default function ExitFills({ fills }: { fills: PositionState["exit_fills"
       {fills.map((fill) => (
         <p key={fill.id}>
           {fill.ticker} · {fill.reason ?? "exit"} · {fill.state} · {fill.filled_qty} shares at{" "}
-          {formatPrice(fill.fill_price)} · recorded {formatTimestamp(fill.updated_at)}
+          {formatPrice(fill.fill_price)} · last fill {formatTimestamp(fill.filled_at)}
         </p>
       ))}
     </section>

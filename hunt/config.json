@@ -1,0 +1,18 @@
+{
+  "repo": "skunkpirates42/stock-signal",
+  "default_branch": "main",
+  "base_commit": "417b794a8972c57d3cef1a189f5b9aa99a74e2e9",
+  "hunt_branch": "bug-hunt",
+  "stop_at": "2027-01-04T00:00:00Z",
+  "finish_minutes": 90,
+  "hunting_model": "opus",
+  "five_hour_target": 90,
+  "weekly_target": 90,
+  "max_sessions": 4,
+  "start_sessions": 2,
+  "no_five_hour_limit": false,
+  "no_weekly_limit": false,
+  "setup_command": "sh hunt/setup.sh",
+  "test_command": "sh hunt/test.sh",
+  "draft_pr": true
+}

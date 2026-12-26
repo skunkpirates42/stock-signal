@@ -132,6 +132,7 @@
 const $ = s => document.querySelector(s);
 const fmt = (n,d=2) => (n===null||n===undefined) ? "—" : Number(n).toFixed(d);
 const pct = n => (n===null||n===undefined) ? "—" : (n*100).toFixed(1)+"%";
+const known = (count, n) => count ? n : null;   // an average over no trades is not zero
 const sign = n => n>0 ? "pos" : n<0 ? "neg" : "";
 const cls = v => `<span class="badge ${v}">${v}</span>`;
 
@@ -165,16 +166,20 @@ function rows(sel, data, render) {
 }
 
 /* ---- Alerts (TradingView-style: engine signals surfaced as UI + browser notifications) ---- */
-const AK = "pt_alert_settings", SK = "pt_alert_seen";
+// The key names the feed: a list made with a shorter feed would announce old signals as new.
+const AK = "pt_alert_settings", SK = "pt_alert_seen_2";
 let settings = Object.assign(
   { minConf:0.6, signal:true, open:true, close:true, sound:true, notify:false },
   JSON.parse(localStorage.getItem(AK) || "{}"));
+let firstVisit = localStorage.getItem(SK) === null;
 let seen = new Set(JSON.parse(localStorage.getItem(SK) || "[]"));
 let dismissed = new Set();   // in-memory "Clear" — hides current feed until new alerts arrive
 let allAlerts = [];
 
 const saveSettings = () => localStorage.setItem(AK, JSON.stringify(settings));
-const saveSeen = () => localStorage.setItem(SK, JSON.stringify([...seen].slice(-800)));
+// More than the feed holds, or its newest alerts would be announced again on the next visit.
+const SEEN_KEPT = 4000, MAX_ANNOUNCED = 80;  // of each kind
+const saveSeen = () => localStorage.setItem(SK, JSON.stringify([...seen].slice(-SEEN_KEPT)));
 
 function passes(a) {
   if (a.kind === "signal" && !settings.signal) return false;
@@ -212,14 +217,17 @@ function fireNotification(a) {
 
 function processAlerts(list) {
   allAlerts = list;
-  const firstSeed = seen.size === 0;            // don't spam the whole backlog on first ever load
   const fresh = list.filter(a => !seen.has(a.key));
-  // API is newest-first; notify oldest→newest so the latest ends up most recent.
-  fresh.slice().reverse().forEach(a => {
-    if (!firstSeed && passes(a)) fireNotification(a);
-    seen.add(a.key);
-  });
-  saveSeen();
+  // API is newest-first; notify oldest→newest so the latest ends up most recent. Don't spam the
+  // whole backlog on first ever load, nor everything missed in weeks away.
+  const count = {};
+  const announced = fresh.filter(a =>
+    passes(a) && (count[a.kind] = (count[a.kind] || 0) + 1) <= MAX_ANNOUNCED);
+  if (!firstVisit) announced.reverse().forEach(fireNotification);
+  // Only the last keys are stored, so the ones still in the feed go to the end.
+  list.forEach(a => { seen.delete(a.key); seen.add(a.key); });
+  firstVisit = false;
+  if (seen.size) saveSeen();     // a visit without any alert leaves the next one a first visit
   renderAlerts();
 }
 
@@ -281,12 +289,12 @@ async function refresh() {
 
     $("#cards").innerHTML = [
       card("Closed trades", m.n_closed + (m.n_open?` <span class="muted" style="font-size:13px">(${m.n_open} open)</span>`:"")),
-      card("Win rate", pct(m.win_rate)),
-      card("Expectancy / trade", fmt(m.expectancy), sign(m.expectancy)),
-      card("Profit factor", m.profit_factor===null?"∞":fmt(m.profit_factor,2)),
+      card("Win rate", pct(known(m.n_closed, m.win_rate))),
+      card("Expectancy / trade", fmt(known(m.n_closed, m.expectancy)), sign(m.expectancy)),
+      card("Profit factor", m.n_wins && !m.n_losses?"∞":fmt(m.profit_factor,2)),
       card("Total P&L", fmt(m.total_pnl), sign(m.total_pnl)),
       card("Max drawdown", fmt(m.max_drawdown)+` <span class="muted" style="font-size:13px">(${pct(m.max_drawdown_pct)})</span>`),
-      card("Avg win / loss", `${fmt(m.avg_win)} / ${fmt(m.avg_loss)}`),
+      card("Avg win / loss", `${fmt(known(m.n_wins, m.avg_win))} / ${fmt(known(m.n_losses, m.avg_loss))}`),
       card("Ending capital", fmt(m.ending_capital,0), sign(m.ending_capital-m.starting_capital)),
     ].join("");
 
@@ -301,7 +309,7 @@ async function refresh() {
       <td class="${sign(b.pnl)}">${fmt(b.pnl)}</td></tr>`);
 
     rows("#open", open, p=>`<tr><td>${p.ticker}</td><td>${cls(p.direction)}</td>
-      <td>${fmt(p.entry)}</td><td>${fmt(p.stop)}</td><td>${fmt(p.target)}</td><td>${p.shares}</td></tr>`);
+      <td>${fmt(p.entry)}</td><td>${fmt(p.stop)}</td><td>${fmt(p.target)}</td><td>${p.remaining_shares ?? p.shares}</td></tr>`);
 
     rows("#trades", trades, t=>`<tr><td>${t.id}</td><td>${t.ticker}</td><td>${cls(t.direction)}</td>
       <td>${fmt(t.entry)}</td><td>${t.exit_price==null?"—":fmt(t.exit_price)}</td>

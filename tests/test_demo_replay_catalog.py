@@ -203,6 +203,19 @@ def test_retained_strategy_configuration_reproduces_strategy_version():
     assert strategy_version_for(changed) != built.normalized_run["strategy_version"]["value"]
 
 
+def test_code_that_git_could_not_read_is_not_shown_as_a_clean_tree(tmp_path, monkeypatch):
+    # For example a copy downloaded as a ZIP, or a computer without git.
+    monkeypatch.setenv("PATH", str(tmp_path))
+    run = build_replay_request(fixture_request()).normalized_run
+    contract.validate(contract.envelope(run))
+    assert run["code"]["source_sha256"]["availability"] == "available"
+    for unread in ("revision", "working_diff_sha256"):
+        assert (run["code"][unread]["availability"], run["code"][unread]["value"]) == (
+            "unavailable",
+            None,
+        )
+
+
 def test_window_without_enough_warmup_is_rejected(monkeypatch):
     monkeypatch.setattr(config, "WARMUP_BARS", TRADER_WINDOW_BARS)
     with pytest.raises(ReplayRequestRejected) as rejected:

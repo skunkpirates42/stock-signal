@@ -1,9 +1,10 @@
 import ServerDataRefresh from "@/components/ServerDataRefresh";
-import { getMetrics } from "@/lib/api";
+import { getMetrics, getPortfolios } from "@/lib/api";
 import { formatCurrency, formatPercent, formatPrice, formatRatio, toneForSign } from "@/lib/format";
 import { METRIC_DEFINITIONS } from "@/lib/metricDefinitions";
 import { observedOrNull } from "@/lib/metrics";
 import ProvenanceBand from "@/components/ProvenanceBand";
+import FiguresBasis from "@/components/FiguresBasis";
 import HeroStat from "@/components/HeroStat";
 import StatTile from "@/components/StatTile";
 import WinLossCard from "@/components/WinLossCard";
@@ -13,23 +14,31 @@ import BreakdownTable from "@/components/BreakdownTable";
 import EquityCurve from "@/components/EquityCurve";
 import DateRangeFilter from "@/components/DateRangeFilter";
 import { closedDateRange } from "@/lib/dateRange";
+import { portfolioFilter, selectPortfolio } from "@/lib/portfolio";
 import Page from "@/components/Page";
 
 export default async function OverviewPage({
   searchParams,
 }: {
-  searchParams: Promise<{ source?: string; from?: string; to?: string }>;
+  searchParams: Promise<{ source?: string; from?: string; to?: string; account?: string }>;
 }) {
-  const { source, from, to } = await searchParams;
-  const scope = source === "all" ? undefined : "live";
-  const bandSource = scope === undefined ? "all" : "live";
+  const { source, from, to, account } = await searchParams;
+  const view = source === "all" ? "all" : "live";
   const range = closedDateRange({ from, to });
 
+  const portfolios = await getPortfolios(view === "all" ? undefined : "live");
+  const portfolio = selectPortfolio(portfolios, account, view);
+  const chosen = portfolio && portfolioFilter(portfolio);
+  const scope = chosen ? chosen.source : view === "all" ? undefined : "live";
+  // An account's trades have one source, so its view is live or it is not.
+  const bandSource = scope === "live" ? "live" : "all";
+  const filter = { ...range, ...(chosen && { backend: chosen.backend, account: chosen.account }) };
+
   const [metrics, liveMetrics] = await Promise.all([
-    getMetrics(scope, range),
-    bandSource === "live" ? Promise.resolve(null) : getMetrics("live", range),
+    getMetrics(scope, filter),
+    scope === undefined ? getMetrics("live", range) : null,
   ]);
-  const nLiveClosed = liveMetrics === null ? metrics.n_closed : liveMetrics.n_closed;
+  const nLiveClosed = liveMetrics?.n_closed ?? (scope === "live" ? metrics.n_closed : 0);
   const winRate = observedOrNull(metrics.n_closed, metrics.win_rate);
   const expectancy = observedOrNull(metrics.n_closed, metrics.expectancy);
   const closedTradePnl = observedOrNull(metrics.n_closed, metrics.total_pnl);
@@ -50,11 +59,16 @@ export default async function OverviewPage({
           </>
         }
       >
-        {metrics.metric_basis && <p className="note">P&amp;L is {metrics.metric_basis}.</p>}
-        <ProvenanceBand source={bandSource} nClosed={metrics.n_closed} nLiveClosed={nLiveClosed} />
+        <FiguresBasis metrics={metrics} portfolios={portfolio ? [portfolio] : portfolios} />
+        <ProvenanceBand
+          source={bandSource}
+          nClosed={metrics.n_closed}
+          nLiveClosed={nLiveClosed}
+          range={range}
+        />
       </HeroStat>
 
-      <DateRangeFilter range={range} scope={bandSource} />
+      <DateRangeFilter range={range} scope={view} portfolios={portfolios} portfolio={portfolio} />
       <div className="grid-8-4">
         <EquityCurve points={metrics.equity} />
         <WinLossCard

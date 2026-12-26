@@ -3,11 +3,18 @@
 import researchStyles from "@/styles/research.module.css";
 import runsStyles from "@/styles/runs.module.css";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import type { ReplayCatalog } from "@/lib/jobs/contracts";
 import { queueReplayRun } from "@/lib/runRequests";
 import Button from "@/components/Button";
+
+// Not crypto.randomUUID: browsers offer it only on localhost and https, and the form must still
+// send its request elsewhere to be told that runs need a localhost address.
+function newIdempotencyKey(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
 
 export default function RunForm({ catalog }: { catalog: ReplayCatalog }) {
   const router = useRouter();
@@ -19,6 +26,34 @@ export default function RunForm({ catalog }: { catalog: ReplayCatalog }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const key = useRef<string | null>(null);
+  const formOpen = useRef(false);
+  const datasetSelect = useRef<HTMLSelectElement>(null);
+  const windowSelect = useRef<HTMLSelectElement>(null);
+  const costSelect = useRef<HTMLSelectElement>(null);
+
+  // A browser restoring the page, or a quick user, can change the lists before React listens.
+  // React keeps what they show, so take it over; otherwise another replay than shown is queued.
+  useEffect(() => {
+    const shown = datasets.find((item) => item.id === datasetSelect.current?.value);
+    if (!shown) return;
+    const shownWindow = windowSelect.current?.value;
+    const shownCost = costSelect.current?.value;
+    setDatasetId(shown.id);
+    setWindowId(
+      (shown.windows.find((item) => item.id === shownWindow) ?? shown.windows[0])?.id ?? "",
+    );
+    setCostId(
+      shown.cost_profile_ids.find((id) => id === shownCost) ?? shown.cost_profile_ids[0] ?? "",
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only the first render can differ
+  }, []);
+
+  useEffect(() => {
+    formOpen.current = true;
+    return () => {
+      formOpen.current = false;
+    };
+  }, []);
 
   function resetKey() {
     key.current = null;
@@ -30,7 +65,7 @@ export default function RunForm({ catalog }: { catalog: ReplayCatalog }) {
     if (busy || !dataset || !windowId || !costId) return;
     setBusy(true);
     setError("");
-    key.current ??= crypto.randomUUID();
+    key.current ??= newIdempotencyKey();
     const outcome = await queueReplayRun({
       strategy_id: catalog.strategy.id,
       dataset_id: datasetId,
@@ -38,6 +73,9 @@ export default function RunForm({ catalog }: { catalog: ReplayCatalog }) {
       cost_profile_id: costId,
       idempotency_key: key.current,
     });
+    // Checking a large dataset takes seconds. A user who went on to another page meanwhile must not
+    // be pulled away from it; the run is in the history.
+    if (!formOpen.current) return;
     setBusy(false);
     if (outcome.ok) {
       router.push(`/runs/${encodeURIComponent(outcome.runId)}`);
@@ -48,7 +86,7 @@ export default function RunForm({ catalog }: { catalog: ReplayCatalog }) {
   }
 
   return (
-    <form className={`card ${runsStyles["run-form"]}`} onSubmit={submit}>
+    <form className={`card ${runsStyles["run-form"]}`} autoComplete="off" onSubmit={submit}>
       <h2>Approved historical replay</h2>
       <p className="card-note">
         The strategy is fixed. Choices below come from the local approved catalog. A worker must be
@@ -63,6 +101,7 @@ export default function RunForm({ catalog }: { catalog: ReplayCatalog }) {
           <label htmlFor="dataset">Dataset</label>
           <select
             id="dataset"
+            ref={datasetSelect}
             value={datasetId}
             disabled={!datasets.length || busy}
             onChange={(event) => {
@@ -84,6 +123,7 @@ export default function RunForm({ catalog }: { catalog: ReplayCatalog }) {
           <label htmlFor="window">Window</label>
           <select
             id="window"
+            ref={windowSelect}
             value={windowId}
             disabled={!dataset || busy}
             onChange={(event) => {
@@ -102,6 +142,7 @@ export default function RunForm({ catalog }: { catalog: ReplayCatalog }) {
           <label htmlFor="cost">Cost scenario</label>
           <select
             id="cost"
+            ref={costSelect}
             value={costId}
             disabled={!dataset || busy}
             onChange={(event) => {

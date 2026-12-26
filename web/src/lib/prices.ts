@@ -19,9 +19,12 @@ export interface PositionPrices {
   prices: Record<string, PriceMark>;
 }
 
+// The exchange stamps trades, so a computer clock that runs slow sees them in the future.
+const CLOCK_TOLERANCE_MS = 5000;
+
 export function priceIsStale(mark: PriceMark, now: Date): boolean {
   const age = now.getTime() - Date.parse(mark.timestamp);
-  return !Number.isFinite(age) || age < 0 || age > 60_000;
+  return !Number.isFinite(age) || age < -CLOCK_TOLERANCE_MS || age > 60_000;
 }
 
 export function markedPosition(trade: Trade, price: number) {

@@ -8,18 +8,30 @@ numbers match report.py exactly.
 Run:  python3 run_dashboard.py   (then open http://127.0.0.1:8000)
 """
 
+import functools
+import logging
 import os
 import sqlite3
-from datetime import date
+import threading
+from contextlib import closing
+from datetime import date, datetime, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from flask import Flask, Response, abort, jsonify, render_template, request
 
 import config
-from alerts.feed import build_alert_events
-from analytics.metrics import compute_metrics, equity_curve, load_closed_trades
+from alerts.feed import ACTIONABLE, build_alert_events
+from analytics.metrics import (
+    CLOSED,
+    compute_metrics,
+    equity_curve,
+    load_closed_trades,
+    load_portfolios,
+)
 from dashboard.position_state import position_state
 from dashboard.prices import MarketStatus, PositionPrices
+from dashboard.replay_runs import ReplayRuns
 from dashboard.signal_search import SignalSearch, search_signals
 from db.logger import _connect, init_db, load_open_positions, scope_sql
 from demo.jobs import IdempotencyConflict, InvalidPageRequest, JobStore
@@ -31,8 +43,19 @@ from demo.read_service import (
 )
 from demo.replay_catalog import ReplayRequestRejected, replay_catalog
 from signals.llm_synthesis import signal_from_row, synthesize
+from trades.alpaca_broker import TERMINAL_ORDER_STATES
+
+logger = logging.getLogger(__name__)
 
 MAX_RUN_REQUEST_BYTES = 4096
+ALERTS_PER_KIND = 80
+
+
+def _market_day_start() -> str:
+    midnight = datetime.now(ZoneInfo("America/New_York")).replace(
+        hour=0, minute=0, second=0, microsecond=0
+    )
+    return midnight.astimezone(timezone.utc).isoformat()
 
 
 def create_app(
@@ -59,10 +82,23 @@ def create_app(
     )
     init_db(app.config["DB_PATH"])
     demo = DemoReadService(app.config["DEMO_DB_PATH"], owner_id=app.config["DEMO_OWNER_ID"])
-    jobs = JobStore(app.config["DEMO_JOB_DB_PATH"])
+
+    @functools.cache  # an error is not kept, so the next request tries again
+    def jobs() -> JobStore:
+        return JobStore(app.config["DEMO_JOB_DB_PATH"])
+
+    try:
+        jobs()
+    except sqlite3.OperationalError as exc:
+        # A full disk, for example. Only the replay pages need this store; the positions must stay
+        # visible, and start-live.sh stops the engine when the dashboard does not start.
+        logger.error("Job database unavailable, replay runs cannot be shown: %s", exc)
 
     prices = PositionPrices()
     market = MarketStatus()
+    unsaved_explanations: dict[int, dict] = {}
+    explaining: dict[int, threading.Lock] = {}
+    failed_explanations: dict[int, dict] = {}
 
     @app.route("/api/market-status")
     def api_market_status():
@@ -80,7 +116,20 @@ def create_app(
     def _db():
         return app.config["DB_PATH"]
 
-    def _recent(table: str, limit: int = 50, source: str = None):
+    def _replay_runs():
+        with _connect(_db()) as conn:
+            return ReplayRuns(conn)
+
+    def _recent(
+        table: str,
+        limit: int = 50,
+        source: str = None,
+        *,
+        only: str = None,
+        newest: str = "id",
+        per: str = None,
+    ):
+        """The newest rows, or with `per` the newest rows for each value of that column."""
         conn = sqlite3.connect(_db())
         conn.row_factory = sqlite3.Row
         sql = "SELECT * FROM %s" % table
@@ -92,9 +141,17 @@ def create_app(
             )
             clauses += more
             params += values
-        if clauses:
-            sql += " WHERE " + " AND ".join(clauses)
-        sql += " ORDER BY id DESC LIMIT ?"
+        if only:
+            clauses.append(only)
+        where = " WHERE " + " AND ".join(clauses) if clauses else ""
+        if per:
+            rank = f"ROW_NUMBER() OVER (PARTITION BY {per} ORDER BY {newest} DESC)"
+            sql += (
+                f" WHERE id IN (SELECT id FROM (SELECT id, {rank} AS rank FROM {table}{where})"
+                f" WHERE rank <= ?) ORDER BY {newest} DESC"
+            )
+        else:
+            sql += f"{where} ORDER BY {newest} DESC LIMIT ?"
         params.append(limit)
         try:
             rows = conn.execute(sql, params).fetchall()
@@ -131,17 +188,45 @@ def create_app(
 
     @app.route("/api/metrics")
     def api_metrics():
-        trades = load_closed_trades(
-            _db(),
-            source=request.args.get("source"),
-            backend=request.args.get("backend"),
-            account=request.args.get("account"),
-            closed_from=_date_param("from"),
-            closed_to=_date_param("to"),
+        scope = {name: request.args.get(name) for name in ("source", "backend", "account")}
+        closed_from = _date_param("from")
+        closed_to = _date_param("to")
+        runs = _replay_runs()
+        trades = runs.only_shown(
+            load_closed_trades(_db(), **scope, closed_from=closed_from, closed_to=closed_to)
         )
-        m = compute_metrics(trades)
-        m["equity"] = equity_curve(trades)
+        # Equity at the start of a window: the base capital plus the P&L closed before it.
+        start = config.STARTING_CAPITAL
+        if closed_from:
+            earlier = runs.only_shown(load_closed_trades(_db(), **scope))
+            # A trade without a close time is in every window, so it is not earlier than one.
+            start += sum(
+                t["pnl"]
+                for t in earlier
+                if t["outcome"] in CLOSED
+                and (closed_at := t["exit_at"] or t["closed_at"])
+                and closed_at[:10] < closed_from
+            )
+            start = round(start, 2)
+        m = compute_metrics(trades, start)
+        m["equity"] = equity_curve(trades, start)
         return jsonify(m)
+
+    @app.route("/api/portfolios")
+    def api_portfolios():
+        portfolios = load_portfolios(_db(), request.args.get("source"))
+        # Read after the portfolios, so that it knows every replay account among them.
+        runs = _replay_runs()
+        replays = runs.only_shown(load_closed_trades(_db(), source="backtest"))
+        for portfolio in portfolios:
+            if portfolio["source"] == "backtest":
+                portfolio["n_closed"] = sum(
+                    t["outcome"] in CLOSED
+                    and (t["backend"], t["account"]) == (portfolio["backend"], portfolio["account"])
+                    for t in replays
+                )
+                portfolio["replay"] = runs.describe(portfolio["backend"], portfolio["account"])
+        return jsonify(sorted(portfolios, key=lambda p: p["n_closed"] == 0))
 
     @app.route("/api/trades")
     def api_trades():
@@ -167,14 +252,13 @@ def create_app(
 
     @app.route("/api/open")
     def api_open():
-        return jsonify(
-            load_open_positions(
-                _db(),
-                source=request.args.get("source", "live"),
-                backend=request.args.get("backend"),
-                account=request.args.get("account"),
-            )
+        positions = load_open_positions(
+            _db(),
+            source=request.args.get("source", "live"),
+            backend=request.args.get("backend"),
+            account=request.args.get("account"),
         )
+        return jsonify(_replay_runs().only_shown(positions))
 
     @app.route("/api/position-state")
     def api_position_state():
@@ -188,6 +272,22 @@ def create_app(
 
     @app.route("/api/signals/<int:signal_id>/explain", methods=["POST"])
     def api_explain(signal_id):
+        # A second request, from another tab or a reopened row, waits for the answer of the first
+        # and finds it saved. Otherwise both would pay. It also shares a failure: one provider
+        # timeout after another would keep the server threads from every other page.
+        lock = explaining.setdefault(signal_id, threading.Lock())
+        waited = not lock.acquire(blocking=False)
+        if waited:
+            lock.acquire()
+        try:
+            if waited and signal_id in failed_explanations:
+                return jsonify(failed_explanations[signal_id])
+            failed_explanations.pop(signal_id, None)
+            return _explain(signal_id)
+        finally:
+            lock.release()
+
+    def _explain(signal_id):
         # The live loop stores free template text for every signal; a real LLM call happens
         # only here, when someone actually asks to read one. Already-synthesized rows are
         # returned as-is so a second request costs nothing.
@@ -213,38 +313,50 @@ def create_app(
                 }
             )
 
-        result = synthesize(signal_from_row(row))
+        result = unsaved_explanations.get(signal_id) or synthesize(signal_from_row(row))
         source = result["synthesis_source"]
         # A fallback means the provider failed and the text is just the template the row
         # already has. Don't persist that — leave the row retryable on the next request.
         if not source.startswith("template"):
-            conn = sqlite3.connect(_db())
-            conn.execute(
-                "UPDATE signals SET reasoning = ?, synthesis_source = ? WHERE id = ?",
-                (result["reasoning"], source, signal_id),
-            )
-            conn.commit()
-            conn.close()
+            try:
+                with closing(sqlite3.connect(_db())) as conn, conn:
+                    conn.execute(
+                        "UPDATE signals SET reasoning = ?, synthesis_source = ? WHERE id = ?",
+                        (result["reasoning"], source, signal_id),
+                    )
+                unsaved_explanations.pop(signal_id, None)
+            except sqlite3.OperationalError:
+                # Another process is writing. The call is already paid: show its text, and keep
+                # it so that the next request can save it without paying again.
+                unsaved_explanations[signal_id] = result
 
-        return jsonify(
-            {
-                "id": signal_id,
-                "reasoning": result["reasoning"],
-                "synthesis_source": source,
-                "cached": False,
-            }
-        )
+        answer = {
+            "id": signal_id,
+            "reasoning": result["reasoning"],
+            "synthesis_source": source,
+            "cached": False,
+        }
+        if source.startswith("template"):
+            failed_explanations[signal_id] = answer
+        return jsonify(answer)
 
     @app.route("/api/alerts")
     def api_alerts():
         # Unified, newest-first stream of alert-worthy events (actionable signals + trade
-        # opens/closes). Filtering is done client-side so the UI controls stay responsive.
-        events = build_alert_events(
-            _recent("signals", 200, request.args.get("source", "live")),
-            _recent("trades", 200, request.args.get("source", "live")),
-            limit=80,
-        )
-        return jsonify(events)
+        # opens/closes). The page filters by kind and by confidence, so every kind has a limit of
+        # its own, signals have one for each of the few confidence values that the votes can give,
+        # and rows that raise no alert are left out before the limit.
+        source = request.args.get("source", "live")
+        actionable = "direction IN ({})".format(",".join(f"'{d}'" for d in ACTIONABLE))
+        signals = _recent("signals", ALERTS_PER_KIND, source, only=actionable, per="confidence")
+        trades = _recent("trades", ALERTS_PER_KIND, source)
+        trades += _recent("trades", ALERTS_PER_KIND, source, newest="closed_at")
+        trades = {t["id"]: t for t in trades}.values()
+        events = build_alert_events(signals, trades, limit=len(signals) + 2 * len(trades))
+        kept = [e for e in events if e["kind"] == "signal"]
+        for kind in ("open", "close"):
+            kept += [e for e in events if e["kind"] == kind][:ALERTS_PER_KIND]
+        return jsonify(sorted(kept, key=lambda e: e["order_ts"], reverse=True))
 
     @app.route("/api/status")
     def api_status():
@@ -253,17 +365,35 @@ def create_app(
                 dict(r)
                 for r in conn.execute("SELECT * FROM runtime_status WHERE scope LIKE 'live:%'")
             ]
+            terminal = sorted(TERMINAL_ORDER_STATES)
             orders = [
                 dict(r)
                 for r in conn.execute(
                     "SELECT id,ticker,purpose,state,requested_qty,filled_qty,last_error,account "
-                    "FROM orders WHERE state NOT IN ('filled','canceled','rejected','expired','done_for_day','suspended')"
+                    f"FROM orders WHERE state NOT IN ({','.join('?' for _ in terminal)})",
+                    terminal,
+                )
+            ]
+            # A refused order is finished, so it is not unresolved, but without it an account
+            # that refuses every entry looks healthy. MAX() picks the row SQLite returns.
+            refused = [
+                dict(r)
+                for r in conn.execute(
+                    "SELECT id,ticker,purpose,state,requested_qty,filled_qty,last_error,account,"
+                    "json_extract(payload_json,'$.exit_reason') AS exit_reason,"
+                    "MAX(updated_at) AS updated_at,COUNT(*) AS times "
+                    "FROM orders WHERE state='rejected' AND updated_at>=? "
+                    "GROUP BY account,ticker,purpose,json_extract(payload_json,'$.exit_reason') "
+                    "ORDER BY updated_at DESC",
+                    (_market_day_start(),),
                 )
             ]
             latest = conn.execute(
                 "SELECT MAX(bar_timestamp) FROM signals WHERE source='live'"
             ).fetchone()[0]
-        return jsonify(runtime=runtime, unresolved_orders=orders, latest_bar=latest)
+        return jsonify(
+            runtime=runtime, unresolved_orders=orders, refused_orders=refused, latest_bar=latest
+        )
 
     def _demo_json(operation):
         try:
@@ -366,7 +496,7 @@ def create_app(
         if body is None:
             return _demo_error(400, "invalid_request", "Run request body is not valid JSON.")
         try:
-            job_id, _ = jobs.submit(app.config["DEMO_OWNER_ID"], body)
+            job_id, _ = jobs().submit(app.config["DEMO_OWNER_ID"], body)
         except ReplayRequestRejected as exc:
             return _demo_error(400, exc.code, str(exc))
         except IdempotencyConflict as exc:
@@ -375,7 +505,7 @@ def create_app(
             if not _is_lock_timeout(exc):
                 raise
             return _demo_error(503, "job_store_busy", "The job store is busy; try again.")
-        response = _demo_run_json(lambda: jobs.job_detail(app.config["DEMO_OWNER_ID"], job_id))
+        response = _demo_run_json(lambda: jobs().job_detail(app.config["DEMO_OWNER_ID"], job_id))
         if response.status_code == 200:
             response.status_code = 202
             response.headers["Location"] = "/api/demo/v1/runs/" + job_id
@@ -384,7 +514,7 @@ def create_app(
     @app.route("/api/demo/v1/runs")
     def api_demo_runs():
         return _demo_run_json(
-            lambda: jobs.list_jobs(
+            lambda: jobs().list_jobs(
                 app.config["DEMO_OWNER_ID"],
                 limit=request.args.get("limit"),
                 cursor=request.args.get("cursor"),
@@ -393,12 +523,12 @@ def create_app(
 
     @app.route("/api/demo/v1/runs/<run_id>")
     def api_demo_run(run_id):
-        return _demo_run_json(lambda: jobs.job_detail(app.config["DEMO_OWNER_ID"], run_id))
+        return _demo_run_json(lambda: jobs().job_detail(app.config["DEMO_OWNER_ID"], run_id))
 
     @app.route("/api/demo/v1/runs/<run_id>/artifacts/<artifact_id>")
     def api_demo_run_artifact(run_id, artifact_id):
         try:
-            artifact = jobs.artifact_content(app.config["DEMO_OWNER_ID"], run_id, artifact_id)
+            artifact = jobs().artifact_content(app.config["DEMO_OWNER_ID"], run_id, artifact_id)
         except DemoNotFound:
             return _demo_error(404, "not_found", "No artifact with this ID for this run.")
         except DemoContentTooLarge:
@@ -421,7 +551,7 @@ def create_app(
             return _demo_error(
                 415, "unsupported_media_type", "Cancel requests must be application/json."
             )
-        return _demo_run_json(lambda: jobs.request_cancel(app.config["DEMO_OWNER_ID"], run_id))
+        return _demo_run_json(lambda: jobs().request_cancel(app.config["DEMO_OWNER_ID"], run_id))
 
     return app
 

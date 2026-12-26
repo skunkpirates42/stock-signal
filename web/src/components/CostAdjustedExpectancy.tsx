@@ -48,7 +48,7 @@ export default function CostAdjustedExpectancy({
       </div>
       <p className="cost-adjusted-crossing">
         {recordedExpectancy === null
-          ? "No closed trades yet, so there is no expectancy to adjust."
+          ? "No closed trades in this view, so there is no expectancy to adjust."
           : breakEven > 0
             ? `Net expectancy reaches zero at ${formatPrice(breakEven)} of cost per trade. Above that, the edge is gone.`
             : "Recorded expectancy is already at or below zero, so no cost level makes this profitable."}

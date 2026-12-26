@@ -11,7 +11,7 @@ describe("CostAdjustedExpectancy", () => {
     const html = render(null);
     expect(html).not.toContain("$0.00");
     expect(html).not.toContain("-$2.00");
-    expect(html).toContain("No closed trades yet");
+    expect(html).toContain("No closed trades in this view");
   });
 
   it("subtracts the extra cost from a recorded expectancy", () => {

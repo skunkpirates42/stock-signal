@@ -151,6 +151,45 @@ describe("account-position view", () => {
     expect(derive(state).selectedAccount).toBe("paper-b");
   });
 
+  it("opens on an account with positions when no worker of any account was seen", () => {
+    const state = positionState();
+    state.accounts = state.accounts.map((seen) => ({ ...seen, heartbeat_at: null }));
+    state.accounts[0].journal_positions = {}; // a mapped account with closed trades only
+    expect(derive(state).selectedAccount).toBe("paper-b");
+  });
+
+  it("opens on the account whose worker runs now, not on a replaced one", () => {
+    const state = positionState();
+    state.accounts[0] = {
+      ...state.accounts[0],
+      heartbeat_at: "2026-10-20T19:00:00Z",
+      observed_at: "2026-10-20T19:00:00Z",
+    };
+    expect(derive(state).selectedAccount).toBe("paper-b");
+    expect(derive(state).positions.map((position) => position.id)).toContain(2);
+    expect(derive(state, "paper-a").selectedAccount).toBe("paper-a");
+    state.accounts[0].heartbeat_at = null;
+    expect(derive(state).selectedAccount).toBe("paper-b");
+  });
+
+  it("does not switch between two running workers as their heartbeats alternate", () => {
+    const state = positionState();
+    state.accounts[0].heartbeat_at = "2026-10-29T13:59:55Z";
+    expect(derive(state).selectedAccount).toBe("paper-a");
+    state.accounts[0].heartbeat_at = "2026-10-29T13:59:30Z";
+    expect(derive(state).selectedAccount).toBe("paper-a");
+    state.accounts[0].heartbeat_at = "2026-10-29T13:59:29Z";
+    expect(derive(state).selectedAccount).toBe("paper-b");
+  });
+
+  it("leaves an account at once when its worker was stopped and another one runs", () => {
+    const state = positionState();
+    state.accounts[0].worker_status = "stopped";
+    expect(derive(state).selectedAccount).toBe("paper-b");
+    state.accounts[1].heartbeat_at = null;
+    expect(derive(state).selectedAccount).toBe("paper-a");
+  });
+
   it("falls back when an account disappears and preserves the requested account if it reappears", () => {
     const state = positionState();
     const requestedAccount = "paper-b";
@@ -253,7 +292,7 @@ describe("account-position view", () => {
     (heartbeat_at) => {
       const state = positionState();
       state.accounts[0].heartbeat_at = heartbeat_at;
-      const view = derive(state);
+      const view = derive(state, "paper-a");
       expect(view.isBrokerObservationCurrent).toBe(true);
       expect(view.isExecutionCurrent).toBe(true);
       expect(view.workerStatus).toBe("stale / unknown");

@@ -27,7 +27,10 @@ const metrics: Metrics = {
   equity: [],
 };
 const getMetrics = vi.fn<(...args: unknown[]) => Promise<Metrics>>(async () => metrics);
-vi.mock("@/lib/api", () => ({ getMetrics: (...args: unknown[]) => getMetrics(...args) }));
+vi.mock("@/lib/api", () => ({
+  getMetrics: (...args: unknown[]) => getMetrics(...args),
+  getPortfolios: async () => [],
+}));
 
 import Page from "./page";
 

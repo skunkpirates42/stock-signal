@@ -21,9 +21,13 @@ Implemented on `fix/pipeline-correctness`.
 - Overnight holding remains default. Flattening is attempted before the scheduled close;
   missing data or unconfirmed execution preserves exposure. No fill is invented at the
   market's closing boundary.
-- Broker submission timeouts remain unresolved until lookup succeeds. An unknown request
-  is never automatically resubmitted with a new ID. Restarts adopt confirmed cumulative
-  quantities transactionally and do not replay already-applied P&L.
+- Broker submission timeouts remain unresolved until lookup succeeds, or until lookups by
+  client ID have answered "not found" for five minutes without interruption; the order is
+  then recorded as rejected. An unknown request is never automatically resubmitted. A later
+  exit decision creates its own order, as after a refusal. Restarts adopt confirmed
+  cumulative quantities transactionally and do not replay already-applied P&L.
+- When the entry and both bracket legs have ended and shares remain, a bar that touches the
+  stop or target sends a market exit, if Alpaca confirms the quantity.
 - The pinned calendar is compatible with the existing Python/pandas versions. Exceptional
   future closures need calendar maintenance. The Alpaca SDK timeout hook is isolated and
   tested because the installed SDK does not expose a public per-request timeout setting.

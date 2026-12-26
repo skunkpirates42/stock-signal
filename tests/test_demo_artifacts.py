@@ -6,8 +6,10 @@ import json
 import os
 import shutil
 import sqlite3
+from datetime import datetime
 from pathlib import Path
 
+import pandas as pd
 import pytest
 
 from demo import artifacts
@@ -111,6 +113,8 @@ def test_synthetic_projection_uses_explicit_source_evidence(tmp_path):
         ).fetchone()
     assert json.loads(result_json)["provenance"]["label_evidence"] == ["protocol.synthetic=true"]
     assert json.loads(run_json)["provenance"]["label_evidence"] == ["protocol.synthetic=true"]
+    # An arbitrary local directory name must not reach a public record.
+    assert source.name not in result_json + run_json
 
 
 def test_tampered_source_fails_on_resolution_and_reimport(tmp_path):
@@ -293,3 +297,186 @@ def test_owner_scope_does_not_reuse_another_owners_index(tmp_path):
 
     with pytest.raises(ArtifactImportError, match="different owner"):
         index.import_directory(source, owner_id="owner-b", synthetic=True)
+
+
+def _projected_result(db):
+    with sqlite3.connect(db) as conn:
+        return json.loads(
+            conn.execute("SELECT result_json FROM demo_artifact_results").fetchone()[0]
+        )
+
+
+def _marked_trial(variant="baseline", net_pnl=-12.5):
+    return {
+        "window": "fixture",
+        "variant": variant,
+        "marked": {
+            "marked_net_pnl": net_pnl,
+            "max_marked_drawdown": 40.0,
+            "marked_net_per_session": -12.5,
+            "max_gross_exposure": 9000.0,
+            "valuation_policy": "Latest observed completed close.",
+            "limitations": ["Marks can be stale."],
+        },
+    }
+
+
+@pytest.mark.parametrize(
+    "review, pointer",
+    [
+        (
+            [_marked_trial("strength", 99.0), _marked_trial()],
+            "/marked_review/1/marked/marked_net_pnl",
+        ),
+        (
+            {
+                "schema_version": 2,
+                "status": "inconclusive",
+                "trials": [_marked_trial("strength", 99.0), _marked_trial()],
+            },
+            "/marked_review/trials/1/marked/marked_net_pnl",
+        ),
+    ],
+    ids=["saved v2 array", "current review report"],
+)
+def test_marked_review_values_are_projected_from_both_saved_forms(tmp_path, review, pointer):
+    source = artifact_tree(tmp_path)
+    _write_json(source / "marked-review.json", review)
+    db = tmp_path / "demo.db"
+    ArtifactIndex(db).import_directory(source, synthetic=True)
+
+    metric = _projected_result(db)["metrics"]["marked_net_pnl"]
+    assert metric["observation"]["value"] == -12.5
+    assert metric["source_pointer"] == pointer
+
+
+def test_unknown_marked_review_version_is_rejected(tmp_path):
+    source = artifact_tree(tmp_path)
+    _write_json(source / "marked-review.json", {"schema_version": 3, "trials": [_marked_trial()]})
+
+    with pytest.raises(ArtifactImportError, match="marked-review.json"):
+        ArtifactIndex(tmp_path / "demo.db").import_directory(source, synthetic=True)
+
+
+def test_reviewed_scenario_names_its_cost_policy(tmp_path, monkeypatch):
+    source = artifact_tree(tmp_path)
+    protocol = json.loads((source / "protocol.json").read_text())
+    del protocol["synthetic"]
+    _write_json(source / "protocol.json", protocol)
+    monkeypatch.setitem(
+        artifacts.REVIEWED_V2_PROTOCOLS,
+        source.name,
+        hashlib.sha256((source / "protocol.json").read_bytes()).hexdigest(),
+    )
+    db = tmp_path / "demo.db"
+    ArtifactIndex(db).import_directory(source)
+
+    with sqlite3.connect(db) as conn:
+        run = json.loads(conn.execute("SELECT run_json FROM demo_artifact_results").fetchone()[0])
+    assert run["provenance"]["evaluation"] == "retrospective"
+    assert run["cost_policy"]["id"] == source.name
+
+
+def _projected_run(db):
+    with sqlite3.connect(db) as conn:
+        return json.loads(conn.execute("SELECT run_json FROM demo_artifact_results").fetchone()[0])
+
+
+@pytest.mark.parametrize("revision, known", [("unknown", False), ("c" * 40, True)])
+def test_code_state_is_only_known_when_git_was_read(tmp_path, revision, known):
+    # Without git, backtest.manifest_for saves this pair: the digest of no output at all,
+    # which is also what a clean working tree gives.
+    empty_diff = hashlib.sha256(b"").hexdigest()
+    source = artifact_tree(tmp_path)
+    manifest_path = source / "fixture/baseline/manifest.json"
+    manifest = json.loads(manifest_path.read_text())
+    manifest.update(revision=revision, source_sha256="d" * 64, working_diff_sha256=empty_diff)
+    _write_json(manifest_path, manifest)
+    db = tmp_path / "demo.db"
+    ArtifactIndex(db).import_directory(source, synthetic=True)
+
+    code = _projected_run(db)["code"]
+    assert code["revision"]["value"] == (revision if known else None)
+    assert code["working_diff_sha256"]["value"] == (empty_diff if known else None)
+    assert code["source_sha256"]["value"] == "d" * 64
+
+
+def test_utc_window_times_without_leading_zeros_can_be_imported(tmp_path):
+    start, end = "2026-06-09T9:30Z", "2026-06-09T20:00Z"
+    source = artifact_tree(tmp_path)
+    rows = json.loads((source / "comparison.json").read_text())
+    protocol = json.loads((source / "protocol.json").read_text())
+    manifest_path = source / "fixture/baseline/manifest.json"
+    manifest = json.loads(manifest_path.read_text())
+    window = dict(rows[0]["window"], start=start, end=end)
+    rows[0]["window"] = manifest["window"] = window
+    protocol["windows"] = [window]
+    _write_json(source / "comparison.json", rows)
+    _write_json(source / "protocol.json", protocol)
+    _write_json(manifest_path, manifest)
+    db = tmp_path / "demo.db"
+    ArtifactIndex(db).import_directory(source, synthetic=True)
+
+    shown = _projected_result(db)["window"]
+    assert datetime.fromisoformat(shown["start"]) == pd.Timestamp(start)
+    assert datetime.fromisoformat(shown["end_exclusive"]) == pd.Timestamp(end)
+
+
+def test_requested_dataset_dates_do_not_block_an_import(tmp_path):
+    source = artifact_tree(tmp_path)
+    protocol = json.loads((source / "protocol.json").read_text())
+    protocol["dataset_metadata"].update(
+        requested_start="2026-06-09", requested_end_exclusive="2026-06-11T00:00:00-04:00"
+    )
+    _write_json(source / "protocol.json", protocol)
+
+    assert ArtifactIndex(tmp_path / "demo.db").import_directory(source, synthetic=True).imported
+
+
+@pytest.mark.parametrize(
+    "notes, symbols",
+    [
+        ("SPY", ["AAA"]),
+        (["SPY", "AAA", "SPY"], ["AAA"]),
+        (["SPY", None], ["AAA"]),
+        (None, ["AAA"]),
+        (["SPY", "AAA"], ["SPY", "AAA"]),
+    ],
+)
+def test_noted_symbols_do_not_block_an_import(tmp_path, notes, symbols):
+    assert _imported_dataset(tmp_path, {"symbols": notes})["symbols"] == symbols
+
+
+@pytest.mark.parametrize(
+    "start, end, shown",
+    [
+        (1767312000, 1788134400, None),
+        ("2026-01-02", "today", None),
+        ("2026-01-02 09:30 ET", "2026-08-31", None),
+        ("2026-08-31", "2026-01-02", None),
+        (
+            "2026-01-02",
+            "2026-08-31T00:00-04:00",
+            {"start": "2026-01-02T00:00:00+00:00", "end_exclusive": "2026-08-31T04:00:00+00:00"},
+        ),
+    ],
+)
+def test_noted_request_dates_are_known_only_when_unambiguous(tmp_path, start, end, shown):
+    dataset = _imported_dataset(
+        tmp_path, {"requested_start": start, "requested_end_exclusive": end}
+    )
+    assert dataset["requested_bounds"]["value"] == shown
+
+
+def _imported_dataset(tmp_path, notes):
+    """Import a bundle with these bars.meta.json notes, which research.py keeps as written."""
+    source = artifact_tree(tmp_path)
+    protocol = json.loads((source / "protocol.json").read_text())
+    protocol["dataset_metadata"].update(notes)
+    _write_json(source / "protocol.json", protocol)
+    index = ArtifactIndex(tmp_path / "demo.db")
+    assert index.import_directory(source, synthetic=True).imported
+    row = json.loads((source / "comparison.json").read_text())[0]
+    manifest = json.loads((source / "fixture/baseline/manifest.json").read_text())
+    records = index._contract_module().normalize(protocol, row, manifest, None, "notes", True)
+    return records[1]["data"]

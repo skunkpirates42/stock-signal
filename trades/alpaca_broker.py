@@ -10,12 +10,13 @@ import math
 import sqlite3
 import uuid
 from collections.abc import Iterable, Mapping
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, overload
 
 import config
 from app_logging import log_event
+from data.sessions import session_bounds, utc
 from db.logger import (
     DbPath,
     _connect,
@@ -32,6 +33,13 @@ logger = logging.getLogger(__name__)
 
 TERMINAL_ORDER_STATES = {"filled", "canceled", "rejected", "expired"}
 FAILED_ORDER_STATES = ("rejected", "expired", "suspended")
+# HTTP answers to a submission that prove Alpaca created no order. Timeouts (408), 5xx and
+# lost connections prove nothing: those orders may exist and stay unresolved.
+REFUSED_SUBMISSION_CODES = {400, 401, 403, 404, 422, 429}
+# Long enough for an accepted order to become visible to a lookup by client ID.
+UNKNOWN_ORDER_GRACE = timedelta(minutes=5)
+# Same limit as live.trader.MAX_ENTRY_DELAY, which only sees an entry before it is journaled.
+UNSENT_ENTRY_LIMIT = timedelta(minutes=5)
 OrderRow = Mapping[str, Any] | sqlite3.Row
 
 
@@ -63,8 +71,36 @@ def _float_or_default(value: Any, default: float | None = None) -> float | None:
         return default
 
 
+def _error_text(exc: Exception) -> str:
+    """Never empty: an empty reason would read as "not blocked"."""
+    return str(exc) or type(exc).__name__
+
+
+def _remaining_shares(trade: Mapping[str, Any]) -> int:
+    """A mapped legacy trade is older than partial exits; it still holds its original shares."""
+    remaining = trade["remaining_shares"]
+    return trade["shares"] if remaining is None else remaining
+
+
 def outcome(pnl: float) -> str:
     return "WIN" if pnl > 0 else "LOSS" if pnl < 0 else "BREAKEVEN"
+
+
+def _bars_held(entry_at: str, exit_at: str) -> int:
+    """Five-minute session bars in which a position was open, its first and last included.
+
+    The broker holds positions while the engine is off, so observed bars can be too few.
+    """
+    bar = timedelta(minutes=5)
+    entered, exited = utc(entry_at).floor("5min"), utc(exit_at)
+    bars = 0
+    day = entered.normalize() + timedelta(hours=17)  # noon or 13:00 in New York
+    while day.date() <= exited.date():
+        session = session_bounds(day)
+        if session:
+            bars += max(0, math.ceil((min(exited, session[1]) - max(entered, session[0])) / bar))
+        day += timedelta(days=1)
+    return bars
 
 
 class AlpacaBroker:
@@ -95,6 +131,7 @@ class AlpacaBroker:
         self.events: list[tuple[str, dict[str, Any]]] = []
         self.open_positions: dict[str, dict[str, Any]] = {}
         self.blocked: str | None = None
+        # Account-wide status for logs. Flattening one ticker needs only its own shares.
         self.safe_to_flatten = False
         self._reload_open_positions()
 
@@ -126,6 +163,7 @@ class AlpacaBroker:
             row.update(
                 db_id=row["id"],
                 status="OPEN",
+                remaining_shares=_remaining_shares(row),
                 pending_exit=json.loads(row.get("state_json") or "null"),
             )
             if not row["pending_exit"] and row.get("entry_order_id"):
@@ -199,6 +237,7 @@ class AlpacaBroker:
         return order_id
 
     def _submit(self, order_id: str) -> None:
+        from alpaca.common.exceptions import APIError
         from alpaca.trading.enums import OrderClass, OrderSide, TimeInForce
         from alpaca.trading.requests import MarketOrderRequest, StopLossRequest, TakeProfitRequest
 
@@ -243,8 +282,27 @@ class AlpacaBroker:
             self._apply_broker_order_state(order_id, order)
             if bracket:
                 self._discover_legs(order_id, order)
+        except APIError as exc:
+            # A duplicate client ID is also a 422, but it means the order does exist.
+            duplicate = "client_order_id" in str(exc)
+            if exc.status_code in REFUSED_SUBMISSION_CODES and not duplicate:
+                self._mark_refused(order_id, exc)
+            else:
+                self._mark_unresolved(order_id, exc)
         except Exception as exc:
             self._mark_unresolved(order_id, exc)
+
+    def _mark_refused(self, order_id: str, exc: Exception) -> None:
+        """Alpaca answered that it created no order, so there is no exposure to reconcile."""
+        reason = _error_text(exc)
+        log_event(logger, "order_refused", logging.WARNING, order_id=order_id, error=reason[:200])
+        with _connect(self.db_path) as conn:
+            _update(
+                conn,
+                "orders",
+                order_id,
+                {"state": "rejected", "last_error": reason, "updated_at": now()},
+            )
 
     def _mark_unresolved(self, order_id: str, exc: Exception) -> None:
         log_event(
@@ -254,29 +312,36 @@ class AlpacaBroker:
             order_id=order_id,
             error=f"{type(exc).__name__}: {exc}"[:200],
         )
-        self.blocked = str(exc)
+        reason = _error_text(exc)
+        self.blocked = reason
         with _connect(self.db_path) as conn:
             _update(
                 conn,
                 "orders",
                 order_id,
-                {"state": "unresolved", "last_error": str(exc), "updated_at": now()},
+                {"state": "unresolved", "last_error": reason, "updated_at": now()},
             )
 
     def _apply_broker_order_state(self, order_id: str, order: Any) -> None:
         state = _status(order)
-        fill_at = str(getattr(order, "filled_at", None) or now())
+        # Same text form as every other journal timestamp; they are ordered as text.
+        filled_at = getattr(order, "filled_at", None)
+        fill_at = utc(filled_at).isoformat() if filled_at else now()
         event: tuple[str, int] | None = None
+        error = state if state in FAILED_ORDER_STATES else None
         with _connect(self.db_path) as conn:
             row = dict(conn.execute("SELECT * FROM orders WHERE id=?", (order_id,)).fetchone())
             previous_state, previous_qty = row["state"], row["applied_qty"]
             qty, price = self._validated_cumulative_fill(row, order, state)
+            applied = qty
             payload = _payload(row)
             if self._is_bracket_leg(row):
                 payload["broker_qty"] = self._validated_leg_quantity(order, qty)
             if qty > row["applied_qty"]:
                 if price is None:
                     raise ValueError("Filled quantity without confirmed price")
+                # updated_at moves with every later lookup, so it cannot tell when this happened.
+                payload["filled_at"] = fill_at
                 if row["purpose"] == "entry":
                     row["trade_id"] = self._apply_entry_fill(
                         conn, row, payload, qty, price, fill_at
@@ -284,7 +349,21 @@ class AlpacaBroker:
                     if row["applied_qty"] == 0:
                         event = ("open", row["trade_id"])
                 else:
-                    trade_closed = self._apply_exit_fill(conn, row, payload, qty, price, fill_at)
+                    if self._is_bracket_leg(row):
+                        self._require_settled_entry(conn, row)
+                        applied = self._applicable_leg_quantity(conn, row, qty)
+                        if applied < qty:
+                            error = f"Both legs filled: {qty - applied} of {qty} shares were extra"
+                            self.blocked = error  # the account may report them a moment later
+                    trade_closed = applied > row["applied_qty"] and self._apply_exit_fill(
+                        conn,
+                        row,
+                        payload,
+                        applied,
+                        price,
+                        fill_at,
+                        state if applied == qty else "filled",  # it had shares to spare
+                    )
                     if trade_closed:
                         event = ("close", row["trade_id"])
             _update(
@@ -295,11 +374,11 @@ class AlpacaBroker:
                     "broker_id": str(order.id),
                     "state": state,
                     "filled_qty": qty,
-                    "applied_qty": qty,
+                    "applied_qty": applied,
                     "fill_price": price,
                     "trade_id": row["trade_id"],
                     "payload_json": json.dumps(payload),
-                    "last_error": state if state in FAILED_ORDER_STATES else None,
+                    "last_error": error,
                     "updated_at": now(),
                 },
             )
@@ -378,6 +457,22 @@ class AlpacaBroker:
         return row["trade_id"]
 
     @staticmethod
+    def _require_settled_entry(conn: sqlite3.Connection, leg: Mapping[str, Any]) -> None:
+        """Legs activate after the entry; until its last fill is known, quantity and price move."""
+        entry = conn.execute(
+            "SELECT state FROM orders WHERE id=?", (_parent_order_id(leg),)
+        ).fetchone()
+        if entry and entry["state"] not in TERMINAL_ORDER_STATES:
+            raise ValueError("Exit fill awaits the final quantity of its entry")
+
+    @staticmethod
+    def _applicable_leg_quantity(conn: sqlite3.Connection, leg: Mapping[str, Any], qty: int) -> int:
+        """In a fast market both legs can fill. The trade takes the shares it still has; the rest
+        changed only the account, whose mismatch blocks entries until someone corrects it."""
+        trade = conn.execute("SELECT * FROM trades WHERE id=?", (leg["trade_id"],)).fetchone()
+        return min(qty, leg["applied_qty"] + _remaining_shares(trade))
+
+    @staticmethod
     def _apply_exit_fill(
         conn: sqlite3.Connection,
         row: Mapping[str, Any],
@@ -385,14 +480,20 @@ class AlpacaBroker:
         qty: int,
         price: float,
         fill_at: str,
+        state: str,
     ) -> bool:
         trade = dict(conn.execute("SELECT * FROM trades WHERE id=?", (row["trade_id"],)).fetchone())
+        reason = payload.get("exit_reason")
+        # The order that ends a trade fills completely. After a failed lookup its fill can be on
+        # record before that of the partly filled order whose place it took.
+        if state != "filled" and trade["exit_at"]:
+            fill_at, reason = utc(trade["exit_at"]).isoformat(), trade["exit_reason"]
         delta = qty - row["applied_qty"]
         # Cumulative notional handles partial fills at different prices.
         notional = qty * price - row["applied_qty"] * (row["fill_price"] or 0)
         signed = 1 if trade["direction"] == "LONG" else -1
         gross = (trade["gross_pnl"] or 0) + signed * (notional - delta * trade["entry"])
-        remaining = trade["remaining_shares"] - delta
+        remaining = _remaining_shares(trade) - delta
         if remaining < 0:
             raise ValueError("Exit quantity exceeds remaining exposure")
         values = {
@@ -400,23 +501,24 @@ class AlpacaBroker:
             "gross_pnl": round(gross, 2),
             "pnl": round(gross, 2),
             "costs": 0,
-            "exit_reason": payload.get("exit_reason"),
+            "exit_reason": reason,
             "exit_at": fill_at,
         }
         if remaining == 0:
             total_exit = trade["entry"] + signed * gross / trade["shares"]
+            elapsed = None  # legacy trades have no entry time
+            bars = trade["observed_bars"] or 0
+            if trade["entry_at"]:
+                held = datetime.fromisoformat(fill_at) - datetime.fromisoformat(trade["entry_at"])
+                elapsed = max(0, held.total_seconds())
+                bars = _bars_held(trade["entry_at"], fill_at) or bars
             values.update(
                 outcome=outcome(round(gross, 2)),
                 exit_price=total_exit,
                 closed_at=now(),
-                bars_held=trade["observed_bars"] or 0,
+                bars_held=bars,
                 exit_bar=payload.get("exit_bar"),
-                elapsed_seconds=max(
-                    0,
-                    (
-                        datetime.fromisoformat(fill_at) - datetime.fromisoformat(trade["entry_at"])
-                    ).total_seconds(),
-                ),
+                elapsed_seconds=elapsed,
             )
         _update(conn, "trades", row["trade_id"], values)
         return remaining == 0
@@ -480,6 +582,17 @@ class AlpacaBroker:
             )
         )
 
+    def can_exit_on_trigger(self, ticker: str) -> bool:
+        """A resting bracket leg exits by itself; a market order beside it would sell twice."""
+        return not self.has_bracket(ticker) or self._protection_ended(ticker)
+
+    def _protection_ended(self, ticker: str) -> bool:
+        entry_id = self.open_positions[ticker].get("entry_order_id")
+        orders = self._orders(ticker)
+        entry = [o for o in orders if o["id"] == entry_id]
+        legs = [o for o in orders if self._is_bracket_leg(o) and _parent_order_id(o) == entry_id]
+        return len(legs) == 2 and all(o["state"] in TERMINAL_ORDER_STATES for o in entry + legs)
+
     def request_session_flatten(self) -> None:
         """Persist cancellation intent even when an entry has no trade yet."""
         with _connect(self.db_path) as conn:
@@ -504,13 +617,19 @@ class AlpacaBroker:
 
     def _cancel_flatten_entries(self) -> None:
         orders = self._orders()
-        flatten_ids = {
-            o["id"] for o in orders if o["purpose"] == "entry" and _payload(o).get("pending_exit")
+        flatten = {
+            o["id"]: o
+            for o in orders
+            if o["purpose"] == "entry" and _payload(o).get("pending_exit")
         }
         for row in orders:
-            parent_id = _parent_order_id(row)
-            if row["state"] in TERMINAL_ORDER_STATES or not (
-                row["id"] in flatten_ids or parent_id in flatten_ids
+            entry = flatten.get(_parent_order_id(row) or row["id"])
+            if row["state"] in TERMINAL_ORDER_STATES or entry is None:
+                continue
+            # The legs of a fill, also one not seen yet, protect a position: close_position
+            # cancels them, once the account confirms the quantity to exit.
+            if self._is_bracket_leg(row) and (
+                entry["applied_qty"] > 0 or entry["state"] == "unresolved"
             ):
                 continue
             if not row["broker_id"]:
@@ -536,10 +655,7 @@ class AlpacaBroker:
         observed: dict[str, float] | None = None
         observation_at: str | None = None
         orders = self._orders()
-        known_leg_counts = self._count_known_legs_by_parent(orders)
-        # Parent first, then children, including fills received between bars.
-        for row in orders:
-            self._sync_order_with_broker(row, known_leg_counts.get(row["id"], 0))
+        self._sync_orders(orders, self._fetch_open_orders(orders))
         self._cancel_flatten_entries()
         try:
             observed = self._fetch_broker_positions()
@@ -555,6 +671,56 @@ class AlpacaBroker:
             self.blocked = f"Reconciliation unavailable: {exc}"
         self._record_broker_observation(observed, observation_at)
         return self.blocked is None
+
+    def _sync_orders(
+        self, orders: list[dict[str, Any]], open_orders: Mapping[str, Any] | None = None
+    ) -> None:
+        known_leg_counts = self._count_known_legs_by_parent(orders)
+        # Parent first, then children, including fills received between bars.
+        for row in orders:
+            listed = (open_orders or {}).get(row["broker_id"])
+            self._sync_order_with_broker(row, known_leg_counts.get(row["id"], 0), listed)
+
+    def _fetch_open_orders(self, orders: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
+        """One request instead of one per resting order; a full watchlist would exceed the
+        account's request limit. An order missing here proves nothing and is looked up by ID."""
+        from alpaca.trading.enums import QueryOrderStatus
+        from alpaca.trading.requests import GetOrdersRequest
+
+        resting = [o for o in orders if o["state"] not in TERMINAL_ORDER_STATES and o["broker_id"]]
+        if len(resting) < 2:
+            return {}
+        try:
+            listed = self._client.get_orders(
+                GetOrdersRequest(status=QueryOrderStatus.OPEN, limit=500, nested=False)
+            )
+            return {str(order.id): order for order in listed}
+        except Exception as exc:
+            log_event(
+                logger, "open_orders_unavailable", logging.WARNING, error=_error_text(exc)[:200]
+            )
+            return {}
+
+    def _confirm_exposure(self, ticker: str) -> bool:
+        """Settle one ticker, then say whether the account holds the shares its exit needs.
+
+        Shares beyond the journal, bought by hand, are left alone and do not stop the exit.
+        """
+        self._sync_orders(self._orders(ticker))
+        try:
+            held = self._fetch_broker_positions().get(ticker, 0)
+        except Exception as exc:
+            self.blocked = f"Reconciliation unavailable: {exc}"
+            return False
+        position = self.open_positions.get(ticker)
+        if position is None:
+            return False
+        needed = self._signed_shares(position)
+        return held >= needed if needed > 0 else held <= needed
+
+    @staticmethod
+    def _signed_shares(position: Mapping[str, Any]) -> int:
+        return position["remaining_shares"] * (1 if position["direction"] == "LONG" else -1)
 
     def _record_broker_observation(
         self, observed_positions: dict[str, float] | None, observed_at: str | None
@@ -585,26 +751,54 @@ class AlpacaBroker:
 
     @staticmethod
     def _count_known_legs_by_parent(orders: Iterable[Mapping[str, Any]]) -> dict[str, int]:
+        """Legs without a trade do not count: the engine died between the fill and the link."""
         counts: dict[str, int] = {}
         for row in orders:
             parent_id = _parent_order_id(row)
-            if parent_id:
+            if parent_id and row["trade_id"] is not None:
                 counts[parent_id] = counts.get(parent_id, 0) + 1
         return counts
 
-    def _sync_order_with_broker(self, row: Mapping[str, Any], known_leg_count: int) -> None:
+    def _sync_order_with_broker(
+        self, row: Mapping[str, Any], known_leg_count: int, listed: Any = None
+    ) -> None:
         if not self._needs_broker_sync(row, known_leg_count):
             return
+        if row["state"] == "pending_submission":
+            # Outside the try: a journal error here must not mark an unsent order as uncertain,
+            # or its exit waits out UNKNOWN_ORDER_GRACE. The worker tries again.
+            self._resolve_pending_submission(row)
+            return
         try:
-            if row["state"] == "pending_submission":
-                self._resolve_pending_submission(row)
-                return
-            order = self._fetch_broker_order(row)
+            # An entry needs its own lookup, because only that one names the legs.
+            order = listed if listed and not _is_bracket(row) else self._fetch_broker_order(row)
             self._apply_broker_order_state(row["id"], order)
             if _is_bracket(row):
                 self._discover_legs(row["id"], order)
         except Exception as exc:
-            self._mark_unresolved(row["id"], exc)
+            if row["state"] == "unresolved" and not row["broker_id"]:
+                self._settle_unanswered_submission(row, exc)
+            else:
+                self._mark_unresolved(row["id"], exc)
+
+    def _settle_unanswered_submission(self, row: Mapping[str, Any], exc: Exception) -> None:
+        from alpaca.common.exceptions import APIError
+
+        payload = _payload(row)
+        unknown_since = payload.pop("unknown_since", None)
+        if isinstance(exc, APIError) and exc.status_code == 404:
+            unknown_since = unknown_since or now()
+            age = datetime.fromisoformat(now()) - datetime.fromisoformat(unknown_since)
+            if age >= UNKNOWN_ORDER_GRACE:
+                minutes = UNKNOWN_ORDER_GRACE.seconds // 60
+                self._mark_refused(
+                    row["id"], RuntimeError(f"Alpaca did not know this order for {minutes} minutes")
+                )
+                return
+            payload["unknown_since"] = unknown_since
+        with _connect(self.db_path) as conn:
+            _update(conn, "orders", row["id"], {"payload_json": json.dumps(payload)})
+        self._mark_unresolved(row["id"], exc)
 
     @staticmethod
     def _needs_broker_sync(row: Mapping[str, Any], known_leg_count: int) -> bool:
@@ -613,12 +807,37 @@ class AlpacaBroker:
         return _is_bracket(row) and known_leg_count != 2 and row["applied_qty"] > 0
 
     def _resolve_pending_submission(self, row: Mapping[str, Any]) -> None:
-        if _is_bracket(row) and _payload(row).get("pending_exit"):
-            # No request was sent: cancel the durable intent locally.
-            with _connect(self.db_path) as conn:
-                _update(conn, "orders", row["id"], {"state": "canceled", "updated_at": now()})
+        """The request was never sent: a locked journal, a full disk or a stop came between."""
+        payload = _payload(row)
+        if row["purpose"] == "exit":
+            # The position keeps its pending exit; close_position confirms the shares again.
+            self._drop_unsent(row, "Not sent: the exit is decided again")
+            return
+        if _is_bracket(row) and payload.get("pending_exit"):
+            self._drop_unsent(row)
+            return
+        decided = utc(payload.get("decision_at") or row["created_at"])
+        if utc(now()) - decided > UNSENT_ENTRY_LIMIT:
+            self._drop_unsent(row, "Not sent: the entry was decided too long ago", "stale_decision")
             return
         self._submit(row["id"])
+
+    def _drop_unsent(
+        self, row: Mapping[str, Any], error: str | None = None, skip_reason: str | None = None
+    ) -> None:
+        log_event(
+            logger,
+            "order_not_sent",
+            logging.WARNING,
+            order_id=row["id"],
+            ticker=row["ticker"],
+            reason=error,
+        )
+        with _connect(self.db_path) as conn:
+            values = {"state": "canceled", "last_error": error, "updated_at": now()}
+            _update(conn, "orders", row["id"], values)
+            if skip_reason and row["signal_id"] is not None:
+                _update(conn, "signals", row["signal_id"], {"skip_reason": skip_reason})
 
     def _fetch_broker_order(self, row: Mapping[str, Any]) -> Any:
         from alpaca.trading.requests import GetOrderByIdRequest
@@ -646,10 +865,7 @@ class AlpacaBroker:
         return signed_qty_by_symbol
 
     def _block_on_exposure_mismatch(self, broker_positions: dict[str, float]) -> None:
-        expected = {
-            symbol: pos["remaining_shares"] * (1 if pos["direction"] == "LONG" else -1)
-            for symbol, pos in self.open_positions.items()
-        }
+        expected = {s: self._signed_shares(pos) for s, pos in self.open_positions.items()}
         if broker_positions != expected:
             self.blocked = (
                 f"Broker/DB exposure mismatch: expected={expected}, actual={broker_positions}"
@@ -753,6 +969,39 @@ class AlpacaBroker:
             **fields,
         )
 
+    def _release_protection(self, ticker: str, position: Mapping[str, Any]) -> bool:
+        """Cancel what still works for this position. True once nothing does."""
+        orders = self._orders(ticker)
+        entry_id = position["entry_order_id"]
+        if sum(_parent_order_id(o) == entry_id for o in orders) != 2:
+            self.blocked = "Bracket children unknown; flatten cannot safely proceed"
+            return False
+        active = [
+            o
+            for o in orders
+            if o["state"] not in TERMINAL_ORDER_STATES
+            and (o["trade_id"] == position["db_id"] or o["id"] == entry_id)
+        ]
+        for row in active:
+            if not self._is_bracket_leg(row) and row["purpose"] == "exit":
+                return False
+            log_event(
+                logger,
+                "cancel_requested",
+                order_id=row["id"],
+                broker_id=row["broker_id"],
+                ticker=ticker,
+                reason=position["pending_exit"]["reason"],
+            )
+            try:
+                self._client.cancel_order_by_id(row["broker_id"])
+            except Exception as exc:
+                self._mark_unresolved(row["id"], exc)
+                return False
+        # A successful DELETE acknowledges a request, not cancellation.
+        # Next heartbeat rechecks fills and confirmed terminal states.
+        return not active
+
     def close_position(
         self,
         ticker: str,
@@ -762,55 +1011,23 @@ class AlpacaBroker:
         bars_held: int | None = None,
         exit_reason: str | None = None,
     ) -> dict[str, Any] | None:
-        if self.has_bracket(ticker):
-            # OHLC is never an instruction to duplicate a resting protective leg.
-            if (exit_reason or outcome.lower()) in ("stop", "target"):
-                return None
-            pos = self.open_positions[ticker]
-            pos["pending_exit"] = {"reason": exit_reason or outcome.lower(), "exit_bar": exit_bar}
-            save_position(pos, self.db_path)
-            self.reconcile()
-            if ticker not in self.open_positions:
-                return None
-            pos = self.open_positions[ticker]
-            children = [
-                o
-                for o in self._orders(ticker)
-                if self._is_bracket_leg(o) and _parent_order_id(o) == pos["entry_order_id"]
-            ]
-            if len(children) != 2:
-                self.blocked = "Bracket children unknown; flatten cannot safely proceed"
-                return None
-            active = [
-                o
-                for o in self._orders(ticker)
-                if o["state"] not in TERMINAL_ORDER_STATES
-                and (o["trade_id"] == pos["db_id"] or o["id"] == pos["entry_order_id"])
-            ]
-            for row in active:
-                if not self._is_bracket_leg(row) and row["purpose"] == "exit":
-                    return None
-                log_event(
-                    logger,
-                    "cancel_requested",
-                    order_id=row["id"],
-                    broker_id=row["broker_id"],
-                    ticker=ticker,
-                    reason=exit_reason or outcome.lower(),
-                )
-                try:
-                    self._client.cancel_order_by_id(row["broker_id"])
-                except Exception as exc:
-                    self._mark_unresolved(row["id"], exc)
-                    return None
-            if active:
-                # A successful DELETE acknowledges a request, not cancellation.
-                # Next heartbeat rechecks fills and confirmed terminal states.
-                return None
-            if not self.safe_to_flatten:
-                return None
+        bracket = self.has_bracket(ticker)
+        # OHLC is never an instruction to duplicate a resting protective leg.
+        triggered = (exit_reason or outcome.lower()) in ("stop", "target")
+        if bracket and triggered and not self._protection_ended(ticker):
+            return None
         position = self.open_positions.get(ticker)
         if position is None:
+            return None
+        position["pending_exit"] = {"reason": exit_reason or outcome.lower(), "exit_bar": exit_bar}
+        save_position(position, self.db_path)
+        confirmed = self._confirm_exposure(ticker)
+        position = self.open_positions.get(ticker)
+        # A market order for shares the account does not hold would open the opposite position,
+        # and without an exit the protective legs must stay in place.
+        if position is None or not confirmed:
+            return None
+        if bracket and not self._release_protection(ticker, position):
             return None
         if any(o["state"] not in TERMINAL_ORDER_STATES for o in self._orders(ticker)):
             return None
