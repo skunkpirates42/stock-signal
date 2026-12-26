@@ -26,6 +26,9 @@ export default function JobActions({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
+  // The run ended or took the cancel after all, so a failed attempt no longer matters.
+  if (error && !cancellable) setError("");
+
   async function cancel() {
     if (busy) return;
     setBusy(true);
@@ -48,7 +51,7 @@ export default function JobActions({
           {busy ? "Cancelling…" : "Cancel run"}
         </Button>
       )}
-      {error && cancellable && (
+      {error && (
         <p role="alert" className={researchStyles["research-warning"]}>
           {error}
         </p>

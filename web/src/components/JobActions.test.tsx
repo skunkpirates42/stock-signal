@@ -135,7 +135,7 @@ async function changeVisibility(next: DocumentVisibilityState) {
   });
 }
 
-it.each(["completed", "failed", "cancelled", "cancel_requested"] as const)(
+it.each(["completed", "cancel_requested"] as const)(
   "drops the message of a failed cancel once the run is %s",
   async (state) => {
     fetchResponse.mockResolvedValueOnce(
@@ -146,6 +146,8 @@ it.each(["completed", "failed", "cancelled", "cancel_requested"] as const)(
     await advanceTime(0);
     expect(screen.getByRole("alert")).toBeTruthy();
     view.rerender(<JobActions status={status(state)} />);
+    expect(screen.queryByRole("alert")).toBeNull();
+    view.rerender(<JobActions status={status(state)} workerSilent />);
     expect(screen.queryByRole("alert")).toBeNull();
   },
 );

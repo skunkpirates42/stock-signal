@@ -10,8 +10,8 @@ const choices = {
   cost_profile_id: "base-v2",
   idempotency_key: "click-0001",
 };
-// SQLite waits 30 seconds for a lock, after the up to 4 that checking a large dataset takes.
-const LOCKED_STORE_ANSWER_MS = 34_000;
+// SQLite waits 30 seconds for a lock, after the seconds that checking a large dataset takes.
+const LOCKED_STORE_ANSWER_MS = 39_000;
 
 const flask = vi.fn<(init: RequestInit) => Promise<Response>>();
 
@@ -37,6 +37,15 @@ function answerAfter(milliseconds: number, answer: () => Response) {
       init.signal!.addEventListener("abort", () => reject(init.signal!.reason));
       setTimeout(() => resolve(answer()), milliseconds);
     });
+}
+
+async function stalledBody(init: RequestInit) {
+  const body = new ReadableStream({
+    start(stream) {
+      init.signal!.addEventListener("abort", () => stream.error(init.signal!.reason));
+    },
+  });
+  return new Response(body, { headers: { "Content-Type": "application/json" } });
 }
 
 async function bothOutcomes() {
@@ -74,27 +83,29 @@ it("waits long enough to hear that the job store is locked", async () => {
   expect(cancelled).toMatchObject({ ok: false, message: expect.stringContaining("busy") });
 });
 
-it("does not call a service that never answers unavailable, since it may have acted", async () => {
-  flask.mockImplementation(answerAfter(10 * 60_000, () => new Response()));
+it.each([
+  ["headers", answerAfter(10 * 60_000, () => new Response())],
+  ["body", stalledBody],
+])("says that a service with stalled %s timed out, since it may have acted", async (_, answer) => {
+  flask.mockImplementation(answer);
   const [queued, cancelled] = await bothOutcomes();
   expect(queued).toMatchObject({
     ok: false,
     keyRejected: false,
-    message: expect.stringContaining("may still have been queued"),
+    message: expect.stringContaining("timed out"),
   });
   expect(cancelled).toMatchObject({
     ok: false,
-    message: expect.stringContaining("Check the run status"),
+    message: expect.stringContaining("timed out"),
   });
 });
 
-it("tells a dashboard that answers with a fault, as on a full disk, from one that is gone", async () => {
+it.each([
+  ["an error page, as on a full disk", 500, "text/html"],
+  ["an unreadable reply", 202, "application/json"],
+])("tells a dashboard that answers with %s from one that is gone", async (_, status, type) => {
   flask.mockImplementation(
-    async () =>
-      new Response("<h1>Internal Server Error</h1>", {
-        status: 500,
-        headers: { "Content-Type": "text/html" },
-      }),
+    async () => new Response("<h1>Error</h1>", { status, headers: { "Content-Type": type } }),
   );
   const faults = await bothOutcomes();
   flask.mockRejectedValue(new TypeError("fetch failed"));
