@@ -96,3 +96,25 @@ def test_silence_does_not_replace_a_more_urgent_state(trader, monkeypatch):
     row = reported(trader)
     assert row["status"] == "unresolved"
     assert "No market data since 2026-06-10 14:05 UTC" in row["detail"]
+
+
+@pytest.mark.parametrize(
+    "ticks", [["2026-06-10T21:00Z"], ["2026-06-11T03:00Z", "2026-06-13T15:00Z"]]
+)
+def test_position_that_missed_its_flatten_is_reported_after_the_close(tmp_path, monkeypatch, ticks):
+    monkeypatch.setattr(config, "SESSION_POLICY", "flatten")
+    db = str(tmp_path / "journal.db")
+    before = LiveTrader(["AAA", "BBB"], db)
+    entry = {"ticker": "AAA", "direction": "LONG", "entry": 100, "stop": 98, "target": 104}
+    before.broker.open_position({**entry, "entry_at": "2026-06-10T15:00:00+00:00"}, 0)
+    log_trade_open(before.broker.open_positions["AAA"], db, "live")
+
+    # The engine was off from before the close until these times.
+    restarted = LiveTrader(["AAA", "BBB"], db)
+    for at in ticks:
+        restarted.tick(at)
+        assert reported(restarted)["status"] == "unresolved", at
+
+    monkeypatch.setattr(config, "SESSION_POLICY", "overnight")
+    restarted.tick(ticks[-1])
+    assert reported(restarted)["status"] == "running"

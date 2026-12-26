@@ -35,6 +35,28 @@ it.each(["blocked", "stopped", "unresolved", "incomplete"])(
   },
 );
 
+it("dates the state of an engine that no longer beats", () => {
+  const row = { status: "blocked", data_at: null, detail: "Reconciliation unavailable" };
+  const summary = describeStatus({
+    source: "live",
+    apiFailed: false,
+    checkedAt: "2026-06-10T14:00:00Z",
+    status: {
+      latest_bar: null,
+      unresolved_orders: [],
+      runtime: [
+        { ...row, scope: "live:alpaca:PA1", updated_at: "2026-06-03T19:41:10Z" },
+        { ...row, scope: "live:local:local", updated_at: "2026-06-10T13:59:58Z" },
+      ],
+    },
+  });
+  const html = renderToStaticMarkup(createElement(StatusLine, { summary, error: null }));
+  const badges = [...html.matchAll(/<span class="status-attention">(.*?)<\/span>/g)];
+  const [abandoned, current] = badges.map(([, text]) => text);
+  expect(abandoned).toMatch(/live:alpaca:PA1: blocked.*2026-06-03 19:41 UTC/);
+  expect(current).toBe("live:local:local: blocked");
+});
+
 it.each(["open", "closed", "unavailable"])(
   "shows global market %s in the collapsed status",
   (state) => {
