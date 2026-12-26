@@ -114,6 +114,7 @@ def test_console_still_reports_a_trade_when_the_banner_fails(capsys, failure):
     ):
         run_live.on_event("open", trade)
     assert "50" in run.call_args[0][0][2]
+    assert run.call_args.kwargs["timeout"] <= 5  # it holds up the thread that checks stops
     assert "NVDA" in capsys.readouterr().out
 
 
