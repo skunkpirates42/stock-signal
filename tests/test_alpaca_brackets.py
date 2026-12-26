@@ -154,6 +154,30 @@ def test_missing_legs_and_double_fill_block_new_entries(tmp_path):
     assert b.open_position({**LONG, "ticker": "MSFT"}, 1) is None
 
 
+@pytest.mark.parametrize("target_qty, pnl", [(100, 350.0), (60, 110.0)])
+def test_both_legs_filling_blocks_only_until_the_extra_shares_are_bought_back(
+    tmp_path, target_qty, pnl
+):
+    c, b = setup(tmp_path)
+    parent = c.submitted[0]
+    c.fill(parent + "-limit", target_qty, 104, "filled" if target_qty == 100 else "canceled")
+    c.fill(parent + "-stop", 100, 98)
+    for _ in range(2):
+        assert not b.reconcile() and "exposure mismatch" in b.blocked
+    # Only the shares it had, bought at 100.5: 60 x 3.5 - 40 x 2.5 after a partial target.
+    with _connect(b.db_path) as conn:
+        trade = conn.execute("SELECT * FROM trades").fetchone()
+        assert (trade["outcome"], trade["pnl"], trade["remaining_shares"]) == ("WIN", pnl, 0)
+        extra = conn.execute("SELECT * FROM orders WHERE id LIKE '%-stop'").fetchone()
+        assert extra["filled_qty"] == 100 and f"{target_qty} of 100" in extra["last_error"]
+    assert [kind for kind, _ in b.events] == ["open", "close"]
+
+    c.positions["NVDA"] = 0  # bought back by hand
+    b = AlpacaBroker(client=c, db_path=b.db_path)
+    assert b.reconcile(), b.blocked
+    assert b.open_position({**LONG, "ticker": "MSFT"}, 1)
+
+
 def test_rounding_and_invalid_levels_never_submit(tmp_path):
     c = BracketClient()
     b = AlpacaBroker(client=c, db_path=str(tmp_path / "brackets.db"))
