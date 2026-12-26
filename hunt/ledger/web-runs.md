@@ -9,6 +9,7 @@
 - Tests of the Overview mock `next/navigation` without `useSearchParams`, so a component on that page cannot read the address itself; the page has to pass it.
 - The artifact limit in the web app is `MAX_ARTIFACT_BYTES` in `web/src/lib/demo/contracts.ts`; the backend has its own in `demo/read_service.py`.
 - For varied input: the approved windows cover one fixture day only. For a long replay, copy the repository (`git archive`), point the Jan-Aug entry of the copied `demo/replay_catalog.py` at invented bars with their own digest, queue and run it there, and start the normal dashboard with `DEMO_JOB_DB_PATH` on that job database. 42 sessions of 5 symbols took about 2.5 minutes.
+- To see a locked job store, hold `BEGIN IMMEDIATE` on the job database from another process: the pages keep loading, because it uses WAL, but a submission or cancel waits 30 seconds in SQLite. Three limits must stay in this order: that wait plus the check of the dataset, `MUTATION_TIMEOUT_MS` in `job-proxy.ts`, `RUN_REQUEST_TIMEOUT_MS` in `runRequests.ts`. For a full disk, put `DEMO_JOB_DB_PATH` on a 3 MB tmpfs and fill it.
 
 ## For other areas
 
@@ -30,6 +31,10 @@
 - Two comparisons of one window, with `13:30Z` in one windows file and `13:30:00+00:00` in the other, gave two columns with the same name and dates, each saying "No saved result" for what the other had. 0bab279 and dbc5965, `puts one window in one column when two comparisons write its times differently`.
 - On the "Network" address that `pnpm dev` and `pnpm start` print, every replay was refused with "Check the approved choices and retry", and every cancel with "Try again". The message now names the localhost address. The refusal itself stays. Seen in Chromium. ab4d23a, `names the address as the problem when the proxy refuses a non-local one`.
 - An "Older runs" address that was still open or bookmarked when `demo-jobs.db` was replaced showed "Something went wrong" with a "Try again" that could never work, because the API answers 400 and not 404 for an unknown cursor. It is now the unknown page, as on Research. Seen in Chromium, on the next refresh and after a reload. 1397689, `reports a cursor of a replaced job database as unknown, but no other refused read`, `treats a cursor of a replaced job database as an unknown page, other failures as errors`.
+- H1, H2 and H3 are done, by web-data (35809a9), flow-order and flow-pnl (f043b65).
+- When another program held the job database for over 30 seconds, submitting said "The local demo service is unavailable. Check the dashboard process and retry" and cancelling "The cancel request failed", because the proxy gave up just before the API answered that the store is busy. Seen in Chromium, before and after. ae9a24f, `waits long enough to hear that the job store is locked`.
+- The same two messages appeared on a full disk, although the dashboard was running and had logged the reason, and after a time limit, where the run may have been queued. They now differ. The full disk was seen in Chromium. ae9a24f, `tells a dashboard that answers with a fault, as on a full disk, from one that is gone`, `does not call a service that never answers unavailable, since it may have acted`.
+- "The cancel request failed. Try again." stayed on a run that had ended meanwhile, with nothing left to click. Rejected in round 1 because the page then lost its content too, but with a locked job store it goes on refreshing. Seen in Chromium, before and after. 61d9339, `drops the message of a failed cancel once the run is %s`.
 
 ## Parked
 
@@ -37,7 +42,6 @@
 
 - Submitting could pass the 30 second limit of the proxy and then be reported as "service unavailable" although the run was queued. Building the request for 107,000 invented bars, about the size of the January-August dataset, took 4 seconds.
 - One failed refresh replaces a watched run with the error page and stops the polling. The error is visible and "Try again" recovers it (tried in Chromium).
-- A failed cancel message stays after the run ends. It needs a failure so short that the next refresh, within 3 seconds, does not see it.
 - When the API stops between loading a result and its diagnostics, the page blames the content of the diagnostics file. The gap is a few milliseconds.
 - Dates in the comparison header show the exclusive end day. The exact range is in the footnotes.
 - An artifact link opens an empty 404 page after its file was moved or changed: documented fail-closed behavior.
@@ -47,6 +51,8 @@
 - A comparison with three or more windows makes `/research` wider than a phone screen (574 instead of 390 pixels; 1312 with 13 windows), because the hidden text of the cell links is positioned outside the scrolling table. Layout only: nothing is wrong or out of reach, and two windows fit.
 - "No runs queued yet." on an older page without runs: no link leads there, since runs are never deleted.
 - The size of a full Research page: 50 results took 337 KB of the 512 KB that the API allows.
+- An artifact link opens the browser's own error page while the API is down (502): nothing wrong is shown, and it works again after a restart.
+- An open run page becomes the browser's own error page when the web server stops, until a reload: known from flow-freshness.
 
 ## Rounds
 
