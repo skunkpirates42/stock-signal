@@ -204,7 +204,7 @@ def test_result_without_costs_does_not_claim_modeled_costs(
 
 
 def test_numbers_saved_as_text_replay_like_numbers(tmp_path, monkeypatch):
-    # csv.DictReader gives every value as text; the check accepted it and the replay crashed.
+    # csv.DictReader gives every value as text, which crashed the command.
     bars = {"SPY": json.loads(FIXTURE.read_text())["SPY"]}
     text = {"SPY": [{k: str(v) for k, v in row.items()} for row in bars["SPY"]]}
     trades = []
