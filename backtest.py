@@ -572,8 +572,25 @@ def export_result(result, directory):
         for name, text in files.items():
             (Path(staging) / name).write_text(text)
         check_output_directory(path)  # another replay may have saved here in the meantime
-        for name in files:
-            os.rename(Path(staging) / name, path / name)
+        _publish_result(Path(staging), path)
+
+
+def _publish_result(staging: Path, destination: Path) -> None:
+    # Every writer must claim bars.json first. Hard links publish without replacing a winner.
+    ordered = [name for name in RESULT_FILES if name != "manifest.json"] + ["manifest.json"]
+    published = []
+    try:
+        for name in ordered:
+            target = destination / name
+            os.link(staging / name, target)
+            published.append(target)
+    except BaseException as error:
+        for target in reversed(published):
+            if target.exists() and target.samefile(staging / target.name):
+                target.unlink()
+        if isinstance(error, FileExistsError):
+            raise ValueError(f"Refusing to overwrite a saved result in {destination}") from error
+        raise
 
 
 def replay_historical_corrections(

@@ -438,3 +438,38 @@ def test_report_describes_the_session_policy_that_was_replayed(
     ]
     assert ("none" in line) == held_overnight
     assert ("before session end" in line) != held_overnight
+
+
+def test_simultaneous_exports_cannot_mix_results(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    ready = threading.Barrier(2)
+    publish = backtest._publish_result
+
+    def simultaneous_publish(staging, destination):
+        ready.wait(timeout=5)
+        publish(staging, destination)
+
+    monkeypatch.setattr(backtest, "_publish_result", simultaneous_publish)
+    monkeypatch.setattr(
+        backtest, "_result_files", lambda tag: dict.fromkeys(backtest.RESULT_FILES, tag)
+    )
+    with ThreadPoolExecutor(2) as pool:
+        writers = [pool.submit(backtest.export_result, tag, tmp_path) for tag in ("one", "two")]
+    assert sum(writer.exception() is None for writer in writers) == 1
+    assert any(isinstance(writer.exception(), ValueError) for writer in writers)
+    assert {file.name for file in tmp_path.iterdir()} == set(backtest.RESULT_FILES)
+    assert len({file.read_text() for file in tmp_path.iterdir()}) == 1
+
+
+def test_publication_conflict_rolls_back_only_own_files(tmp_path):
+    staging = tmp_path / "staging"
+    staging.mkdir()
+    for name in backtest.RESULT_FILES:
+        (staging / name).write_text("new")
+    saved = tmp_path / "metrics.json"
+    saved.write_text("original")
+    with pytest.raises(ValueError, match="Refusing to overwrite"):
+        backtest._publish_result(staging, tmp_path)
+    assert set(tmp_path.iterdir()) == {saved, staging}
+    assert saved.read_text() == "original"
