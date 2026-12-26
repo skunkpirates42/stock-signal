@@ -7,7 +7,7 @@ import pandas as pd
 import pytest
 
 import config
-from analytics.research_review import review
+from analytics.research_review import marked_metrics, review
 from data.sessions import session_bounds
 from research import run_comparison
 
@@ -169,3 +169,29 @@ def test_registered_run_uses_the_costs_it_registered(tmp_path, monkeypatch, name
     for key, value in (("SPREAD_BPS", spread), ("SLIPPAGE_BPS", slippage), ("FEE_PER_SHARE", 0)):
         monkeypatch.setattr(config, key, value)
     assert run_regime(tmp_path, registration)
+
+
+@pytest.mark.parametrize("end", ["2026-06-10T16:00-04:00", "2026-06-10T15:59-04:00"])
+def test_review_values_every_bar_the_window_traded(end):
+    # The replay trades each bar that starts before the end, so the 15:55 bar belongs to both.
+    trade = {
+        "ticker": "AAA",
+        "direction": "LONG",
+        "shares": 10,
+        "entry": 100,
+        "entry_cost": 0,
+        "entry_at": "2026-06-10T19:50Z",
+    }
+    closed = {**trade, "ticker": "BBB", "exit_at": "2026-06-10T20:00Z", "exit_price": 97}
+    closed.update(pnl=-30, costs=0)
+    bars = {
+        symbol: [
+            {"timestamp": f"2026-06-10T{at}Z", "close": close}
+            for at, close in (("19:45", 500), ("19:50", 101), ("19:55", 104))
+        ]
+        for symbol in ("AAA", "BBB")
+    }
+    marked = marked_metrics([trade, closed], bars, "2026-06-10T15:50-04:00", end)
+    assert marked["marked_net_pnl"] == 40 - 30
+    assert marked["open_position_net_contribution"] == 40
+    assert marked["max_marked_drawdown"] == 20 - 10
