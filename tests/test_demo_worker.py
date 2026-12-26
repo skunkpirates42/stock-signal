@@ -542,7 +542,7 @@ def test_lost_lease_stops_the_child_without_publishing(store, worker, tmp_path, 
     assert list((tmp_path / "worker" / "results").iterdir()) == []
 
 
-def start_worker_process(store, tmp_path, ignored_signal=None, child_setup=""):
+def start_worker_process(store, tmp_path, ignored_signal=None, child_setup="", worker_setup=""):
     """Run the real command line, with a child that never finishes on its own."""
     pid_file = tmp_path / "pid"
     child = tmp_path / "endless_child.py"
@@ -560,8 +560,9 @@ def start_worker_process(store, tmp_path, ignored_signal=None, child_setup=""):
         "signal.signal(signal.SIGHUP, signal.SIG_DFL)\n"
         "ignored = %r\n"
         "if ignored: signal.signal(ignored, signal.SIG_IGN)\n"
+        "%s\n"
         "sys.exit(worker.main(['--job-db', %r, '--root', %r]))\n"
-        % (str(child), ignored_signal, str(store.db_path), str(tmp_path / "worker"))
+        % (str(child), ignored_signal, worker_setup, str(store.db_path), str(tmp_path / "worker"))
     )
     process = subprocess.Popen([sys.executable, "-c", script], cwd=str(ROOT))
     wait_for(pid_file.exists, seconds=30)
@@ -604,6 +605,50 @@ def test_stopping_the_worker_returns_its_run_to_the_queue(store, tmp_path, signa
     assert (status["state"], status["attempt"]["value"]) == ("queued", 0)
     contract.validate(contract.envelope(status))
     assert store.claim_next(lease_seconds=5).attempt == 1
+
+
+def test_stop_that_arrives_while_the_replay_starts_leaves_no_replay_behind(store, tmp_path):
+    job_id, _ = store.submit("local", run_request())
+    # Ctrl-C lands after the replay process exists, but before its worker watches it.
+    process, child_pid = start_worker_process(
+        store,
+        tmp_path,
+        worker_setup=(
+            "import os, pathlib, time\n"
+            "start = worker.subprocess.Popen\n"
+            "def interrupted_start(command, *args, **kwargs):\n"
+            "    child = start(command, *args, **kwargs)\n"
+            "    if command[0] == sys.executable:\n"
+            "        while not pathlib.Path(%r).exists(): time.sleep(0.05)\n"
+            "        os.kill(os.getpid(), signal.SIGINT)\n"
+            "        time.sleep(0.2)\n"
+            "    return child\n"
+            "worker.subprocess.Popen = interrupted_start\n" % str(tmp_path / "pid")
+        ),
+    )
+    try:
+        assert process.wait(timeout=20) == 0
+        assert process_is_gone(child_pid)
+    finally:
+        process.kill()
+        if not process_is_gone(child_pid):
+            os.kill(child_pid, signal.SIGKILL)
+    status = store.job_detail("local", job_id)["data"]["status"]
+    assert (status["state"], status["attempt"]["value"]) == ("queued", 0)
+
+
+def test_stop_during_a_replay_that_cannot_start_still_ends_the_worker(store, worker, monkeypatch):
+    job_id, _ = store.submit("local", run_request())
+
+    def stopped_and_failed(*args, **kwargs):
+        worker.request_stop()
+        raise OSError(errno.EAGAIN, "Resource temporarily unavailable")
+
+    monkeypatch.setattr(worker_module.subprocess, "Popen", stopped_and_failed)
+    assert worker.run_once() == "queued"
+    with pytest.raises(SystemExit):
+        worker.run_once()
+    assert store.job_detail("local", job_id)["data"]["status"]["state"] == "queued"
 
 
 def test_second_ctrl_c_does_not_interrupt_the_cleanup(store, tmp_path):
