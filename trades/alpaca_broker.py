@@ -328,10 +328,12 @@ class AlpacaBroker:
         filled_at = getattr(order, "filled_at", None)
         fill_at = utc(filled_at).isoformat() if filled_at else now()
         event: tuple[str, int] | None = None
+        error = state if state in FAILED_ORDER_STATES else None
         with _connect(self.db_path) as conn:
             row = dict(conn.execute("SELECT * FROM orders WHERE id=?", (order_id,)).fetchone())
             previous_state, previous_qty = row["state"], row["applied_qty"]
             qty, price = self._validated_cumulative_fill(row, order, state)
+            applied = qty
             payload = _payload(row)
             if self._is_bracket_leg(row):
                 payload["broker_qty"] = self._validated_leg_quantity(order, qty)
@@ -349,8 +351,18 @@ class AlpacaBroker:
                 else:
                     if self._is_bracket_leg(row):
                         self._require_settled_entry(conn, row)
-                    trade_closed = self._apply_exit_fill(
-                        conn, row, payload, qty, price, fill_at, state
+                        applied = self._applicable_leg_quantity(conn, row, qty)
+                        if applied < qty:
+                            error = f"Both legs filled: {qty - applied} of {qty} shares were extra"
+                            self.blocked = error  # the account may report them a moment later
+                    trade_closed = applied > row["applied_qty"] and self._apply_exit_fill(
+                        conn,
+                        row,
+                        payload,
+                        applied,
+                        price,
+                        fill_at,
+                        state if applied == qty else "filled",  # it had shares to spare
                     )
                     if trade_closed:
                         event = ("close", row["trade_id"])
@@ -362,11 +374,11 @@ class AlpacaBroker:
                     "broker_id": str(order.id),
                     "state": state,
                     "filled_qty": qty,
-                    "applied_qty": qty,
+                    "applied_qty": applied,
                     "fill_price": price,
                     "trade_id": row["trade_id"],
                     "payload_json": json.dumps(payload),
-                    "last_error": state if state in FAILED_ORDER_STATES else None,
+                    "last_error": error,
                     "updated_at": now(),
                 },
             )
@@ -452,6 +464,13 @@ class AlpacaBroker:
         ).fetchone()
         if entry and entry["state"] not in TERMINAL_ORDER_STATES:
             raise ValueError("Exit fill awaits the final quantity of its entry")
+
+    @staticmethod
+    def _applicable_leg_quantity(conn: sqlite3.Connection, leg: Mapping[str, Any], qty: int) -> int:
+        """In a fast market both legs can fill. The trade takes the shares it still has; the rest
+        changed only the account, whose mismatch blocks entries until someone corrects it."""
+        trade = conn.execute("SELECT * FROM trades WHERE id=?", (leg["trade_id"],)).fetchone()
+        return min(qty, leg["applied_qty"] + _remaining_shares(trade))
 
     @staticmethod
     def _apply_exit_fill(

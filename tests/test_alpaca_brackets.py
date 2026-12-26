@@ -5,7 +5,7 @@ from types import SimpleNamespace as NS
 import pytest
 
 from db.logger import _connect
-from tests.test_alpaca_broker import LONG, FakeClient, api_error
+from tests.test_alpaca_broker import LONG, FakeClient, LegacyBroker, api_error
 from trades.alpaca_broker import AlpacaBroker
 
 
@@ -152,6 +152,48 @@ def test_missing_legs_and_double_fill_block_new_entries(tmp_path):
     assert not b.reconcile()
     assert len(c.submitted) == 1
     assert b.open_position({**LONG, "ticker": "MSFT"}, 1) is None
+
+
+@pytest.mark.parametrize("target_qty, pnl", [(100, 350.0), (60, 110.0)])
+def test_both_legs_filling_blocks_only_until_the_extra_shares_are_bought_back(
+    tmp_path, target_qty, pnl
+):
+    c, b = setup(tmp_path)
+    parent = c.submitted[0]
+    c.fill(parent + "-limit", target_qty, 104, "filled" if target_qty == 100 else "canceled")
+    c.fill(parent + "-stop", 100, 98)
+    for _ in range(2):
+        assert not b.reconcile() and "exposure mismatch" in b.blocked
+    # Only the shares it had, bought at 100.5: 60 x 3.5 - 40 x 2.5 after a partial target.
+    with _connect(b.db_path) as conn:
+        trade = conn.execute("SELECT * FROM trades").fetchone()
+        assert (trade["outcome"], trade["pnl"], trade["remaining_shares"]) == ("WIN", pnl, 0)
+        extra = conn.execute("SELECT * FROM orders WHERE id LIKE '%-stop'").fetchone()
+        assert extra["filled_qty"] == 100 and f"{target_qty} of 100" in extra["last_error"]
+    assert [kind for kind, _ in b.events] == ["open", "close"]
+
+    c.positions["NVDA"] = 0  # bought back by hand
+    b = AlpacaBroker(client=c, db_path=b.db_path)
+    assert b.reconcile(), b.blocked
+    assert b.open_position({**LONG, "ticker": "MSFT"}, 1)
+
+
+def test_stop_filling_in_steps_past_a_partial_target_ends_the_trade_as_a_stop(tmp_path):
+    c, b = setup(tmp_path)
+    parent = c.submitted[0]
+    c.fill(parent + "-limit", 60, 104, "canceled")
+    c.fill(parent + "-stop", 20, 98, "partially_filled")
+    b.reconcile()
+    assert b.open_positions["NVDA"]["remaining_shares"] == 20
+    c.fill(parent + "-stop", 50, 98, "partially_filled")
+    # The account can report the extra sale a moment after the order does.
+    c.positions["NVDA"] = 0
+    assert not b.reconcile()
+    c.fill(parent + "-stop", 100, 98)
+    b.reconcile()
+    with _connect(b.db_path) as conn:
+        trade = conn.execute("SELECT * FROM trades").fetchone()
+    assert (trade["pnl"], trade["remaining_shares"], trade["exit_reason"]) == (110, 0, "stop")
 
 
 def test_rounding_and_invalid_levels_never_submit(tmp_path):
@@ -403,6 +445,35 @@ def test_flatten_retries_an_exit_the_broker_refused(tmp_path, monkeypatch):
     _flatten(c, b, monkeypatch, ticks=2)
     assert not b.open_positions and not c.get_all_positions()
     assert len(c.submitted) == 2
+
+
+@pytest.mark.parametrize("bracket", [True, False])
+def test_flatten_leaves_a_working_exit_alone(tmp_path, monkeypatch, bracket):
+    c = BracketClient()
+    b = (AlpacaBroker if bracket else LegacyBroker)(client=c, db_path=str(tmp_path / "exit.db"))
+    b.open_position(LONG, 0)
+    c.next_state = "new"
+    _flatten(c, b, monkeypatch, ticks=4)
+    exit_order = c.submitted[-1]
+    c.fill(exit_order, 40, 100, "partially_filled")
+    _flatten(c, b, monkeypatch, ticks=2)
+    assert len(c.submitted) == 2 and exit_order not in c.cancels
+    c.fill(exit_order, 100, 100)
+    _flatten(c, b, monkeypatch, ticks=1)
+    assert not b.open_positions and not c.get_all_positions()
+
+
+def test_accepted_entry_blocks_other_entries_until_it_fills(tmp_path):
+    c = BracketClient()
+    c.next_state = "accepted"
+    b = AlpacaBroker(client=c, db_path=str(tmp_path / "entry.db"))
+    b.open_position(LONG, 0)
+    assert not b.reconcile()
+    assert b.open_position({**LONG, "ticker": "MSFT"}, 0) is None
+    c.fill(c.submitted[0], 100, 100.5)
+    c.next_state = "filled"
+    assert b.reconcile(), b.blocked
+    assert b.open_position({**LONG, "ticker": "MSFT"}, 0)
 
 
 def test_flatten_keeps_protection_when_positions_become_unreadable(tmp_path, monkeypatch):
