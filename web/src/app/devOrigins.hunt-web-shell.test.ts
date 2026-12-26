@@ -17,7 +17,7 @@ function devServerRefuses(origin: string) {
   );
 }
 
-it("lets every address of this computer run the scripts of `pnpm dev`, and no other site", () => {
+it("lets every loopback address run the scripts of `pnpm dev`, and no other site", () => {
   vi.spyOn(console, "warn").mockImplementation(() => undefined);
   expect(devServerRefuses("http://localhost:3000")).toBe(false);
   expect(devServerRefuses("http://127.0.0.1:3000")).toBe(false);

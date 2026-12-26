@@ -18,6 +18,9 @@
 - Large performance fixture: it loads, and every budget passes except blocking time on the Overview (2004 and 3490 ms, budget 700). This is the cloud machine: `/` took 2195 to 2837 ms on this branch and 2397 to 2947 ms on 417b794, before the hunt, in five alternating runs.
 - docs/frontend/polling-and-recovery.md names only the button as a way out of a route error. Since r1 and r2 the page also loads again by itself, once, on a new query and on Back or Forward. A hunt may not edit `docs/`.
 
+- `pnpm dev` now works at localhost, 127.0.0.1 and [::1]. Next refuses its development scripts to any other address of the computer (D2). Hydration warnings show only in `pnpm dev`: twelve pages gave none in three locales and time zones.
+- `check-position-state.mjs` needs `CHROME_PATH` and the full address, `POSITION_TEST_URL=http://127.0.0.1:<port>/positions`. It passed in r3.
+
 ## For other areas
 
 - H1 -> web-data: open `/signals`, go to Research, let a new signal arrive, press Back. Expected: the current list at once, or soon. Actual: the cached list, however old, stays for 15 s as if it were current ("552 matching signals", then 553 after 15.0 s), also on the Overview, whose figures use the same refresh. `useRouteRefresh` waits one interval after mounting because "navigation already fetched the page" (docs/frontend/polling-and-recovery.md); that does not hold for Back and Forward. A refresh at every mount would bring back the request that issue #148 removed; refresh at once only when the page came from the cache.
@@ -25,8 +28,12 @@
 ## Decisions for the owner
 
 - D1 private finding in web/package.json, ask owner
+- D2 `pnpm dev` prints a Network address, but the page there is not interactive: Next refuses its scripts, so nothing refreshes and "Queue historical replay" reloads the page without a message. Options: (a) keep it, and use `pnpm build` and `pnpm start` from another device; (b) allow the computer's own network addresses in `allowedDevOrigins`; (c) start `pnpm dev` with `--hostname localhost`, so that the address is no longer offered. Recommendation: (c), because runs need a localhost address anyway and `pnpm start` serves the other devices.
 
 ## Settled
+
+- flow-run/H2: `pnpm dev` at 127.0.0.1 had the same defect as at the Network address: first figures, no refresh, dead buttons. 0a3d0e2 allows the loopback addresses, `lets every loopback address run the scripts of ...`; the Network address is D2.
+- In a checkout whose path has a space or a quote, the edit hook reported a lint failure after every web edit and neither formatted nor linted the file. ed399bc, `formats and lints the edited file in the checkout %s`.
 
 - signals/H3, market-data/H2: `pnpm build` failed without fonts.gstatic.com. 94e20c5; lint rejects `next/font/google`, and a build with a dead proxy went from exit 1 to exit 0. `every weight of the dashboard fonts loads` checks the files.
 - The Live/All switch on the Overview dropped the chosen dates, so the user saw all-time figures. c624251, `keeps the closed-trade dates on the Overview when the scope changes`.
@@ -49,7 +56,13 @@
 - The scope returns to Live after a visit to Research, Run history or the design system: the switch shows Live on those pages and no figure is mislabeled.
 - The error page does not recover by itself after a failed refresh: docs/frontend/polling-and-recovery.md decides this.
 
+- `/?source=all&source=live` shows live figures while the rail says All: only a hand-written address has the parameter twice.
+- A figure of 13 characters (-$1,234,567.89) is cut at a window width of 1101 px, at none of 14 other widths: a loss of over a million on a paper account of $100,000.
+- The edit hook skips files in a checkout whose path has `[`, `*` or a backslash: unusual names, and it did so before.
+- Back, Forward and a scope switch during an API failure: each loads at most three times, no loop, and the page recovers.
+
 ## Rounds
 
 - r1 2026-12-25: fixed 5, parked 0, handed over 0, dropped 4. Not checked: Firefox and WebKit, `global-error.tsx` in a browser, the large performance fixture, `pnpm dev`, a populated live account.
 - r2 2026-12-25: fixed 2, parked 0, handed over 1, dropped 3. The reviewer found no bug in the fixes. Not checked: Firefox (the new width check also runs there in CI) and WebKit, `pnpm dev`, a populated live account.
+- r3 2026-12-26: fixed 2, parked 0, handed over 0, dropped 3. Ran 31 addresses at three widths, six kinds of API failure, a large journal with long values at 15 widths, 57 inputs for the lint rules and 11 for the edit hook. Not checked: Firefox and WebKit, the performance budgets, [::1] in a browser (the session has no IPv6), macOS. The reviewer broke neither fix; it found that the new hook test could change the real repository's git config when git runs it, now fixed.
