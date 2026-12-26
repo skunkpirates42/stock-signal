@@ -7,13 +7,20 @@
 - `runtime_status.status` has a new value, `no data`: no symbol delivered a minute bar for five minutes plus `BAR_LATENESS_SECONDS` of session time. `blocked` and `unresolved` go first, `incomplete` after it. It clears with the first heartbeat after a bar. A silence that lasts until the close stays until midnight New York time. The web app shows every status other than `running` in the closed status line, so it needed no change.
 - A silence that starts less than about six minutes before the close is not reported.
 - The heartbeat alone never says anything about market data; `latest data` in the details is the time of the last batch.
+- `unresolved` also covers a position that the flatten policy should have closed in an earlier session (engine off, or policy changed later). It lasts until the exit in the next session.
+- `dashboard/prices.py` lets one request at a time ask the provider. Others wait one second, then get the last answer with its old times, or "unavailable". A hanging name lookup therefore holds at most one server thread each for prices and for the clock; waitress has four.
 
 ## For other areas
 
 ## Decisions for the owner
 
+- D1 After a change of `ACCOUNT_NAMESPACE` or `BROKER`, a local position of the old account stays open in the journal and no engine checks its stop or target. The new engine says "running"; only the old engine's row and the account name on the position card hint at it. Options: keep; or say on the position card and in the status line that no running engine watches this position. Recommendation: say it, without adopting the position.
+
 ## Settled
 
+- With `SESSION_POLICY=flatten`, an engine started after the close said "running" all night, or all weekend, although a position of that session was still open. 28fcc03, `test_position_that_missed_its_flatten_is_reported_after_the_close`.
+- After a change of `BROKER` or `ACCOUNT_NAMESPACE`, the state in which the old engine died ("blocked", "no data") stood in the closed status line like a current one. It now carries the time of its last heartbeat. 1cb4daf, `dates the state of an engine that no longer beats`.
+- With two open tabs and a name lookup that hangs for 20 seconds, `/positions` said "Position service unavailable" for 15 seconds although the journal was readable: queued price and clock requests held every server thread. bc2f608, `tests/test_hunt_flow_freshness__hanging_provider.py`.
 - During a session without any market data (network outage, refused stream login, computer sleep) the status line said "Heartbeat fresh" with no warning, for hours. d5795cc and e7cd258, `test_silent_stream_is_reported_until_bars_return`, `test_stream_that_never_delivers_is_reported`, `test_stream_lost_before_the_close_is_still_reported_in_the_evening`, all in `tests/test_hunt_flow_freshness__status.py`.
 - For up to five seconds after an incomplete bucket, a blocked engine showed as "incomplete", without the reason of the block. d5795cc, `test_missing_minutes_do_not_hide_a_blocked_engine`.
 - api/G1 and web-data/H2: with a computer clock slightly behind, /positions showed "Price unavailable" for the most traded symbols. 9449390, `test_price_from_a_slightly_faster_clock_is_shown`.
@@ -24,7 +31,10 @@
 
 - Failed polls could use up the browser's connections, because the body of an error answer is never read, and so prevent recovery: 30 failed requests in a row in Chromium each answered within 60 ms.
 - `latest data` could move backwards after an incomplete bucket: the start of a bucket is never later than the data time of the batch before it, and buckets of one time are closed in the same heartbeat. Read in the code, not run.
+- Rare settings (lateness of 5 to 200 seconds, flatten, early close, start in the middle of a session, one or all symbols silent) could show "running" while bars are missing, or a warning without cause: none in 16 simulated sessions compared with an independent check. An engine that is off or asleep over the close was not part of it.
+- An `ACCOUNT_NAMESPACE` with spaces, umlauts and a slash could break the status line: shown correctly in Chromium.
 
 ## Rounds
 
 - r1 2026-12-25: fixed 3, parked 0, handed over 0, dropped 2. Checked in Chromium with the real worker, API and web app: no engine, silent stream, stopped, running, API down. The session hours were simulated, because the market was closed. Left with live: flow-signal/H1, the hole in the windows after a silence. Not checked: a real Alpaca stream, real computer sleep, /positions with real prices, Firefox.
+- r2 2026-12-26: fixed 3, parked 0, handed over 0, dropped 2. One owner decision. Lens: rarely used settings. Checked in Chromium with the real worker, API and web app, also at 390 pixels width; the hanging lookup was simulated inside the API process. Not checked: a real Alpaca stream or account, real computer sleep, macOS, Firefox.
