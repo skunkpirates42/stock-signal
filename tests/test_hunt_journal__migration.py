@@ -54,7 +54,8 @@ def mapping(trade_id, **scope):
     "scope",
     [
         {"backend": "paper", "account": "local"},
-        {"backend": "local", "account": "local", "source": "Live"},
+        # Misspelled, for a trade from before sources were recorded.
+        {"backend": "local", "account": "local", "source": "Live", "recorded": None},
         {"backend": "local", "account": "local "},
         {"backend": "local", "account": "Unknown"},
         {"backend": "local", "account": ""},
@@ -75,6 +76,8 @@ def test_mapping_to_a_scope_no_engine_restores_keeps_execution_blocked(
     monkeypatch.setattr(config, "ACCOUNT_NAMESPACE", scope.pop("namespace", "local"))
     path = str(tmp_path / "journal.db")
     trade_id = legacy_open_trade(path)
+    with sqlite3.connect(path) as conn:
+        conn.execute("UPDATE trades SET source=?", (scope.pop("recorded", "live"),))
     if observed := scope.pop("observed", None):
         init_db(path)
         with _connect(path) as conn:
