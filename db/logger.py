@@ -1,6 +1,7 @@
 """Versioned SQLite journal. Audit timestamps never stand in for execution time."""
 
 import json
+import os
 import re
 import sqlite3
 import uuid
@@ -196,8 +197,9 @@ def _is_current(conn: sqlite3.Connection) -> bool:
 def init_db(db_path: DbPath | None = None) -> None:
     with _connect(db_path) as conn:
         # A replay holds the write lock almost without pause. Reading works beside it, so a
-        # service can start on a journal that needs no change.
-        if _is_current(conn):
+        # service can start on a journal that needs no change. A journal it may not write still
+        # fails below, before an engine runs on it.
+        if os.access(db_path or config.DB_PATH, os.W_OK) and _is_current(conn):
             return
         # start-live.sh starts the API and the engine together. Take the write lock before
         # reading the columns, or both services add the same one and the second crashes.
