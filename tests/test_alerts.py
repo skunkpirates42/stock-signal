@@ -1,7 +1,11 @@
 """Tests for the alert feed (pure) and desktop notifier (best-effort, mocked)."""
 
+import subprocess
 from unittest import mock
 
+import pytest
+
+import run_live
 from alerts.desktop import format_event, notify, notify_event
 from alerts.feed import build_alert_events
 
@@ -97,6 +101,20 @@ def test_notify_escapes_quotes():
         notify('has "quote"', "body")
         script = run.call_args[0][0][2]
         assert '\\"quote\\"' in script  # embedded quote is escaped, not left raw
+
+
+@pytest.mark.parametrize(
+    "failure", [subprocess.TimeoutExpired("osascript", 5), FileNotFoundError("osascript")]
+)
+def test_console_still_reports_a_trade_when_the_banner_fails(capsys, failure):
+    trade = {"ticker": "NVDA", "direction": "LONG", "shares": 50, "entry": 100.0}
+    with (
+        mock.patch("alerts.desktop.platform.system", return_value="Darwin"),
+        mock.patch("alerts.desktop.subprocess.run", side_effect=failure) as run,
+    ):
+        run_live.on_event("open", trade)
+    assert "50" in run.call_args[0][0][2]
+    assert "NVDA" in capsys.readouterr().out
 
 
 def test_notify_event_skips_wait_and_low_confidence():
