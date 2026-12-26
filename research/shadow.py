@@ -26,6 +26,23 @@ from trades.executor import FillPolicy, PaperBroker
 from trades.tracker import check_exit
 
 VARIANTS = ("baseline", "rvol")
+# Parts of the names of secrets and of settings that only the dashboard, the alerts, the LLM text,
+# the live broker or the replay use. No shadow decision or fill reads them, so a run may resume
+# after they change.
+UNUSED_SETTINGS = (
+    "KEY",
+    "SECRET",
+    "PATH",
+    "BROKER",
+    "PROVIDER",
+    "MODEL",
+    "URL",
+    "DASHBOARD",
+    "ALERT",
+    "ORDER_",
+    "BACKTEST_",
+    "ACCOUNT_",
+)
 
 
 def _json(value):
@@ -195,7 +212,7 @@ class ShadowRunner:
             for k, v in vars(config).items()
             if k.isupper()
             and isinstance(v, (str, int, float))
-            and not any(x in k for x in ("KEY", "SECRET", "PATH", "BROKER", "PROVIDER"))
+            and not any(x in k for x in UNUSED_SETTINGS)
         }
         return {
             "source": "shadow",
