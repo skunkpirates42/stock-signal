@@ -15,6 +15,8 @@
 - `tests/test_signals.py` pins ties as bearish in three tests (search "tie", "equal"); change them if D2 is answered with neutral.
 - The rvol and strength gates equal an independent oracle on 1,980 decisions (no exact tie among them) across DST changes, early closes, holidays and 30% missing bars.
 - A replay can hold the write lock of its journal for nearly its whole run (13.8 of 14.3 seconds with eight symbols and five sessions).
+- `scripts/backfill_reasoning.py` with the real SDKs against a local fake provider keeps every saved text and can be continued: killed halfway, a full disk, two runs at once, cut results, a batch with failed answers, and 429, 503 and dropped connections. A second Groq run asks only for rows that were not saved, so it pays again for up to 24 lost answers; an Anthropic batch must be collected with `--batch`, because a plain second run pays for all of it again.
+- Reading the journal works while a replay of the eight watchlist symbols writes to it (2,145 reads of the backfill's selection during a 48-second replay, none failed or took over 0.01 seconds). The replay commits once per session; in the review's simulation, a session of 24 or more symbols outgrew SQLite's cache and readers got "database is locked" after 5 seconds.
 
 ## For other areas
 
@@ -52,10 +54,16 @@
 - A `~` or an unbraced `$HOME` in `DB_PATH` inside `.env` stays literal: `.env.example` asks for an absolute path.
 - A byte order mark before the first `.env` line hides that setting: the shipped file starts with a comment, and the usual editors write none.
 - The strength gate can accept exactly equal returns through float noise (AAPL 208.08 to 209.10 against SPY 675.24 to 678.55), although equality should fail: the review found 2 cases in 20 million simulated pairs, and the gate is opt-in.
-- The backfill replaces an explanation that "Explain with AI" saved while the batch ran: both texts come from the same prompt, so the reader gets an equivalent explanation.
+- The backfill replaced an explanation that "Explain with AI" saved while the batch ran: no longer possible since e42188e, which keeps the saved one.
+- `poc.py` ends in "database is locked" when a replay writes to the same journal for over 30 seconds (reproduced): replays have a file of their own by default, its rows are marked `poc` and take no part in trading, and a second start works. At most one paid text is lost.
+- The Anthropic SDK sends the creation of a batch again when the connection breaks before the answer, so the backfill can pay for the same batch two or three times (reproduced with a fake server that had accepted the first): without the retry the user would start it again and pay just the same.
+- Two backfills at once pay twice, and the second says "updated 60 of 60 rows" although the first had saved them: nobody needs a second run, and every row ends with one complete text.
+- A full disk stops a Groq backfill at its next save and loses up to 25 paid texts: they cannot be saved then, and the limit is the one the script chose (flow-signal rejected it for Ctrl-C). An Anthropic batch is collected with the printed command.
+- `--resynthesize-template` skips live rows marked "template (fell back from ...)": the engine wrote those only between 2026-08-26 (6d45d79) and 2026-08-28 (cb18543), and "Explain with AI" still works on them.
 
 ## Rounds
 
 - r1 2026-12-25: fixed 2, parked 0, handed over 3, dropped 3. Restarted twice after failed merges, which needed no code change (H3), and a third time when the coordinator reopened the card: merged the newest bug-hunt, reread the area and its callers in live, api and research, found no new bug. The two fixes are unchanged since their independent review, so it was not repeated. Not checked: real provider responses, real market data, the pages in a browser, the network of the machine that ran the merge.
 - r2 2026-12-25: fixed 2, parked 0, handed over 1, dropped 5. Looked for the assumptions behind the r1 fixes and the r1 handovers (configured path, missing value read as a real one, confidence equal to agreement) in every file of the area and its callers. Not checked: real provider responses, real market data, the pages in a browser.
 - r3 2026-12-26: fixed 2, parked 0, handed over 0, dropped 4. Ran the real code on 20 bar shapes (quiet, crash, gap, halt, thin, penny, pinned, DST, early close, zero volume and others) against exact arithmetic, 24 `.env` variants, and the backfill with the real SDKs against a local fake provider. All bars were synthetic. Not checked: real market data, real provider responses, live against replay on the same bars, the pages in a browser.
+- r4 2026-12-26: fixed 0, parked 0, handed over 0, dropped 5. Lens: failures. Ran the backfill through eight interruptions, `poc.py` and the backfill's reads beside a real replay, and the gates on 560 decisions over bars with holes: a new gate that knows only the past, a reused one and a repeated call agreed. No open gaps or handovers were waiting. Not checked: a real provider, Alpaca, real market data, a power loss, `poc.py` on a full disk, the pages in a browser.
