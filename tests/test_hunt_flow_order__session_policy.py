@@ -46,6 +46,35 @@ def test_position_whose_session_close_was_missed_exits_on_the_next_bar(
     assert tuple(trade) == expected
 
 
+@pytest.mark.parametrize("missed_low, expected", [(97, "recovered_stop"), (99, "session_close")])
+def test_missed_session_close_does_not_hide_a_stop_touched_in_the_missed_bars(
+    tmp_path, monkeypatch, missed_low, expected
+):
+    monkeypatch.setattr(config, "SESSION_POLICY", "flatten")
+    db = str(tmp_path / "journal.db")
+    enter(db, "2026-06-10T19:45:00+00:00")
+    history = [bar("2026-06-10T19:45Z"), bar("2026-06-10T19:50Z") | {"low": missed_low}]
+    history += [bar("2026-06-10T19:55Z"), bar("2026-06-11T13:30Z")]
+    known = 1
+    monkeypatch.setattr("live.trader.get_bars", lambda *_: pd.DataFrame(history[:known]))
+    trader = LiveTrader(["AAA"], db)
+    trader.seed()
+
+    def down(*_):
+        raise ConnectionError("REST unavailable")
+
+    with monkeypatch.context() as outage:
+        outage.setattr("live.trader.get_bars", down)
+        trader.tick(utc("2026-06-11T13:35:05Z"))
+        trader.process_batch({"AAA": bar("2026-06-11T13:30Z")})
+    assert trader.broker.has_open("AAA")  # the missed bars are still unknown
+
+    known = 4
+    trader.process_batch({"AAA": bar("2026-06-11T13:35Z")})
+    with _connect(db) as conn:
+        assert conn.execute("SELECT exit_reason FROM trades").fetchone()[0] == expected
+
+
 def test_paper_position_whose_session_close_was_missed_exits_when_the_market_opens(
     tmp_path, monkeypatch
 ):

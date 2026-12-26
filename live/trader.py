@@ -472,7 +472,8 @@ class LiveTrader:
     def _session_exit_due(position, at):
         """True shortly before the close, and all day for a position of an earlier session.
 
-        The engine was not running when that session closed, so nothing recorded the exit.
+        That session closed without an exit: usually the engine was stopped, or the policy
+        was still overnight. The journal does not record which.
         """
         if config.SESSION_POLICY != "flatten" or not in_regular_hours(at):
             return False
@@ -684,7 +685,9 @@ class LiveTrader:
                 continue
             pending_exit = pos.get("pending_exit")
             flatten = config.SESSION_POLICY == "flatten" and flatten_due(decision_at)
-            if not self.is_alpaca and executable and (pending_exit or flatten):
+            # An overdue exit waits for the bars of a gap too: a stop may have been touched there.
+            overdue = pending_exit and not behind_gap
+            if not self.is_alpaca and executable and (overdue or flatten):
                 reason = pending_exit["reason"] if pending_exit else "session_close"
                 self._close_local(s, float(bar["close"]), reason, reason, decision_at)
                 exited.add(s)
