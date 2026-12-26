@@ -98,7 +98,10 @@ function JobProgress({ status }: Pick<JobDetailRecord, "status">) {
         </div>
       </dl>
       {status.state === "queued" && (
-        <p className="card-note">Waiting for the separate local worker to claim this run.</p>
+        <p className="card-note">
+          Waiting for the separate local worker to claim this run. If one is running and nothing
+          happens, compare the job database that it and the dashboard print when they start.
+        </p>
       )}
       {silent && (
         <p className={researchStyles["research-warning"]}>

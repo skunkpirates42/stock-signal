@@ -18,6 +18,7 @@ def request_logger(monkeypatch):
 
 def test_waitress_serves_configured_loopback_port(monkeypatch, tmp_path, request_logger, capsys):
     monkeypatch.setattr(run_dashboard.config, "DB_PATH", str(tmp_path / "dashboard.db"))
+    monkeypatch.setenv("DEMO_JOB_DB_PATH", str(tmp_path / "other-jobs.db"))
     monkeypatch.setattr(run_dashboard.config, "DASHBOARD_PORT", 8345)
     monkeypatch.setattr(run_dashboard, "configure_logging", Mock())
     server = Mock()
@@ -28,7 +29,9 @@ def test_waitress_serves_configured_loopback_port(monkeypatch, tmp_path, request
     app = server.call_args.args[0]
     assert server.call_args.kwargs == {"host": "127.0.0.1", "port": 8345}
     assert app.test_client().get("/api/status").status_code == 200
-    assert "GET '/api/status' 200" in capsys.readouterr().err
+    output = capsys.readouterr()
+    assert "GET '/api/status' 200" in output.err
+    assert str(tmp_path / "other-jobs.db") in output.out
 
 
 def test_request_log_stays_on_console_without_query_or_headers(request_logger, capsys, caplog):

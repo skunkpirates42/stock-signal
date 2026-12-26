@@ -181,3 +181,17 @@ it.each([
     });
   },
 );
+
+it("explains the localhost rule on a plain network address, where browsers have no randomUUID", async () => {
+  vi.stubGlobal("crypto", { getRandomValues: crypto.getRandomValues.bind(crypto) });
+  fetchResponse.mockResolvedValueOnce(
+    Response.json({ error: { code: "forbidden_origin", message: "" } }, { status: 403 }),
+  );
+  render(<RunForm catalog={catalog} />);
+  await submit();
+  expect(submittedChoices(0).idempotency_key).toMatch(/^[A-Za-z0-9_-]{8,128}$/);
+  expect(screen.getByRole("alert").textContent).toContain("localhost");
+  expect(
+    screen.getByRole<HTMLButtonElement>("button", { name: "Queue historical replay" }).disabled,
+  ).toBe(false);
+});

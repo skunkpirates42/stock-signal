@@ -9,6 +9,13 @@ import type { ReplayCatalog } from "@/lib/jobs/contracts";
 import { queueReplayRun } from "@/lib/runRequests";
 import Button from "@/components/Button";
 
+// Not crypto.randomUUID: browsers offer it only on localhost and https, and the form must still
+// send its request elsewhere to be told that runs need a localhost address.
+function newIdempotencyKey(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
 export default function RunForm({ catalog }: { catalog: ReplayCatalog }) {
   const router = useRouter();
   const datasets = catalog.datasets.filter((dataset) => dataset.available);
@@ -50,7 +57,7 @@ export default function RunForm({ catalog }: { catalog: ReplayCatalog }) {
     if (busy || !dataset || !windowId || !costId) return;
     setBusy(true);
     setError("");
-    key.current ??= crypto.randomUUID();
+    key.current ??= newIdempotencyKey();
     const outcome = await queueReplayRun({
       strategy_id: catalog.strategy.id,
       dataset_id: datasetId,
