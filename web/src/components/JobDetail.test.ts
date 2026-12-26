@@ -142,6 +142,7 @@ describe("historical job detail", () => {
 
   it.each([
     ["queued", "Waiting for the separate local worker"],
+    ["queued", "same DB_PATH as the dashboard"],
     ["cancel_requested", "Cancellation requested. The worker is stopping"],
     ["cancelled", "This run was cancelled before a result was published"],
   ] as const)("preserves the %s progress explanation", (state, explanation) => {

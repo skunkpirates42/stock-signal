@@ -568,6 +568,26 @@ def start_worker_process(store, tmp_path, ignored_signal=None, child_setup=""):
     return process, int(pid_file.read_text())
 
 
+def test_worker_names_the_queue_it_reads(tmp_path):
+    # Started with another DB_PATH than the dashboard, a worker waits on an empty queue of its own.
+    # The user can only find out by comparing the two paths.
+    completed = subprocess.run(
+        [sys.executable, "-m", "demo.worker", "--once"],
+        cwd=str(tmp_path),
+        env={
+            "PATH": os.environ["PATH"],
+            "PYTHONPATH": str(ROOT),
+            "DB_PATH": "fixture.db",
+            "DEMO_JOB_DB_PATH": "",
+        },
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert completed.returncode == 0, completed.stderr
+    assert str(tmp_path / "demo-jobs.db") in completed.stdout
+
+
 @pytest.mark.parametrize("signal_name", ["SIGINT", "SIGTERM", "SIGHUP"])
 def test_stopping_the_worker_returns_its_run_to_the_queue(store, tmp_path, signal_name):
     job_id, _ = store.submit("local", run_request())
