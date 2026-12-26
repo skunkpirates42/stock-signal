@@ -11,7 +11,13 @@ import pandas as pd
 import config
 from analytics.metrics import CLOSED, compute_metrics
 from analytics.research_review import review
-from backtest import check_replayable, export_result, normalize_bars, run_portfolio
+from backtest import (
+    check_replayable,
+    export_result,
+    manifest_for,
+    normalize_bars,
+    run_portfolio,
+)
 from data.sessions import calendar, session_bounds, utc
 from db.logger import _connect
 from signals.quality import POLICY, ResearchGate
@@ -22,6 +28,7 @@ __path__ = [str(Path(__file__).with_name("research"))]
 QUALITY_VARIANTS = ("baseline", "strength", "rvol", "both")
 REGIME_VARIANTS = ("baseline", "regime")
 REGIME_REGISTRATION_VERSION = "t07_regime_v1"
+OUTPUT_IN_USE = "Output directory must be empty; preserve prior experiment records"
 # The frozen labels of docs/experiments/cost-evidence.md: spread, slippage per fill, fee per share.
 COST_POLICIES = {"base-modeled-v1": (2, 1, 0), "adverse-modeled-v1": (5, 2, 0)}
 
@@ -242,8 +249,14 @@ def run_comparison(
             "Declare nonzero modeled costs, or explicitly use --allow-zero-costs for a frictionless check"
         )
     if output.exists() and any(output.iterdir()):
-        raise ValueError("Output directory must be empty; preserve prior experiment records")
-    raw = {s: pd.DataFrame(rows) for s, rows in json.loads(dataset.read_text()).items()}
+        raise ValueError(OUTPUT_IN_USE)
+    # A comparison runs for a long time. Record the code and data it loaded, not the files that
+    # an edit, a commit or a new download leaves on disk before the last replay.
+    code = manifest_for({}, feed)
+    code = {key: code[key] for key in ("revision", "source_sha256", "working_diff_sha256")}
+    dataset_bytes = dataset.read_bytes()
+    dataset_sha256 = hashlib.sha256(dataset_bytes).hexdigest()
+    raw = {s: pd.DataFrame(rows) for s, rows in json.loads(dataset_bytes).items()}
     check_replayable(raw)
     bars = {s: normalize_bars(df) for s, df in raw.items()}
     if "SPY" not in bars or not any(s != "SPY" for s in bars):
@@ -293,7 +306,7 @@ def run_comparison(
     population_fingerprint = hashlib.sha256(
         json.dumps(
             {
-                "dataset_file_sha256": hashlib.sha256(dataset.read_bytes()).hexdigest(),
+                "dataset_file_sha256": dataset_sha256,
                 "windows": windows,
                 "policy": POLICY,
             },
@@ -302,7 +315,7 @@ def run_comparison(
         ).encode()
     ).hexdigest()
     protocol = {
-        "dataset_file_sha256": hashlib.sha256(dataset.read_bytes()).hexdigest(),
+        "dataset_file_sha256": dataset_sha256,
         "dataset_metadata": meta,
         "windows": windows,
         "policy": POLICY,
@@ -345,7 +358,12 @@ def run_comparison(
         "allow_synthetic": allow_synthetic,
         "allow_zero_costs": allow_zero_costs,
     }
-    (output / "protocol.json").write_text(json.dumps(protocol, indent=2) + "\n")
+    try:
+        # Loading takes a while, so a second comparison can have found the directory empty too.
+        with (output / "protocol.json").open("x") as file:
+            file.write(json.dumps(protocol, indent=2) + "\n")
+    except FileExistsError:
+        raise ValueError(OUTPUT_IN_USE) from None
     summary = []
     indicator_cache = {}  # Reuse only within these fixed bars and unchanged settings.
     for w in windows:
@@ -363,6 +381,7 @@ def run_comparison(
                 evaluation_start=start,
                 indicator_cache=indicator_cache,
                 metadata={
+                    **code,
                     "window": w,
                     "quality_policy": POLICY,
                     "dataset_metadata": meta,

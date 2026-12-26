@@ -1,13 +1,17 @@
 """What research.py writes must be importable and reach the /research API unchanged."""
 
+import hashlib
 import json
 import shutil
+import subprocess
 from pathlib import Path
 
 import pandas as pd
 import pytest
 
+import backtest
 import config
+import research
 from analytics.research_review import review
 from dashboard.app import create_app
 from demo.artifacts import ArtifactImportError, ArtifactIndex
@@ -118,3 +122,86 @@ def test_paging_keeps_each_comparison_together_and_in_order(tmp_path, monkeypatc
     # A bookmarked page of an index that was deleted and imported again.
     forgotten = "/api/demo/v1/research?cursor=123e4567-e89b-12d3-a456-426614174000"
     assert client.get(forgotten).status_code == 404
+
+
+def test_second_comparison_cannot_replace_the_costs_a_running_one_recorded(tmp_path, monkeypatch):
+    # Base and adverse started at about the same time with one --output by mistake: both find it
+    # empty while they load, and the second one writes its protocol while the first one replays.
+    monkeypatch.setattr(config, "WARMUP_BARS", 10**6)  # records only; no signals needed
+    first_found_empty, second_is_ahead = [], []
+    load = research.check_replayable
+
+    def load_slowly(bars):
+        if not first_found_empty:
+            first_found_empty.append(True)
+            monkeypatch.setattr(config, "SPREAD_BPS", 5)
+            compare(tmp_path / "out")
+            second_is_ahead.append((tmp_path / "out" / "protocol.json").read_bytes())
+            monkeypatch.setattr(config, "SPREAD_BPS", 2)
+        load(bars)
+
+    monkeypatch.setattr(research, "check_replayable", load_slowly)
+    with pytest.raises(ValueError, match="Output directory must be empty"):
+        compare(tmp_path / "out")
+    assert (tmp_path / "out" / "protocol.json").read_bytes() == second_is_ahead[0]
+    details = saved_details(tmp_path, tmp_path / "out")
+    assert {d["run"]["cost_policy"]["spread_bps"] for d in details.values()} == {5}
+
+
+def test_files_changed_during_a_comparison_do_not_change_what_it_says_it_ran(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "WARMUP_BARS", 10**6)  # records only; no signals needed
+    dataset, code = tmp_path / "bars.json", tmp_path / "code"
+    shutil.copy(FIXTURES / "bars.json", dataset)
+    (tmp_path / "bars.meta.json").write_text('{"feed": "synthetic:copy"}')
+    digest = hashlib.sha256(dataset.read_bytes()).hexdigest()
+    code.mkdir()
+
+    def commit():
+        identity = ["-c", "user.name=t", "-c", "user.email=t@example.com"]
+        for command in (["add", "."], [*identity, "commit", "-qm", "x", "--no-gpg-sign"]):
+            subprocess.run(["git", *command], cwd=code, check=True)
+
+    subprocess.run(["git", "init", "-q"], cwd=code, check=True)
+    (code / "engine.py").write_text("LOADED = 1\n")
+    commit()
+    monkeypatch.setattr(backtest, "__file__", str(code / "backtest.py"))
+    loaded = backtest.manifest_for({}, "fixture")
+    check = research.check_replayable
+
+    def work_on_while_it_loads(bars):
+        dataset.write_text("{}")
+        (code / "engine.py").write_text("LOADED = 2\n")
+        commit()
+        (code / "engine.py").write_text("LOADED = 3\n")
+        check(bars)
+
+    monkeypatch.setattr(research, "check_replayable", work_on_while_it_loads)
+    compare(tmp_path / "out", dataset=dataset)
+    for detail in saved_details(tmp_path, tmp_path / "out").values():
+        assert detail["run"]["dataset_sha256"]["value"] == digest
+        for name, saved in detail["run"]["code"].items():
+            assert saved["value"] == loaded[name]
+
+
+def test_pages_answer_after_the_index_is_deleted_under_a_running_dashboard(tmp_path, monkeypatch):
+    # Deleting the index and importing again is how saved results are refreshed.
+    monkeypatch.setattr(config, "WARMUP_BARS", 10**6)  # records only; no signals needed
+    demo_db = tmp_path / "demo.db"
+    compare(tmp_path / "out")
+    old = ArtifactIndex(demo_db).import_directory(tmp_path / "out", synthetic=True).result_ids[0]
+    client = create_app(str(tmp_path / "journal.db"), demo_db_path=str(demo_db)).test_client()
+    artifact = client.get(f"/api/demo/v1/results/{old}").get_json()["data"]["artifacts"][0]["id"]
+    for gone in (
+        f"/results/{old}",
+        f"/results/{old}/artifacts/{artifact}",
+        f"/research?cursor={old}",
+    ):
+        demo_db.unlink()
+        assert client.get("/api/demo/v1" + gone).status_code == 404
+    demo_db.unlink()
+    for catalog in ("research", "datasets", "cost-profiles"):
+        response = client.get("/api/demo/v1/" + catalog)
+        assert response.status_code == 200
+        assert not any(response.get_json()["data"].values())
+    ArtifactIndex(demo_db).import_directory(tmp_path / "out", synthetic=True)
+    assert len(client.get("/api/demo/v1/research").get_json()["data"]["results"]) == 4
