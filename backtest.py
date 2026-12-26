@@ -105,11 +105,8 @@ def manifest_for(bars, feed, gate="baseline"):
     try:
         # The code's repository, not the caller's working directory; staged edits count.
         # A copy without its own repository can lie inside one that knows nothing about it.
-        subprocess.check_output(
-            ["git", "ls-files", "--error-unmatch", "--", Path(__file__).name],
-            cwd=root,
-            stderr=subprocess.DEVNULL,
-        )
+        if not subprocess.check_output(["git", "ls-files", "--", "."], cwd=root):
+            raise FileNotFoundError("the enclosing repository tracks none of this code")
         revision = subprocess.check_output(
             ["git", "rev-parse", "HEAD"], cwd=root, text=True
         ).strip()
