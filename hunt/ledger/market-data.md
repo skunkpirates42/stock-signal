@@ -13,8 +13,6 @@
 
 ## For other areas
 
-- H3 -> live: REST fails while the stream still delivers bars, and the windows have a hole (after a restart, a silence, a lost minute or a failed batch). Expected: one slow request, then stop checks go on. Actual: `process_batch` calls `_fill_gap` for all 8 symbols in a row before any stop check, and again on every batch (8, 16, 24 requests after three batches with a failing `get_bars`, counted again in r3). Calculated delay of the stop checks per batch: about 80 seconds when REST is silent (10 seconds each), about 72 when it answers 429 or 504 (9 seconds each, measured). Suggestion: after the first failed request, of any kind, skip the other symbols of that batch.
-- H4 -> run-queue: Ctrl-C reaches `python -m demo.worker` just after `_supervise` started the replay process and before its `try`. Expected: the replay process is stopped, then the run goes back to the queue. Actual: the run is queued again, but the replay process keeps running with no time limit, so a restarted worker can run the same job beside it. Reproduced once by sleeping 1.5 seconds after `subprocess.Popen` returned and sending SIGINT; without the sleep the process was gone. The window is normally very short. It is the likely cause of a failure in the first of two full test runs in r3: `test_stopping_the_worker_returns_its_run_to_the_queue[SIGINT]`, `process_is_gone` was False. The same test passed in the second run and in four parallel runs. Suggestion: hold the stop signals until the `try` that calls `_stop` is entered.
 
 ## Decisions for the owner
 
@@ -27,10 +25,14 @@
 - During a network outage or a refused login the live stream retried about 4,500 times a second, used a full CPU core and overwrote the 30 MB event log within seconds; refused sockets stayed open. It now waits 1 to 15 seconds between attempts and closes them. Commit 0b8a0c0, `tests/test_hunt_market_data__stream_reconnect.py`.
 - H1 (was handed to live): stopping `./start-live.sh` killed the engine without a shutdown record. Fixed by live in f0ebfdb and 22f8cdb. Checked on the merged tree with a simulated outage: SIGTERM and SIGINT during the reconnect wait both end the process within 1 second with status `stopped`.
 - H2, D3: `pnpm build` failed when the font host was unreachable. web-shell committed the font files (94e20c5, by its ledger; `next/font/local` is in the code), so the decision is no longer needed.
+- H3 (was handed to live): a dead REST server held up the stop checks of every batch. Fixed by live in 20bcffd and 3fefb58, by its ledger.
+- H4 (was handed to run-queue): Ctrl-C just after a replay started left it running beside the requeued run. Fixed by run-queue, by its ledger.
+- `backtest.py` and `poc.py` with Alpaca keys could use an unfinished last bar, with part of its prices and volume, when the request spanned the end of a five-minute bar. The SDK's retries after a 429 or 504 (3 seconds each) make that likely. `fetch_bars` now takes the time before it asks. Live was not affected, it has its own earlier cutoff. aebaa84, `tests/test_hunt_market_data__unfinished_bar.py`.
 
 ## Parked
 
 - `alerts.desktop.notify` waits for `osascript` (up to 5 s) on the trading thread, before the order for that signal is sent. A hang would delay orders. Not reproduced: needs macOS. Next step: time `notify` on the owner's Mac with 8 signals in one batch.
+- `fetch_bars` accepts a bar the moment its five minutes are over, but live waits 35 seconds more (`BAR_LATENESS_SECONDS`). If Alpaca completes a REST bar only some seconds later, `backtest.py` and `poc.py` can still read an unfinished last bar in that time. Not reproduced: needs real Alpaca data. Next step: during market hours, request the same bar 1, 5 and 40 seconds after its end and compare volume and close.
 
 ## Rejected
 
@@ -46,9 +48,13 @@
 
 - A long outage could still wipe the event log at the paced retry rate: needs about 54 hours of failures in a row.
 - The session calendar counts 2025-01-09 (exchange closed for a day of mourning) as a session: `docs/research-notes.md` already says extraordinary closures need calendar maintenance, dependencies are out of scope, and only a replay with a volume gate from early 2025 would notice.
+- The event log stops for good after a full disk: on a 128 KB disk filled while rotation was due, the log took every event again once space was free.
+- The event log loses events when `live.log.1` cannot be replaced: reproduced only with a directory in its place, which no feature creates.
+- The session calendar breaks when many threads load it at once: 16 threads over all days of 2024 to 2028 gave the same answers as one.
 
 ## Rounds
 
 - r1 2026-12-25: fixed 1, parked 1, handed over 2, dropped 4. Limits: no real Alpaca connection, no macOS notifications, no browser tests. Restarted twice after a failed merge build (H2); no product code changed, so the independent review was not repeated. Why the coordinator's machine could not reach the font host is unknown. A third restart, after the merge of live, broker and accounting r1, re-read the area and found no new bug; the independent review was again not repeated. Live has since fixed H1.
 - r2 2026-12-25: fixed 1, parked 0, handed over 1, dropped 2. Lens applied to the reconnect bug, the shutdown (H1) and the font download (H2). Read again and found nothing new: alert feed, desktop alerts, logging; session bounds and synthetic bars were run around holidays, early closes and clock changes. The parked `osascript` item still needs a Mac. Limits: no real Alpaca connection, no macOS, no browser tests, a connect timeout was not provoked. Restarted once after the merge: the test's own socket cleanup failed on macOS, where `shutdown()` on a listening socket raises ENOTCONN. The test server no longer needs that call; no product code changed. Reviewed again: no defect in the fix; the test does not check how long the connect limit is. Not run on macOS.
 - r3 2026-12-26: fixed 0, parked 0, handed over 1, dropped 4. No new bug in this area; a failed test run led to H4. Lens: the real code on more than 20 inputs. `fetch_bars` with the real SDK against a local HTTP server: 14 dates and sizes (clock changes, early closes, holidays, 5,000 bars in pages, 20,000 bars) gave exactly the expected bars; also a halted and a sparse symbol, 403, 429, 500, 504, a cut-off body and an empty answer; 150 calls leaked no sockets. `BarStream` against a local websocket server: reset, refused login, 1001 close, garbage frame. Alerts from a simulated live session of 500 bars and from a fake Alpaca account, session bounds on 16 special days, synthetic bars at 9 clock times, and the dashboard process under 400 requests. Limits: no real Alpaca connection, no macOS, no browser tests; the parked `osascript` item still needs a Mac. No product code or test changed. The independent reviewer found no bug either and corrected H3, which named an old function and only one of its causes.
+- r4 2026-12-26: fixed 1, parked 1, handed over 0, dropped 3. H3 and H4 are fixed by their areas. Lens: failures. `BarStream` against a local websocket server that refused a login twice for the connection limit, cut the connection after login and in the middle of a frame, closed with 1011, and with a callback that raised: all later bars arrived, one socket open at a time. Limits: no real Alpaca connection, no macOS, no browser tests; the parked `osascript` item still needs a Mac. The independent reviewer found no defect in the fix or its test.
