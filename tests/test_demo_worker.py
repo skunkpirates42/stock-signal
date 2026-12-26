@@ -17,6 +17,7 @@ import pytest
 
 import demo.worker as worker_module
 from demo.jobs import FAILURE_SUMMARIES, JobStore, LeaseLost
+from demo.read_service import DemoNotFound
 from demo.replay_catalog import COST_PROFILES, build_replay_request
 from demo.replay_child import EXIT_VALIDATION_FAILED
 from demo.worker import DemoWorker
@@ -918,3 +919,33 @@ def test_kept_log_never_holds_part_of_a_secret_split_at_the_read_start(
 def test_heartbeat_must_be_shorter_than_the_lease(store, tmp_path):
     with pytest.raises(ValueError):
         DemoWorker(store, tmp_path / "worker", lease_seconds=5, heartbeat_seconds=5)
+
+
+def test_deleted_job_database_starts_an_empty_queue_for_the_running_worker(store, worker):
+    lost_id, _ = store.submit("local", run_request())
+    for suffix in ("", "-wal", "-shm"):
+        Path(str(store.db_path) + suffix).unlink(missing_ok=True)
+    # The worker looks for work first: it must neither die nor find the deleted run.
+    assert worker.run_once() is None
+    assert store.list_jobs("local")["data"]["runs"] == []
+    with pytest.raises(DemoNotFound):
+        store.job_detail("local", lost_id)
+    job_id, _ = store.submit("local", run_request())
+    assert worker.run_once() == "completed"
+    assert store.job_detail("local", job_id)["data"]["status"]["state"] == "completed"
+
+
+def test_job_database_deleted_during_a_replay_ends_only_that_replay(
+    store, worker, tmp_path, monkeypatch
+):
+    store.submit("local", run_request())
+    delete_the_history = (
+        "import pathlib, time\n"
+        "[pathlib.Path(%r + end).unlink(missing_ok=True) for end in ('', '-wal', '-shm')]\n"
+        "time.sleep(60)\n" % str(store.db_path)
+    )
+    monkeypatch.setattr(worker_module, "CHILD_COMMAND", (sys.executable, "-c", delete_the_history))
+    worker.heartbeat_seconds = 0.2
+    assert worker.run_once() == "lease_lost"
+    assert list((tmp_path / "worker" / "attempts").iterdir()) == []
+    assert worker.run_once() is None
