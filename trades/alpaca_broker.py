@@ -703,10 +703,11 @@ class AlpacaBroker:
 
     @staticmethod
     def _count_known_legs_by_parent(orders: Iterable[Mapping[str, Any]]) -> dict[str, int]:
+        """Legs without a trade do not count: the engine died between the fill and the link."""
         counts: dict[str, int] = {}
         for row in orders:
             parent_id = _parent_order_id(row)
-            if parent_id:
+            if parent_id and row["trade_id"] is not None:
                 counts[parent_id] = counts.get(parent_id, 0) + 1
         return counts
 
