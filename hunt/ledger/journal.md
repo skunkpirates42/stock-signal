@@ -4,11 +4,14 @@
 
 ## Worth knowing
 
-- `start-live.sh` starts the API and the engine at the same moment; both call `init_db`. It now holds the write lock from the first read to the commit, and an interrupted migration rolls back.
+- `start-live.sh` starts the API and the engine at the same moment; both call `init_db`. A migration holds the write lock from its first read to the commit, and an interrupted one rolls back. Since r3 a journal with a complete, writable schema is only read.
+- Reading beside a replay works while its uncommitted day fits SQLite's page cache (about 2 MB). Above that SQLite locks readers out as well: with 60 symbols a start waited 5.4 seconds and then succeeded. The default 8 symbols stay far below.
 - The remote Turso probe was not run (no network, no credentials). The local probe passes.
 - Accounting postings and coverage are reachable only through `run_portfolio` arguments; no command or page supplies them.
 - `tag_existing_sources.py` works on one transaction; a dry run applies everything and rolls back (it still adds missing columns, as every start does). A known Alpaca account comes from `broker_observations`; a well-formed account ID is always accepted, because it may belong to an older paper account.
 - A journal with the very first schema (b58a55e) was migrated, mapped, closed by the local engine and read through the API without a problem.
+- A new table or index belongs in `TABLES`, a new signal or trade column in `SIGNALS` or `TRADES`: `_is_current` derives from them whether a migration is needed. A new column on any other table is added by neither.
+- Journals written by the backtest of each of the seven historical versions of `db/logger.py` (b58a55e to f883b49) open with the current API, engine and report, and every old value is unchanged.
 
 ## For other areas
 
@@ -28,6 +31,7 @@
 - After a legacy trade was mapped, /signals said that no trade was linked to its signal, because the signal kept an unknown scope. The signal now gets the same scope where its own is unknown and ticker and direction match. 6f9b95d, `test_mapped_trade_stays_linked_to_the_signal_that_opened_it`. For trades mapped earlier, run the same mapping again.
 - A mistyped `--db` left an empty database and said "Mapped row does not exist". 6f9b95d, `test_mapping_a_mistyped_database_creates_nothing`.
 - A dry run accepted a file whose items contradict each other. 7129063, `test_dry_run_reports_items_that_contradict_each_other`.
+- api/H4: the API could not start on a journal while a replay was writing to it; it waited 30 seconds and ended with "database is locked". 1707cd1, `test_a_service_starts_while_a_replay_writes_to_the_same_journal`. A journal the user may not write still stops the start (checked by hand as an ordinary user; root ignores file modes, so there is no test).
 
 ## Parked
 
@@ -39,8 +43,12 @@
 - `ACCOUNT_NAMESPACE=all` or `unknown` would act as a filter word in `scope_sql`: nobody names an account like that.
 - Reads followed by writes in `record_cashflow_posting` are not one locked transaction: only one replay writes to its run, and no shipped feature supplies postings.
 - A remote Turso probe that fails between its two databases can neither resume nor start again there: its README asks for disposable databases, and new ones work.
+- A replay run with aa3ab66 saved its trades as live, and the mapping refuses to change a known source: that commit was current for about two hours, and earlier journals have no source and can be mapped.
+- A mapping file with a byte order mark, a single object instead of a list, or no ID ends with a Python traceback: nothing is changed and the message names the cause.
+- A numpy integer would be stored as a blob: no shipped caller passes one (all columns of eight replays and eight live simulations checked).
 
 ## Rounds
 
 - r1 2026-12-25: fixed 2, parked 0, handed over 1, dropped 3. One gap left (G1). Lens: user flows and error paths. Not checked: remote Turso, a real old journal file, disk-full behavior.
 - r2 2026-12-25: fixed 5, parked 0, handed over 0, dropped 3. Settled G1 and signals/H4. Assumptions traced: a check and its write are safe apart, a valid-looking scope is one an engine restores, each row is mapped alone, a missing value is NULL. Not checked: remote Turso, a real old journal file, disk-full behavior, a real Alpaca account, the pages in a browser.
+- r3 2026-12-26: fixed 1, parked 0, handed over 0, dropped 3. Settled api/H4. Lens: 20+ real inputs: seven historical journals, eight data sets through replay and live simulation with random restarts, unusual paths, nine mapping files, 60 starts at once, a start beside a real replay, the local Turso probe. Not checked: remote Turso, the owner's own journal, disk-full behavior, a real Alpaca account, the pages in a browser.

@@ -1,6 +1,8 @@
 """Versioned SQLite journal. Audit timestamps never stand in for execution time."""
 
 import json
+import os
+import re
 import sqlite3
 import uuid
 from collections.abc import Iterator, Mapping
@@ -125,8 +127,80 @@ def replay_connection(db_path: DbPath) -> Iterator[sqlite3.Connection]:
         conn.close()
 
 
+TABLES = """
+CREATE TABLE IF NOT EXISTS runs (
+    id TEXT PRIMARY KEY, source TEXT, backend TEXT, account TEXT,
+    manifest_json TEXT NOT NULL, created_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS orders (
+    id TEXT PRIMARY KEY, broker_id TEXT, source TEXT, backend TEXT, account TEXT,
+    ticker TEXT, purpose TEXT, state TEXT, requested_qty INTEGER,
+    filled_qty INTEGER DEFAULT 0, fill_price REAL, applied_qty INTEGER DEFAULT 0,
+    signal_id INTEGER, trade_id INTEGER, payload_json TEXT, last_error TEXT,
+    created_at TEXT, updated_at TEXT);
+CREATE TABLE IF NOT EXISTS local_pending (
+    scope TEXT, ticker TEXT, payload_json TEXT, PRIMARY KEY(scope,ticker));
+CREATE TABLE IF NOT EXISTS runtime_status (
+    scope TEXT PRIMARY KEY, updated_at TEXT, data_at TEXT, status TEXT, detail TEXT);
+CREATE TABLE IF NOT EXISTS broker_observations (
+    account TEXT PRIMARY KEY, attempted_at TEXT, observed_at TEXT,
+    reconciled_at TEXT, status TEXT, positions_json TEXT);
+CREATE INDEX IF NOT EXISTS trades_scope ON trades(source, backend, account, outcome);
+CREATE UNIQUE INDEX IF NOT EXISTS trade_entry_order ON trades(entry_order_id)
+    WHERE entry_order_id IS NOT NULL;
+CREATE TABLE IF NOT EXISTS accounting_postings (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id TEXT NOT NULL, source TEXT NOT NULL, backend TEXT NOT NULL,
+    account TEXT NOT NULL, accounting_version INTEGER NOT NULL,
+    logical_key TEXT NOT NULL, event_kind TEXT NOT NULL, occurred_at TEXT,
+    action_key TEXT, revision_key TEXT, allocation_key TEXT, payment_id TEXT,
+    cash_delta TEXT NOT NULL DEFAULT '0', receivable_delta TEXT NOT NULL DEFAULT '0',
+    payable_delta TEXT NOT NULL DEFAULT '0', borrow_payable_delta TEXT NOT NULL DEFAULT '0',
+    refund_receivable_delta TEXT NOT NULL DEFAULT '0',
+    repayment_liability_delta TEXT NOT NULL DEFAULT '0',
+    unavailable_reason TEXT, payload_json TEXT NOT NULL, created_at TEXT NOT NULL,
+    UNIQUE(run_id, source, backend, account, accounting_version, logical_key));
+CREATE TABLE IF NOT EXISTS accounting_posting_conflicts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id TEXT NOT NULL, source TEXT NOT NULL, backend TEXT NOT NULL,
+    account TEXT NOT NULL, accounting_version INTEGER NOT NULL,
+    logical_key TEXT NOT NULL, existing_payload_json TEXT NOT NULL,
+    conflicting_payload_json TEXT NOT NULL, created_at TEXT NOT NULL,
+    UNIQUE(run_id, source, backend, account, accounting_version, logical_key,
+           conflicting_payload_json));
+CREATE TABLE IF NOT EXISTS accounting_coverage (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id TEXT NOT NULL, source TEXT NOT NULL, backend TEXT NOT NULL,
+    account TEXT NOT NULL, accounting_version INTEGER NOT NULL,
+    coverage_key TEXT NOT NULL, status TEXT NOT NULL, reason TEXT NOT NULL DEFAULT '',
+    affected_count INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL,
+    UNIQUE(run_id, source, backend, account, accounting_version, coverage_key));
+CREATE INDEX IF NOT EXISTS accounting_postings_scope
+    ON accounting_postings(run_id, source, backend, account, accounting_version);
+CREATE UNIQUE INDEX IF NOT EXISTS accounting_payment_identity
+    ON accounting_postings(run_id, source, backend, account, accounting_version, payment_id)
+    WHERE payment_id IS NOT NULL;
+"""
+
+
+def _is_current(conn: sqlite3.Connection) -> bool:
+    """Whether the journal already has everything that init_db would create."""
+    objects = {row["name"] for row in conn.execute("SELECT name FROM sqlite_master")}
+    if not objects >= {"schema_versions", *re.findall(r"IF NOT EXISTS (\w+)", TABLES)}:
+        return False
+    for table, columns in [("signals", SIGNALS), ("trades", TRADES)]:
+        if not {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")} >= set(columns):
+            return False
+    versions = {row["version"] for row in conn.execute("SELECT version FROM schema_versions")}
+    return versions >= {1, ACCOUNTING_VERSION}
+
+
 def init_db(db_path: DbPath | None = None) -> None:
     with _connect(db_path) as conn:
+        # A replay holds the write lock almost without pause. Reading works beside it, so a
+        # service can start on a journal that needs no change. A journal it may not write still
+        # fails below, before an engine runs on it.
+        if os.access(db_path or config.DB_PATH, os.W_OK) and _is_current(conn):
+            return
         # start-live.sh starts the API and the engine together. Take the write lock before
         # reading the columns, or both services add the same one and the second crashes.
         if not conn.in_transaction:
@@ -143,59 +217,7 @@ def init_db(db_path: DbPath | None = None) -> None:
                 if name not in existing:
                     conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {kind}")
         # Not executescript: it commits first, which would release the lock.
-        for statement in """
-            CREATE TABLE IF NOT EXISTS runs (
-                id TEXT PRIMARY KEY, source TEXT, backend TEXT, account TEXT,
-                manifest_json TEXT NOT NULL, created_at TEXT NOT NULL);
-            CREATE TABLE IF NOT EXISTS orders (
-                id TEXT PRIMARY KEY, broker_id TEXT, source TEXT, backend TEXT, account TEXT,
-                ticker TEXT, purpose TEXT, state TEXT, requested_qty INTEGER,
-                filled_qty INTEGER DEFAULT 0, fill_price REAL, applied_qty INTEGER DEFAULT 0,
-                signal_id INTEGER, trade_id INTEGER, payload_json TEXT, last_error TEXT,
-                created_at TEXT, updated_at TEXT);
-            CREATE TABLE IF NOT EXISTS local_pending (
-                scope TEXT, ticker TEXT, payload_json TEXT, PRIMARY KEY(scope,ticker));
-            CREATE TABLE IF NOT EXISTS runtime_status (
-                scope TEXT PRIMARY KEY, updated_at TEXT, data_at TEXT, status TEXT, detail TEXT);
-            CREATE TABLE IF NOT EXISTS broker_observations (
-                account TEXT PRIMARY KEY, attempted_at TEXT, observed_at TEXT,
-                reconciled_at TEXT, status TEXT, positions_json TEXT);
-            CREATE INDEX IF NOT EXISTS trades_scope ON trades(source, backend, account, outcome);
-            CREATE UNIQUE INDEX IF NOT EXISTS trade_entry_order ON trades(entry_order_id)
-                WHERE entry_order_id IS NOT NULL;
-            CREATE TABLE IF NOT EXISTS accounting_postings (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                run_id TEXT NOT NULL, source TEXT NOT NULL, backend TEXT NOT NULL,
-                account TEXT NOT NULL, accounting_version INTEGER NOT NULL,
-                logical_key TEXT NOT NULL, event_kind TEXT NOT NULL, occurred_at TEXT,
-                action_key TEXT, revision_key TEXT, allocation_key TEXT, payment_id TEXT,
-                cash_delta TEXT NOT NULL DEFAULT '0', receivable_delta TEXT NOT NULL DEFAULT '0',
-                payable_delta TEXT NOT NULL DEFAULT '0', borrow_payable_delta TEXT NOT NULL DEFAULT '0',
-                refund_receivable_delta TEXT NOT NULL DEFAULT '0',
-                repayment_liability_delta TEXT NOT NULL DEFAULT '0',
-                unavailable_reason TEXT, payload_json TEXT NOT NULL, created_at TEXT NOT NULL,
-                UNIQUE(run_id, source, backend, account, accounting_version, logical_key));
-            CREATE TABLE IF NOT EXISTS accounting_posting_conflicts (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                run_id TEXT NOT NULL, source TEXT NOT NULL, backend TEXT NOT NULL,
-                account TEXT NOT NULL, accounting_version INTEGER NOT NULL,
-                logical_key TEXT NOT NULL, existing_payload_json TEXT NOT NULL,
-                conflicting_payload_json TEXT NOT NULL, created_at TEXT NOT NULL,
-                UNIQUE(run_id, source, backend, account, accounting_version, logical_key,
-                       conflicting_payload_json));
-            CREATE TABLE IF NOT EXISTS accounting_coverage (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                run_id TEXT NOT NULL, source TEXT NOT NULL, backend TEXT NOT NULL,
-                account TEXT NOT NULL, accounting_version INTEGER NOT NULL,
-                coverage_key TEXT NOT NULL, status TEXT NOT NULL, reason TEXT NOT NULL DEFAULT '',
-                affected_count INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL,
-                UNIQUE(run_id, source, backend, account, accounting_version, coverage_key));
-            CREATE INDEX IF NOT EXISTS accounting_postings_scope
-                ON accounting_postings(run_id, source, backend, account, accounting_version);
-            CREATE UNIQUE INDEX IF NOT EXISTS accounting_payment_identity
-                ON accounting_postings(run_id, source, backend, account, accounting_version, payment_id)
-                WHERE payment_id IS NOT NULL;
-        """.split(";"):
+        for statement in TABLES.split(";"):
             conn.execute(statement)
         conn.execute("INSERT OR IGNORE INTO schema_versions VALUES (1, ?)", (now(),))
         conn.execute(

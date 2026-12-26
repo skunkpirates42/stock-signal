@@ -1,12 +1,20 @@
 """The documented mapping of open positions that are older than execution scopes."""
 
 import sqlite3
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
 import config
 from dashboard.signal_search import SignalSearch, search_signals
-from db.logger import _connect, init_db, log_signal, log_trade_open
+from db.logger import (
+    _connect,
+    init_db,
+    load_open_positions,
+    log_signal,
+    log_trade_open,
+    replay_connection,
+)
 from live.trader import LiveTrader
 from scripts.tag_existing_sources import tag
 
@@ -135,3 +143,22 @@ def test_dry_run_reports_items_that_contradict_each_other(tmp_path):
 
     with pytest.raises(ValueError, match="conflicts"):
         tag(path, items, dry_run=True)
+
+
+def test_a_service_starts_while_a_replay_writes_to_the_same_journal(tmp_path, monkeypatch):
+    path = str(tmp_path / "journal.db")
+    init_db(path)
+    real_connect = sqlite3.connect
+    with replay_connection(path) as replay:
+        replay.execute("INSERT INTO runtime_status(scope) VALUES ('replay')")
+
+        def service():
+            # A thread has no replay connection of its own, like a separate process.
+            init_db(path)
+            return load_open_positions(path)
+
+        monkeypatch.setattr(
+            sqlite3, "connect", lambda *a, **kw: real_connect(*a, **{**kw, "timeout": 0.1})
+        )
+        with ThreadPoolExecutor() as pool:
+            assert pool.submit(service).result() == []
