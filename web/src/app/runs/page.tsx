@@ -17,7 +17,15 @@ export default async function RunsPage({
 }) {
   const { cursor } = await searchParams;
   if (cursor !== undefined && !isOpaqueDemoId(cursor)) notFound();
-  const { data, warnings } = await getJobs(cursor);
+  let page;
+  try {
+    page = await getJobs(cursor);
+  } catch (error) {
+    // The job database was replaced since this address was opened.
+    if (error instanceof Error && error.name === "DemoNotFound") notFound();
+    throw error;
+  }
+  const { data, warnings } = page;
   return (
     <Page>
       <ServerDataRefresh />
