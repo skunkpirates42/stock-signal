@@ -258,3 +258,19 @@ def test_share_price_above_the_position_size_is_named(tmp_path, monkeypatch, cap
         (line,) = [line for line in text.splitlines() if "BRK.A" in line]
         assert "one share" in line
         assert not any(name in line for name in [*traded, "FLAT"])
+
+
+def test_manifest_ignores_a_repository_that_does_not_track_this_code(tmp_path, monkeypatch):
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com"]
+    subprocess.check_call([*git, "init", "-q"], cwd=tmp_path)
+    subprocess.check_call([*git, "commit", "-q", "--allow-empty", "-m", "other"], cwd=tmp_path)
+    copy = tmp_path / "stock-signal"
+    copy.mkdir()
+    (copy / "backtest.py").write_text("a = 1\n")
+    monkeypatch.setattr(backtest, "__file__", str(copy / "backtest.py"))
+    assert backtest.manifest_for({}, "fixture")["revision"] == "unknown"
+    # Committed there, the same code is identified by that repository.
+    subprocess.check_call([*git, "add", "."], cwd=tmp_path)
+    subprocess.check_call([*git, "commit", "-q", "-m", "vendored"], cwd=tmp_path)
+    head = subprocess.check_output([*git, "rev-parse", "HEAD"], cwd=tmp_path, text=True).strip()
+    assert backtest.manifest_for({}, "fixture")["revision"] == head

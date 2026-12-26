@@ -99,6 +99,12 @@ def manifest_for(bars, feed, gate="baseline"):
     root = Path(__file__).resolve().parent
     try:
         # The code's repository, not the caller's working directory; staged edits count.
+        # A copy without its own repository can lie inside one that knows nothing about it.
+        subprocess.check_output(
+            ["git", "ls-files", "--error-unmatch", "--", Path(__file__).name],
+            cwd=root,
+            stderr=subprocess.DEVNULL,
+        )
         revision = subprocess.check_output(
             ["git", "rev-parse", "HEAD"], cwd=root, text=True
         ).strip()
