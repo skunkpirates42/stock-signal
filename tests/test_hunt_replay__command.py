@@ -227,11 +227,13 @@ def test_numbers_saved_as_text_replay_like_numbers(tmp_path, monkeypatch):
     assert trades[0] and trades[0] == trades[1]
 
 
-@pytest.mark.parametrize("broken", ["empty", "null close"])
+@pytest.mark.parametrize("broken", ["empty", "null close", "high below close"])
 def test_refused_dataset_names_the_symbol_at_fault(tmp_path, monkeypatch, capsys, broken):
     bars = json.loads(FIXTURE.read_text())
     if broken == "empty":
         bars["QQQ"] = []
+    elif broken == "high below close":
+        bars["QQQ"][70]["high"] = bars["QQQ"][70]["low"]
     else:
         bars["QQQ"][70]["close"] = None
     dataset = tmp_path / "input.json"
