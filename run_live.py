@@ -67,6 +67,24 @@ def _handle_termination(handler) -> None:
             signal.signal(number, handler)
 
 
+def _print_market_status() -> None:
+    # Only a line for the reader. The trading API can fail while the bars still arrive, and the
+    # local broker never needs it, so a lost answer must not keep open positions unwatched.
+    try:
+        clock = market_clock()
+    except Exception as exc:
+        log_event(logger, "market_clock_unavailable", logging.WARNING, exc_info=True)
+        print(f"Market status unavailable ({type(exc).__name__}); starting anyway.")
+        return
+    status = "OPEN" if clock.is_open else "CLOSED"
+    print(f"Market is {status} (now {clock.timestamp:%Y-%m-%d %H:%M %Z}).")
+    if not clock.is_open:
+        print(
+            f"Next open: {clock.next_open:%Y-%m-%d %H:%M %Z}. "
+            "The loop will connect and idle until bars start flowing."
+        )
+
+
 def main() -> None:
     configure_logging("live")
     _handle_termination(_stop_on_terminate)
@@ -80,14 +98,7 @@ def main() -> None:
     )
     print(f"Broker: {broker_mode}.")
 
-    clock = market_clock()
-    status = "OPEN" if clock.is_open else "CLOSED"
-    print(f"Market is {status} (now {clock.timestamp:%Y-%m-%d %H:%M %Z}).")
-    if not clock.is_open:
-        print(
-            f"Next open: {clock.next_open:%Y-%m-%d %H:%M %Z}. "
-            "The loop will connect and idle until bars start flowing."
-        )
+    _print_market_status()
 
     trader = LiveTrader(config.WATCHLIST)
     trader.on_event = on_event

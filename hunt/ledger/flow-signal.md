@@ -31,6 +31,7 @@
 - When the journal could not be written halfway through a batch, or the engine died there, a local entry could be lost: its signal stayed on /signals without a trade or a reason. 34935ef, `test_entry_whose_trade_could_not_be_saved_opens_on_the_next_bar`, `test_signal_is_not_journaled_without_the_entry_it_announces`, `test_dropped_entry_whose_reason_could_not_be_saved_gets_it_later`.
 - When bars had queued up and the batch completed by a new minute failed, that minute was lost too, so the ticker also missed the next bar with its signal and stop check. 9211e35, `test_failed_batch_does_not_cost_the_minute_that_completed_it`.
 - `scripts/backfill_reasoning.py` stopped while it waited for an Anthropic batch (Ctrl-C, sleep, lost connection) lost the paid texts, and the next run paid again. It now prints the command that collects them (`--batch ID`), and a saved batch no longer replaces an explanation that arrived meanwhile. 4381ba5 and e42188e, `test_interrupted_backfill_collects_the_batch_it_already_paid_for`.
+- One lost request for the market clock at the start ended the engine, and `start-live.sh` then stopped the API and dashboard too, also with open positions and with `BROKER=local`, which never needs that API. The answer is only printed. Sibling of live's c3cc1b1. ff59be2, `test_lost_market_clock_request_does_not_end_the_start`.
 
 ## Parked
 
@@ -47,9 +48,14 @@
 - "Explain with AI" pressed again after a reload, while the first request still runs, asks and pays twice: at most one short answer. Read in the code, not run.
 - An interrupted Groq backfill loses up to 25 texts: a comment in the script chooses that limit.
 - `run_live.py` ends at the start when REST does not answer: it stops with the error before anything trades.
+- (r4) Figures or reasons on /signals could differ from what happened: 32 simulated runs of three or four sessions (lost minutes, failing REST, restarts, both session policies, clock change, early closes) and 8 paper runs with asynchronous, refused and rejected orders. Indicators, entry prices, outcomes and skip reasons in the search answer equal an independent calculation; no duplicates. All 785 rows of one run render with a matching tally, ATR arithmetic and missing-trade note.
+- (r4) A signal can say "a position in this ticker closed on the same bar" although the stop was touched in an earlier, missed bar: the engine closes it while it handles this bar, and it takes no new entry then on purpose.
+- (r4) With `BROKER=alpaca`, a lost account request at the start still ends the engine: without the account ID it cannot know which positions are its own, and the stop and target rest at Alpaca. Read in the code, not run.
+- (r4) The default `LLM_MODEL`, Claude Haiku 4.5, might no longer be served: listed as active on 2026-12-10.
 
 ## Rounds
 
 - r1 2026-12-25: fixed 2, parked 0, handed over 1, dropped 3. Settled the open halves of web-data/G1 and web-views/G1. Checked in Chromium with the real API on a simulated live journal. Not checked: a real Alpaca stream or account, a real LLM provider, macOS notifications, Firefox.
 - r2 2026-12-26: fixed 2, parked 0, handed over 0, dropped 3. One owner decision. Lens: rarely used settings and filters. The provider rules come from the documentation in the Groq SDK and from Claude API documentation; the fixes ran only against fakes. Not checked: a real LLM provider, a real Alpaca stream or account, the pages in a browser (no web file changed).
 - r3 2026-12-26: fixed 3, parked 0, handed over 0, dropped 5. Lens: interruptions. Failed, and for the local engine also killed, at each journal connection of a simulated session. Not checked: a real power loss, a replay that really holds the lock for 30 seconds, a real Alpaca stream or account, a real Anthropic batch, the pages in a browser (no web file changed). The review found that the first form of the backfill fix could save into the default journal instead of the one named with `--db`, and could replace a newer explanation; both fixed.
+- r4 2026-12-26: fixed 1, parked 0, handed over 0, dropped 4. Lens: fresh eyes. No new owner decision; D1 and D2 are still unanswered. Not checked: a real Alpaca stream or account, a real LLM provider, `start-live.sh` end to end, the pages in a browser (no web file changed; rows were rendered in jsdom). The review found that the test missed an HTTP error answer (503), which the SDK raises as a class of its own; added.
