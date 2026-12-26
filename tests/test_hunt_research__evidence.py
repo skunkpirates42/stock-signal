@@ -7,7 +7,7 @@ import pandas as pd
 import pytest
 
 import config
-from analytics.research_review import review
+from analytics.research_review import marked_metrics, review
 from data.sessions import session_bounds
 from research import run_comparison
 
@@ -169,3 +169,71 @@ def test_registered_run_uses_the_costs_it_registered(tmp_path, monkeypatch, name
     for key, value in (("SPREAD_BPS", spread), ("SLIPPAGE_BPS", slippage), ("FEE_PER_SHARE", 0)):
         monkeypatch.setattr(config, key, value)
     assert run_regime(tmp_path, registration)
+
+
+@pytest.mark.parametrize("end", ["2026-06-10T16:00-04:00", "2026-06-10T15:59-04:00"])
+def test_review_values_every_bar_the_window_traded(end):
+    # The replay trades each bar that starts before the end, so the 15:55 bar belongs to both.
+    trade = {
+        "ticker": "AAA",
+        "direction": "LONG",
+        "shares": 10,
+        "entry": 100,
+        "entry_cost": 0,
+        "entry_at": "2026-06-10T19:50Z",
+    }
+    closed = {**trade, "ticker": "BBB", "exit_at": "2026-06-10T20:00Z", "exit_price": 97}
+    closed.update(pnl=-30, costs=0)
+    bars = {
+        symbol: [
+            {"timestamp": f"2026-06-10T{at}Z", "close": close}
+            for at, close in (("19:45", 500), ("19:50", 101), ("19:55", 104))
+        ]
+        for symbol in ("AAA", "BBB")
+    }
+    marked = marked_metrics([trade, closed], bars, "2026-06-10T15:50-04:00", end)
+    assert marked["marked_net_pnl"] == 40 - 30
+    assert marked["open_position_net_contribution"] == 40
+    assert marked["max_marked_drawdown"] == 20 - 10
+
+
+def test_review_accepts_windows_that_meet_inside_the_last_bar(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "WARMUP_BARS", 10**6)  # sessions only; no signals needed
+    windows = json.loads((FIXTURES / "windows.json").read_text())
+    windows[0]["end"] = windows[1]["start"] = "2026-06-09T15:59-04:00"
+    (tmp_path / "windows.json").write_text(json.dumps(windows))
+    run_comparison(
+        FIXTURES / "bars.json", tmp_path / "windows.json", tmp_path / "out", allow_synthetic=True
+    )
+    for row in review(tmp_path / "out")["trials"]:
+        assert set(row["eligible_sessions"]) <= set(row["marked"]["marked_pnl_by_session"])
+
+
+def test_result_without_the_best_ticker_leaves_out_its_open_position(tmp_path, monkeypatch):
+    # The window ends while positions are open, and part of the best ticker's gain is unrealized.
+    windows = json.loads((FIXTURES / "windows.json").read_text())
+    windows[1]["end"] = "2026-06-10T19:30Z"
+    (tmp_path / "windows.json").write_text(json.dumps(windows))
+    out = tmp_path / "out"
+    run_comparison(FIXTURES / "bars.json", tmp_path / "windows.json", out, allow_synthetic=True)
+    open_gains = 0
+    for row in review(out)["trials"]:
+        folder = out / row["window"] / row["variant"]
+        last = {
+            symbol: rows[-1]["close"]
+            for symbol, rows in json.loads((folder / "bars.json").read_text()).items()
+        }
+        by_ticker = {}
+        for trade in json.loads((folder / "trades.json").read_text()):
+            pnl = trade["pnl"]
+            if trade["outcome"] == "OPEN":
+                sign = 1 if trade["direction"] == "LONG" else -1
+                pnl = sign * (last[trade["ticker"]] - trade["entry"]) * trade["shares"]
+                pnl -= trade["entry_cost"]
+            by_ticker.setdefault(trade["ticker"], {}).setdefault(trade["outcome"], []).append(pnl)
+        totals = {t: sum(map(sum, outcomes.values())) for t, outcomes in by_ticker.items()}
+        best = max(totals, key=totals.get, default=None)
+        open_gains += abs(sum(by_ticker.get(best, {}).get("OPEN", []))) > 1
+        others = sum(total for ticker, total in totals.items() if ticker != best)
+        assert row["removal"]["without_best_ticker"] == pytest.approx(others, abs=0.01)
+    assert open_gains

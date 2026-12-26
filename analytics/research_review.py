@@ -289,8 +289,9 @@ def marked_metrics(trades, bars, start, end, capital=100000, cashflows=()):
         index = pd.to_datetime(df.timestamp, utc=True) + pd.Timedelta(minutes=5)
         prices[symbol] = pd.Series(df.close.to_numpy(dtype=float), index=index)
     marks = pd.DataFrame(prices).sort_index().ffill()
-    # Replay windows select bar starts, so the final completed mark can equal end.
-    marks = marks[(marks.index > utc(start)) & (marks.index <= utc(end))]
+    # Replay windows select bar starts, so the close of the final bar can come at or after end.
+    bar_starts = marks.index - pd.Timedelta(minutes=5)
+    marks = marks[(marks.index > utc(start)) & (bar_starts < utc(end))]
     if marks.empty:
         raise ValueError("No valuation observations in window")
     idx = marks.index
@@ -360,6 +361,17 @@ def marked_metrics(trades, bars, start, end, capital=100000, cashflows=()):
             "Marks use IEX observations; missing observations can produce stale marks.",
             "Exposure mean weights observations equally, not overnight elapsed time.",
         ],
+    }
+
+
+def _marked_net_by_ticker(trades, bars, start, end, capital):
+    """Net contribution of each traded ticker, with its open position valued at the last mark."""
+    by_ticker = {}
+    for trade in trades:
+        by_ticker.setdefault(trade["ticker"], []).append(trade)
+    return {
+        ticker: marked_metrics(rows, {ticker: bars[ticker]}, start, end, capital)["marked_net_pnl"]
+        for ticker, rows in by_ticker.items()
     }
 
 
@@ -607,6 +619,13 @@ def review(root, *, min_sessions=60):
         eligible_sessions = inventory.get("eligible", sorted(marked["marked_pnl_by_session"]))
         closed = [t for t in trades if t.get("outcome") in CLOSED]
         concentration = _subgroups(trades)["ticker"]
+        marked_by_ticker = _marked_net_by_ticker(
+            trades,
+            bars,
+            row["window"]["start"],
+            row["window"]["end"],
+            manifest["settings"]["STARTING_CAPITAL"],
+        )
         total_abs = sum(abs(float(t.get("pnl") or 0)) for t in closed)
         coverage = artifact["accounting"]["coverage"]
         coverage_complete = (
@@ -679,7 +698,7 @@ def review(root, *, min_sessions=60):
                         default=0,
                     ),
                     "without_best_ticker": marked["marked_net_pnl"]
-                    - max((value["net_pnl"] for value in concentration.values()), default=0),
+                    - max(marked_by_ticker.values(), default=0),
                 },
             }
         )
