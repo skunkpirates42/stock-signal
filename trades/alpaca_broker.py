@@ -16,7 +16,7 @@ from typing import Any, overload
 
 import config
 from app_logging import log_event
-from data.sessions import utc
+from data.sessions import session_bounds, utc
 from db.logger import (
     DbPath,
     _connect,
@@ -82,6 +82,23 @@ def _remaining_shares(trade: Mapping[str, Any]) -> int:
 
 def outcome(pnl: float) -> str:
     return "WIN" if pnl > 0 else "LOSS" if pnl < 0 else "BREAKEVEN"
+
+
+def _bars_held(entry_at: str, exit_at: str) -> int:
+    """Five-minute session bars in which a position was open, its first and last included.
+
+    The broker holds positions while the engine is off, so observed bars can be too few.
+    """
+    bar = timedelta(minutes=5)
+    entered, exited = utc(entry_at).floor("5min"), utc(exit_at)
+    bars = 0
+    day = entered.normalize() + timedelta(hours=17)  # noon or 13:00 in New York
+    while day.date() <= exited.date():
+        session = session_bounds(day)
+        if session:
+            bars += max(0, math.ceil((min(exited, session[1]) - max(entered, session[0])) / bar))
+        day += timedelta(days=1)
+    return bars
 
 
 class AlpacaBroker:
@@ -461,14 +478,16 @@ class AlpacaBroker:
         if remaining == 0:
             total_exit = trade["entry"] + signed * gross / trade["shares"]
             elapsed = None  # legacy trades have no entry time
+            bars = trade["observed_bars"] or 0
             if trade["entry_at"]:
                 held = datetime.fromisoformat(fill_at) - datetime.fromisoformat(trade["entry_at"])
                 elapsed = max(0, held.total_seconds())
+                bars = _bars_held(trade["entry_at"], fill_at) or bars
             values.update(
                 outcome=outcome(round(gross, 2)),
                 exit_price=total_exit,
                 closed_at=now(),
-                bars_held=trade["observed_bars"] or 0,
+                bars_held=bars,
                 exit_bar=payload.get("exit_bar"),
                 elapsed_seconds=elapsed,
             )
