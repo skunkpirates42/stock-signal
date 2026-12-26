@@ -9,7 +9,7 @@
 - The Overview counts closed trades only. The profit of a partial Alpaca exit appears there when the trade closes, while `realized_pnl` in `db/logger.py` counts it at once.
 - `tests/test_correctness.py` (replay) compares the whole `/api/metrics` answer with a saved snapshot, so a new field there turns it red. What describes an account goes into `/api/portfolios`; its `replay` field names run, feed and what was left out.
 - `FiguresBasis.tsx` holds the notes under the P&L: costs, replay run, assumed starting balance.
-- `bars_held` of an Alpaca trade comes from the fill times and the session calendar since r3; a trade without an entry time keeps the count of observed bars. The local simulator counts observed bars, including missed ones that REST supplied. Trades closed before r3 keep their old, too low number.
+- `bars_held` of an Alpaca trade comes from the fill times and the session calendar since r3; a trade without an entry time keeps the count of observed bars. The local simulator counts observed bars, including missed ones that REST supplied. A session exit that fills seconds after 15:55 counts the 15:55 bar, so it can show one bar more than the simulator. Trades closed before r3 keep their old, too low number.
 
 ## For other areas
 
@@ -31,7 +31,7 @@
 - Found by the review: when two replays ran at once and the older one wrote last, `report.py` said that the other one "has no trades". `test_finished_replay_is_not_called_empty_when_another_wrote_last`. 34b8873.
 - Sibling of accounting/S6: for an Alpaca account the Overview showed equity and drawdown % from an assumed $100,000 without saying so. The figures wait for accounting/D4. `says that the balance behind equity and drawdown is assumed, unless it is simulated`. f043b65, 5471ce0.
 - Sibling of replay/S8: with the default cost rates of zero, the Overview called P&L "net of recorded costs" although none was recorded, and with rates set it never showed the amount; `report.py` said nothing about costs. Both now do. `shows the recorded costs, and does not present missing ones as deducted`, `test_report_says_what_costs_the_pnl_contains`. f043b65, 5471ce0.
-- An Alpaca trade that stayed open while the engine was off counted only the bars the engine saw: entry on June 10, engine stopped after one bar, target filled on June 12, shown as 1 bar held instead of 167, so "Avg bars held" was too low. Every Alpaca trade also lacked the bar in which it closed. 2e99c4e, `test_bars_held_include_those_the_engine_was_not_running_for`.
+- An Alpaca trade that stayed open while the engine was off counted only the bars the engine saw: entry on June 10, engine stopped after one bar, target filled on June 12, shown as 1 bar held instead of 167, so "Avg bars held" was too low. A trade closed by its stop or target also lacked the bar in which it closed. 2e99c4e, `test_bars_held_include_those_the_engine_was_not_running_for`, `test_legacy_trade_without_entry_time_keeps_its_observed_bars`.
 
 ## Parked
 
@@ -43,7 +43,7 @@
 - A restored local position without entry cost could crash its close: the migration sets 0, not NULL.
 - A negative "Additional cost per trade" raises the expectancy: a mistyped sign in a hypothetical field, and the field shows it.
 - The Live/All switch in the side rail keeps the account, so "All" can still show one live account: the account field and the text say so.
-- (r3) A kill or a failed batch could change the figures: the local engine with random faults, restarts and costs (1,211 closed or open trades, 295 faults, both session policies) matched a separate calculation of P&L, costs, bars held, first touched level and capital. With REST failing at random, one trade passed a touched level, which is the known unfilled hole in live.md.
+- (r3) A kill or a failed batch could change the figures: the local engine with random faults, restarts and costs (1,211 trades, 295 faults, both session policies) matched a separate calculation of P&L, costs, bars held, first touched level and capital. With REST failing at random, one trade passed a touched level, which is the known unfilled hole in live.md.
 - (r3) A kill after any one of 534 journal commits of eight Alpaca trades (target, partial target then stop, flatten, both directions) changed `/api/metrics` only where the exit was saved but never sent: that is flow-order/D5.
 
 ## Rounds
