@@ -27,7 +27,7 @@ def hanging_providers(monkeypatch):
 
     monkeypatch.setattr("dashboard.prices.requests.get", hang)
     monkeypatch.setattr(dashboard_app, "synthesize", hang)
-    yield waiting
+    yield Mock(waiting=waiting, released=released)
     released.set()
 
 
@@ -56,9 +56,16 @@ def served_port(monkeypatch, tmp_path, hanging_providers):
     monkeypatch.setattr(run_dashboard, "serve", serve)
     run_dashboard.main()
     server = waitress.create_server(*serve.call_args.args, **{**serve.call_args.kwargs, "port": 0})
-    threading.Thread(target=server.run, daemon=True).start()
+    loop = threading.Thread(target=server.run, daemon=True)
+    loop.start()
     yield server.effective_port
-    server.close()
+    # In this order, or a late handler writes to a descriptor that the next test's file has reused.
+    hanging_providers.released.set()
+    server.task_dispatcher.shutdown(timeout=10)
+    assert not server.task_dispatcher.threads
+    server.trigger.pull_trigger(server.close)
+    loop.join(10)
+    assert not loop.is_alive()
 
 
 def test_status_answers_while_every_provider_hangs(served_port, hanging_providers):
@@ -78,7 +85,7 @@ def test_status_answers_while_every_provider_hangs(served_port, hanging_provider
         ("POST", "/api/signals/2/explain"),
     ]:
         send(method, path)
-        assert hanging_providers.acquire(timeout=5), path
+        assert hanging_providers.waiting.acquire(timeout=5), path
 
     try:
         # The web app calls the status unavailable after 10 seconds.

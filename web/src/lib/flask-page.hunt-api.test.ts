@@ -183,7 +183,7 @@ it("does not present figures of a journal without closed trades", async () => {
   expect(card("Avg win / loss")).toBe("— / —");
 });
 
-it("dates each alert in the reader's time, so that an old one does not look like today's", async () => {
+it("dates alerts and signals in the reader's time, so that an old one does not look like today's", async () => {
   vi.stubEnv("TZ", "America/New_York");
   openPage({
     "/api/metrics": { n_closed: 0 },
@@ -191,9 +191,15 @@ it("dates each alert in the reader's time, so that an old one does not look like
       { ...signal(2, "SPY"), order_ts: "2026-03-10T15:00:00.123456+00:00" },
       { ...signal(1, "SPY"), order_ts: "2026-03-05T15:00:00.123456+00:00" },
     ],
+    "/api/signals": [{ ...signal(1, "SPY"), bar_timestamp: "2026-03-05 14:55:00+00:00" }],
   });
   await vi.waitFor(() => expect(document.querySelectorAll(".alertrow")).toHaveLength(2));
   const [newer, older] = [...document.querySelectorAll(".atime")].map((e) => e.textContent!);
-  expect(newer).toMatch(/\b10\b.*\b11:00/);
-  expect(older).toMatch(/\b5\b.*\b10:00/);
+  expect(newer).toMatch(/\b10\b.*\b11[:.]00/);
+  expect(older).toMatch(/\b5\b.*\b10[:.]00/);
+  await vi.waitFor(() =>
+    expect(document.querySelector("#signals tbody td:last-child")!.textContent).toMatch(
+      /\b5\b.*\b0?9[:.]55/,
+    ),
+  );
 });
