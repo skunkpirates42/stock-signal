@@ -151,14 +151,34 @@ class LiveTrader:
         return broker
 
     def seed(self):
+        """Load the history. A symbol whose request fails is filled with its first live bar."""
+        failed = None
         for s in self.symbols:
-            records = self._completed_history(s)
+            try:
+                records = self._completed_history(s)
+            except Exception as exc:
+                failed = exc
+                self.incomplete.add(s)
+                self._log_unfilled(s)
+                continue
             self._exit_on_missed_bars(s, records)
             self.windows[s] = deque(records, maxlen=self.window_size)
             if records:
                 self.last_closed[s] = records[-1]["timestamp"]
+        if failed and self.incomplete.issuperset(self.symbols):
+            raise failed  # nothing works: say so instead of starting without any history
         self.seeded = True
         self.unfilled_gaps = set(self.symbols)
+
+    def _log_unfilled(self, symbol):
+        log_event(
+            logger,
+            "bar_gap_unfilled",
+            logging.WARNING,
+            exc_info=True,
+            scope=self.scope,
+            ticker=symbol,
+        )
 
     def _completed_history(self, symbol):
         cutoff = utc(datetime.now(timezone.utc)) - pd.Timedelta(seconds=config.BAR_LATENESS_SECONDS)
@@ -224,14 +244,7 @@ class LiveTrader:
         try:
             history = self._completed_history(symbol)
         except Exception:
-            log_event(
-                logger,
-                "bar_gap_unfilled",
-                logging.WARNING,
-                exc_info=True,
-                scope=self.scope,
-                ticker=symbol,
-            )
+            self._log_unfilled(symbol)
             return False
         self.unfilled_gaps.discard(symbol)
         window = self.windows[symbol]

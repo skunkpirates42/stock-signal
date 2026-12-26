@@ -265,3 +265,47 @@ def test_position_closed_by_a_missed_bar_is_not_reentered_on_the_same_bar(tmp_pa
     signals = trader.process_batch({"AAA": bar("2026-06-10T18:35Z")})
     assert journaled_exit(trader)[0] == "recovered_stop"
     assert signals["AAA"]["skip_reason"] == "exited_this_bar"
+
+
+def test_one_failed_request_does_not_end_the_start(tmp_path, monkeypatch):
+    rest = Rest(monkeypatch, "2026-06-10T13:30Z", 6)
+    down = {"AAA"}
+
+    def get(symbol, limit):
+        if symbol in down:
+            raise ConnectionError("connection reset")
+        return rest.get(symbol, limit)
+
+    monkeypatch.setattr("live.trader.get_bars", get)
+    trader = LiveTrader(["AAA", "BBB"], str(tmp_path / "journal.db"))
+    opened = {
+        "ticker": "AAA",
+        "direction": "LONG",
+        "entry": 100.0,
+        "stop": 98.0,
+        "target": 104.0,
+        "shares": 1,
+        "entry_bar": 0,
+        "entry_at": "2026-06-10T13:35:00+00:00",
+    }
+    log_trade_open(opened, trader.db_path, "live")
+    trader = LiveTrader(["AAA", "BBB"], trader.db_path)
+    rest.bars[utc("2026-06-10T13:45Z")] = bar("2026-06-10T13:45Z", low=97)
+    trader.seed()
+    trader.tick("2026-06-10T13:59Z")
+    with _connect(trader.db_path) as conn:
+        status, detail = conn.execute("SELECT status, detail FROM runtime_status").fetchone()
+    assert status == "incomplete" and "AAA" in detail and "BBB" not in detail
+
+    down.clear()
+    trader.process_batch({s: bar("2026-06-10T14:00Z") for s in trader.symbols})
+    assert held(trader, "AAA") == held(trader, "BBB")
+    assert len(held(trader, "AAA")) == 7
+    assert journaled_exit(trader) == ("recovered_stop", 98, "2026-06-10T13:50:00+00:00")
+
+
+def test_start_without_any_history_says_why(tmp_path, monkeypatch):
+    Rest(monkeypatch, "2026-06-10T13:30Z", 6).down = True
+    trader = LiveTrader(["AAA", "BBB"], str(tmp_path / "journal.db"))
+    with pytest.raises(ConnectionError, match="REST unavailable"):
+        trader.seed()

@@ -111,6 +111,8 @@ def main() -> None:
 
     print(f"Seeding {len(config.WATCHLIST)} watchlist windows from REST history...")
     trader.seed()
+    if trader.incomplete:
+        print(f"No history yet for {', '.join(sorted(trader.incomplete))}; asking again later.")
     print("Seeded. Subscribing to 1-min IEX bars, aggregating to 5-min. Ctrl-C to stop.\n")
 
     worker = TradingWorker(trader)
