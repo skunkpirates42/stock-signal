@@ -227,11 +227,13 @@ def test_numbers_saved_as_text_replay_like_numbers(tmp_path, monkeypatch):
     assert trades[0] and trades[0] == trades[1]
 
 
-@pytest.mark.parametrize("broken", ["empty", "null close"])
+@pytest.mark.parametrize("broken", ["empty", "null close", "high below close"])
 def test_refused_dataset_names_the_symbol_at_fault(tmp_path, monkeypatch, capsys, broken):
     bars = json.loads(FIXTURE.read_text())
     if broken == "empty":
         bars["QQQ"] = []
+    elif broken == "high below close":
+        bars["QQQ"][70]["high"] = bars["QQQ"][70]["low"]
     else:
         bars["QQQ"][70]["close"] = None
     dataset = tmp_path / "input.json"
@@ -377,3 +379,62 @@ def test_another_writer_gets_the_journal_between_the_days_of_a_replay(tmp_path, 
     backtest.run_portfolio(bars, db)
     writer.join()
     assert written == [1]
+
+
+def test_replay_without_a_dataset_covers_the_watchlist_and_says_the_bars_are_synthetic(
+    tmp_path, monkeypatch, capsys
+):
+    monkeypatch.setattr(backtest.config, "WATCHLIST", ["AAPL", "SPY"])
+    monkeypatch.setattr(backtest.config, "BACKTEST_BARS", 60)
+    out = tmp_path / "out"
+    run_command(monkeypatch, "--output", out, "--db", tmp_path / "replay.db")
+    saved = {
+        name: json.loads((out / name).read_text())
+        for name in ("bars.json", "bars.meta.json", "manifest.json")
+    }
+    assert {s: len(rows) for s, rows in saved["bars.json"].items()} == {"AAPL": 60, "SPY": 60}
+    # Prices nobody ever traded at must not pass for market data, here or when used again.
+    for feed in (
+        capsys.readouterr().out,
+        (out / "report.txt").read_text(),
+        saved["bars.meta.json"]["feed"],
+        saved["manifest.json"]["feed"],
+    ):
+        assert "synthetic" in feed
+
+
+def test_dataset_saved_newest_first_with_repeated_bars_gives_the_same_result(tmp_path, monkeypatch):
+    # Some providers answer newest first, and joined downloads repeat the bars where they meet.
+    bars = {s: rows[:78] for s, rows in json.loads(FIXTURE.read_text()).items()}
+    results = []
+    for name, rows_of in (
+        ("sorted", lambda rows: rows),
+        ("reversed", lambda rows: rows[::-1] + rows[:5]),
+    ):
+        dataset = tmp_path / f"{name}.json"
+        dataset.write_text(json.dumps({s: rows_of(rows) for s, rows in bars.items()}))
+        out = tmp_path / name
+        run_command(monkeypatch, "--dataset", dataset, "--output", out, "--db", tmp_path / "db")
+        manifest = json.loads((out / "manifest.json").read_text())
+        metrics = json.loads((out / "metrics.json").read_text())
+        results.append((manifest["dataset_sha256"], metrics))
+    assert results[0] == results[1]
+    assert results[0][1]["n_closed"] > 0
+
+
+@pytest.mark.parametrize("policy,held_overnight", [("overnight", True), ("flatten", False)])
+def test_report_describes_the_session_policy_that_was_replayed(
+    tmp_path, monkeypatch, policy, held_overnight
+):
+    monkeypatch.setattr(backtest.config, "SESSION_POLICY", policy)
+    out = tmp_path / "out"
+    run_command(monkeypatch, "--dataset", FIXTURE, "--output", out, "--db", tmp_path / "replay.db")
+    trades = [t for t in json.loads((out / "trades.json").read_text()) if t["exit_at"]]
+    assert any(t["entry_at"][:10] < t["exit_at"][:10] for t in trades) == held_overnight
+    (line,) = [
+        line
+        for line in (out / "report.txt").read_text().splitlines()
+        if line.startswith("Session exits")
+    ]
+    assert ("none" in line) == held_overnight
+    assert ("before session end" in line) != held_overnight
