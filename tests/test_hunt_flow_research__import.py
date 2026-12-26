@@ -123,6 +123,30 @@ def test_paging_keeps_each_comparison_together_and_in_order(tmp_path, monkeypatc
     assert client.get(forgotten).status_code == 404
 
 
+def test_second_comparison_cannot_replace_the_costs_a_running_one_recorded(tmp_path, monkeypatch):
+    # Base and adverse started at about the same time with one --output by mistake: both find it
+    # empty while they load, and the second one writes its protocol while the first one replays.
+    monkeypatch.setattr(config, "WARMUP_BARS", 10**6)  # records only; no signals needed
+    first_found_empty, second_is_ahead = [], []
+    load = research.check_replayable
+
+    def load_slowly(bars):
+        if not first_found_empty:
+            first_found_empty.append(True)
+            monkeypatch.setattr(config, "SPREAD_BPS", 5)
+            compare(tmp_path / "out")
+            second_is_ahead.append((tmp_path / "out" / "protocol.json").read_bytes())
+            monkeypatch.setattr(config, "SPREAD_BPS", 2)
+        load(bars)
+
+    monkeypatch.setattr(research, "check_replayable", load_slowly)
+    with pytest.raises(ValueError, match="Output directory must be empty"):
+        compare(tmp_path / "out")
+    assert (tmp_path / "out" / "protocol.json").read_bytes() == second_is_ahead[0]
+    details = saved_details(tmp_path, tmp_path / "out")
+    assert {d["run"]["cost_policy"]["spread_bps"] for d in details.values()} == {5}
+
+
 def test_files_changed_during_a_comparison_do_not_change_what_it_says_it_ran(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "WARMUP_BARS", 10**6)  # records only; no signals needed
     dataset, code = tmp_path / "bars.json", tmp_path / "code"

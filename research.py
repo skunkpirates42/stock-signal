@@ -358,7 +358,12 @@ def run_comparison(
         "allow_synthetic": allow_synthetic,
         "allow_zero_costs": allow_zero_costs,
     }
-    (output / "protocol.json").write_text(json.dumps(protocol, indent=2) + "\n")
+    try:
+        # Loading takes a while, so a second comparison can have found the directory empty too.
+        with (output / "protocol.json").open("x") as file:
+            file.write(json.dumps(protocol, indent=2) + "\n")
+    except FileExistsError:
+        raise ValueError(OUTPUT_IN_USE) from None
     summary = []
     indicator_cache = {}  # Reuse only within these fixed bars and unchanged settings.
     for w in windows:
