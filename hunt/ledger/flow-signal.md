@@ -30,7 +30,7 @@
 - With `GROQ_MODEL` set to a model outside the qwen family (gpt-oss, Llama), every explanation failed, because `reasoning_effort="none"` was sent to all. c10f017, `test_groq_models_of_other_families_explain_too`, `test_groq_scratchpad_is_not_saved_as_the_explanation`.
 - When the journal could not be written halfway through a batch, or the engine died there, a local entry could be lost: its signal stayed on /signals without a trade or a reason. 34935ef, `test_entry_whose_trade_could_not_be_saved_opens_on_the_next_bar`, `test_signal_is_not_journaled_without_the_entry_it_announces`, `test_dropped_entry_whose_reason_could_not_be_saved_gets_it_later`.
 - When bars had queued up and the batch completed by a new minute failed, that minute was lost too, so the ticker also missed the next bar with its signal and stop check. 9211e35, `test_failed_batch_does_not_cost_the_minute_that_completed_it`.
-- `scripts/backfill_reasoning.py` stopped while it waited for an Anthropic batch (Ctrl-C, sleep, lost connection) lost the paid texts, and the next run paid again. It now prints the command that collects them (`--batch ID`), and a saved batch no longer replaces an explanation that arrived meanwhile. 4381ba5, `test_interrupted_backfill_collects_the_batch_it_already_paid_for`.
+- `scripts/backfill_reasoning.py` stopped while it waited for an Anthropic batch (Ctrl-C, sleep, lost connection) lost the paid texts, and the next run paid again. It now prints the command that collects them (`--batch ID`), and a saved batch no longer replaces an explanation that arrived meanwhile. 4381ba5 and e42188e, `test_interrupted_backfill_collects_the_batch_it_already_paid_for`.
 
 ## Parked
 
