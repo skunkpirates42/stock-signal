@@ -423,7 +423,7 @@ class LiveTrader:
             self.broker.reconcile()
             for s, pos in list(self.broker.open_positions.items()):
                 pending = pos.get("pending_exit")
-                if pending or (config.SESSION_POLICY == "flatten" and flatten_due(ts)):
+                if pending or self._session_exit_due(pos, ts):
                     reason = pending["reason"] if pending else "session_close"
                     self.broker.close_position(
                         s, pos["entry"], reason, self.bar_count.get(s, 0), exit_reason=reason
@@ -431,10 +431,11 @@ class LiveTrader:
             # Every reconciliation above, close_position's included, resets the block.
             if self.legacy_blocked:
                 self.broker.blocked = self.legacy_blocked
-        if not self.is_alpaca and config.SESSION_POLICY == "flatten" and flatten_due(ts):
+        if not self.is_alpaca:
             for pos in self.broker.open_positions.values():
-                pos["pending_exit"] = {"reason": "session_close"}
-                save_position(pos, self.db_path)
+                if self._session_exit_due(pos, ts):
+                    pos["pending_exit"] = {"reason": "session_close"}
+                    save_position(pos, self.db_path)
         if self.worker_recovery_required:
             self.broker.blocked = self.broker.blocked or self.worker_error
         self._broker_events()
@@ -466,6 +467,18 @@ class LiveTrader:
             or "Worker heartbeat; data freshness is separate",
             db_path=self.db_path,
         )
+
+    @staticmethod
+    def _session_exit_due(position, at):
+        """True shortly before the close, and all day for a position of an earlier session.
+
+        That session closed without an exit: usually the engine was stopped, or the policy
+        was still overnight. The journal does not record which.
+        """
+        if config.SESSION_POLICY != "flatten" or not in_regular_hours(at):
+            return False
+        entered = position.get("entry_at") or position.get("created_at")
+        return flatten_due(at) or bool(entered and utc(entered) < session_bounds(at)[0])
 
     def _silent_since(self, at):
         """Start of a silence, over all symbols, in which a five-minute bar should have arrived.
@@ -672,7 +685,9 @@ class LiveTrader:
                 continue
             pending_exit = pos.get("pending_exit")
             flatten = config.SESSION_POLICY == "flatten" and flatten_due(decision_at)
-            if not self.is_alpaca and executable and (pending_exit or flatten):
+            # An overdue exit waits for the bars of a gap too: a stop may have been touched there.
+            overdue = pending_exit and not behind_gap
+            if not self.is_alpaca and executable and (overdue or flatten):
                 reason = pending_exit["reason"] if pending_exit else "session_close"
                 self._close_local(s, float(bar["close"]), reason, reason, decision_at)
                 exited.add(s)

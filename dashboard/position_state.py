@@ -190,7 +190,7 @@ def position_state(db_path, at=None):
     accounts = sorted(
         set(observations)
         | {o["account"] for o in orders}
-        | {p["account"] for p in positions if provenance(p) == "Alpaca paper"}
+        | {t["account"] for t in positions + closed if provenance(t) == "Alpaca paper"}
     )
     scopes = []
     for account in accounts:
