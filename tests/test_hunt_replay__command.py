@@ -238,3 +238,19 @@ def test_refused_dataset_names_the_symbol_at_fault(tmp_path, monkeypatch, capsys
     assert "QQQ" in error
     # A symbol without bars is not a file with the wrong columns.
     assert "columns" not in error
+
+
+def test_share_price_above_the_position_size_is_named(tmp_path, monkeypatch, capsys):
+    bars = json.loads(FIXTURE.read_text())
+    prices = ("open", "high", "low", "close")
+    bars["BRK.A"] = [{**r, **{k: r[k] * 2000 for k in prices}} for r in bars["SPY"]]
+    dataset = tmp_path / "input.json"
+    dataset.write_text(json.dumps(bars))
+    out = tmp_path / "out"
+    run_command(monkeypatch, "--dataset", dataset, "--output", out, "--db", tmp_path / "replay.db")
+    traded = {t["ticker"] for t in json.loads((out / "trades.json").read_text())}
+    assert traded == {"AAA", "QQQ", "SPY"}
+    for text in (capsys.readouterr().out, (out / "report.txt").read_text()):
+        (line,) = [line for line in text.splitlines() if "BRK.A" in line]
+        assert "one share" in line
+        assert not any(name in line for name in traded)

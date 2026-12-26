@@ -481,7 +481,10 @@ def result_notes(result):
         notes = ["Costs: none modeled; P&L is before any trading cost."]
     # Mirrors the entry rule in LiveTrader.process_batch: decide on a full window, then fill
     # at a bar of the same session that opens in time and is not the session's last.
-    step, idle = pd.Timedelta(minutes=5), []
+    step, idle, unaffordable = pd.Timedelta(minutes=5), [], []
+    traded = {t["ticker"] for t in result["trades"]}
+    # Entries are sized from realized equity, so this is the most that one ever could spend.
+    budget = settings["POSITION_PCT"] * max(p["equity"] for p in result["metrics"]["equity"])
     start = result["manifest"].get("evaluation_start")
     for symbol, rows in sorted(result["dataset"].items()):
         times = [utc(r["timestamp"]) for r in rows[config.WARMUP_BARS - 1 :]]
@@ -492,6 +495,13 @@ def result_notes(result):
             for decided, fill in zip(times, times[1:])
         ):
             idle.append(symbol)
+        elif symbol not in traded and min(r["open"] for r in rows) > budget:
+            unaffordable.append(symbol)
+    if unaffordable:
+        notes.append(
+            f"No trade was possible in {', '.join(unaffordable)}: one share costs more than "
+            f"a position may, which is {settings['POSITION_PCT']:.0%} of capital."
+        )
     if idle:
         notes.append(
             f"No trade was possible in {', '.join(idle)}: an entry needs {config.WARMUP_BARS} "
