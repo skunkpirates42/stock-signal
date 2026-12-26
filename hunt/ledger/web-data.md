@@ -12,8 +12,6 @@
 
 ## For other areas
 
-- H3 -> web-runs: the journal holds closed trades without a source, page `/?source=all`. Expected: the text does not call them replay; actual: `ProvenanceBand.tsx` says "live and backtest replay combined". The warning below it is already corrected.
-- H4 -> api: a closed Alpaca trade of an account without orders, observation or open position, which `scripts/tag_existing_sources.py` produces for a legacy trade: `{"source": "live", "backend": "alpaca", "account": "<uuid>"}`. Expected: `/api/position-state` lists that account in `accounts`, so that `/positions` can select it; actual: the trade is in `closed_trades`, but `accounts` is `[]`, so the page never shows the trade and says "No closed trades yet" while the Overview counts it. Cause: `accounts` in `dashboard/position_state.py` ignores the accounts of closed trades. The web side needs no change: with the account added by hand to a real answer, `deriveAccountPositionView` showed the trade.
 
 ## Decisions for the owner
 
@@ -24,6 +22,7 @@
 - web-shell/H1: after Back or Forward, `/signals` and the Overview showed the cached list or figures, however old, for up to 15 seconds as if they were current; the same between two filters of `/signals`. In Chromium 15.0 and 14.0 seconds before, at once after. c06bf96, `refreshes at once when Back reopens a page from the router's cache` and `refreshes when Back restores an earlier search of the same page`.
 - On a short screen (200% zoom on a laptop, a phone on its side) the explanation of a metric opened above the screen edge, with up to 189 of its 242 pixels cut off. 7822538, `stays on a zoomed screen, ...`.
 - An account with a blank name (trades saved under a blank `ACCOUNT_NAMESPACE` before that was refused) showed the P&L of all accounts of its broker added up on the Overview, and no name in the account list. In a journal with -$500 there and +$10 under `local`, it showed -$490. e43da6f, `asks for the trades of a blank account only, not for those of every account`.
+- H3: settled by web-runs. H4: settled by flow-order.
 - G1: `skip_reason` reaches the page since e390d98 (flow-signal). H1: shown since d0507f0 (web-views). H2: accepted by the API since 9449390 (flow-freshness).
 - web-runs/H1: a view of live trades only claimed blended replay; 35809a9, described below. web-runs/H2: ESLint loads before the cases of `responseValidation.test.ts`, done by flow-order.
 - api/H1: refused orders and the reason of a stuck order were dropped before they reached the page. 4b9a56b, `keeps refused orders and the reason an order is stuck`. Nothing shows them yet (H1).
