@@ -236,10 +236,15 @@ def create_app(
                 load_closed_trades(_db(), **scope, closed_from=closed_from, closed_to=closed_to)
             )
             start = _starting_capital(runs, scope, closed_from)
-            portfolios = load_portfolios(_db(), **scope)
+            portfolios = (
+                load_portfolios(_db(), **scope)
+                if request.args.get("include_portfolios") == "1"
+                else None
+            )
         metrics = compute_metrics(trades, start)
         metrics["equity"] = equity_curve(trades, start)
-        metrics["portfolios"] = _describe_portfolios(portfolios, runs, trades)
+        if portfolios is not None:
+            metrics["portfolios"] = _describe_portfolios(portfolios, runs, trades)
         return jsonify(metrics)
 
     @app.route("/api/portfolios")

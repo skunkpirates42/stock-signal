@@ -38,6 +38,7 @@ it("asks for the trades of a blank account only, not for those of every account"
   await expect(getMetrics(source, filter)).rejects.toThrow("expected");
 
   const query = new URL(requested.mock.calls[0][0]).searchParams;
+  expect(query.get("include_portfolios")).toBe("1");
   expect(query.get("account")).toBe("");
   expect(portfolioLabel(blank)).toBe("Local simulator · blank account (1 closed)");
 });

@@ -26,6 +26,7 @@ export interface MetricsFilter extends DateRange {
 
 export function getMetrics(source?: string, filter: MetricsFilter = {}) {
   const params = dateRangeQuery(filter);
+  params.set("include_portfolios", "1");
   if (source) params.set("source", source);
   if (filter.backend) params.set("backend", filter.backend);
   // A blank account name is an account too; without the parameter Flask adds all accounts up.

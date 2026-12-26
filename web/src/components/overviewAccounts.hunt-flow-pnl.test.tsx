@@ -35,6 +35,8 @@ beforeEach(() => {
   vi.stubGlobal("fetch", async (address: string) => {
     const url = new URL(address);
     if (url.pathname === "/api/portfolios") return Response.json(portfolios);
+    expect(url.searchParams.get("include_portfolios")).toBe("1");
+    url.searchParams.delete("include_portfolios");
     asked.push(url.searchParams);
     return Response.json({ ...figures, portfolios: [] });
   });
