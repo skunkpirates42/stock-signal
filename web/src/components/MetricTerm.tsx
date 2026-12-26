@@ -1,15 +1,35 @@
 "use client";
 
-import { useEffect, useId, useLayoutEffect, useReducer, useRef } from "react";
+import {
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useReducer,
+  useRef,
+  type KeyboardEvent as ReactKeyboardEvent,
+} from "react";
 import type { MetricDefinition } from "@/lib/metricDefinitions";
 import { CLOSED, nextToggletipState, toggletipPosition } from "@/lib/toggletip";
 
+const VIEWPORT_GUTTER = 16;
+const MIN_PANEL_HEIGHT = 80;
+const ARROW_SCROLL: Record<string, number> = { ArrowDown: 40, ArrowUp: -40 };
+
 function positionDefinition(button: HTMLButtonElement, panel: HTMLSpanElement) {
-  const { top, left } = toggletipPosition(
-    button.getBoundingClientRect(),
-    panel.getBoundingClientRect(),
-    { width: window.innerWidth, height: window.innerHeight },
-  );
+  const anchor = button.getBoundingClientRect();
+  const viewport = { width: window.innerWidth, height: window.innerHeight };
+  const place = () => toggletipPosition(anchor, panel.getBoundingClientRect(), viewport);
+  panel.style.maxHeight = "";
+  panel.style.overflowY = "";
+  let { top, left } = place();
+  if (top < 0 || top + panel.getBoundingClientRect().height > viewport.height) {
+    // No side has room for all of it, so it scrolls in the larger space above or below.
+    const below = viewport.height - VIEWPORT_GUTTER - anchor.bottom;
+    panel.style.maxHeight = `${Math.max(MIN_PANEL_HEIGHT, anchor.top, below)}px`;
+    panel.style.overflowY = "auto";
+    ({ top, left } = place());
+    top = Math.max(0, top);
+  }
   panel.style.top = `${top}px`;
   panel.style.left = `${left}px`;
 }
@@ -43,9 +63,10 @@ export default function MetricTerm({ term, meaning, formula }: MetricDefinition)
     const dismissOnOutsidePointer = (event: PointerEvent) => {
       if (!wrapperRef.current?.contains(event.target as Node)) dismiss();
     };
-    const keepFocusedDefinitionVisible = () => {
+    const keepFocusedDefinitionVisible = (event: Event) => {
       const button = buttonRef.current;
       const panel = panelRef.current;
+      if (event.target === panel) return;
       if (button && panel && document.activeElement === button) positionDefinition(button, panel);
       else dismiss();
     };
@@ -64,6 +85,14 @@ export default function MetricTerm({ term, meaning, formula }: MetricDefinition)
     };
   }, [state.open]);
 
+  function scrollDefinition(event: ReactKeyboardEvent) {
+    const panel = panelRef.current;
+    const distance = ARROW_SCROLL[event.key];
+    if (!panel || !distance || !state.open || panel.style.overflowY !== "auto") return;
+    event.preventDefault();
+    panel.scrollTop = Math.max(0, panel.scrollTop + distance);
+  }
+
   return (
     <span
       ref={wrapperRef}
@@ -80,6 +109,7 @@ export default function MetricTerm({ term, meaning, formula }: MetricDefinition)
         onFocus={() => dispatch("focus")}
         onBlur={() => dispatch("blur")}
         onClick={() => dispatch("toggle")}
+        onKeyDown={scrollDefinition}
       >
         {term}
       </button>
@@ -88,6 +118,9 @@ export default function MetricTerm({ term, meaning, formula }: MetricDefinition)
         id={panelId}
         popover="manual"
         className="metric-term-popover"
+        // A panel that scrolls would otherwise take the focus from the label, which closes it.
+        tabIndex={-1}
+        style={{ overscrollBehavior: "contain" }}
         onMouseDown={(event) => event.preventDefault()}
       >
         <span className="metric-term-panel">
