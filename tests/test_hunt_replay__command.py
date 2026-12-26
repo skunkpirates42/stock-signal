@@ -270,6 +270,9 @@ def test_manifest_ignores_a_repository_that_does_not_track_this_code(tmp_path, m
     subprocess.check_call([*git, "commit", "-q", "--allow-empty", "-m", "other"], cwd=tmp_path)
     copy = tmp_path / "stock-signal"
     copy.mkdir()
+    (copy / "README.md").write_text("theirs\n")
+    subprocess.check_call([*git, "add", "."], cwd=tmp_path)
+    subprocess.check_call([*git, "commit", "-q", "-m", "their file"], cwd=tmp_path)
     (copy / "backtest.py").write_text("a = 1\n")
     monkeypatch.setattr(backtest, "__file__", str(copy / "backtest.py"))
     assert backtest.manifest_for({}, "fixture")["revision"] == "unknown"
@@ -305,18 +308,35 @@ def test_full_disk_during_the_export_shows_the_result_and_allows_a_retry(
     assert {p.name for p in out.iterdir()} == set(backtest.RESULT_FILES)
 
 
+def test_closed_pipe_does_not_cost_the_saved_result(tmp_path, monkeypatch):
+    def closed_pipe(metrics):
+        raise BrokenPipeError
+
+    report = backtest.format_report
+    # The report file is rendered first; the terminal, as with `| head -1`, is gone after that.
+    uses = iter([report, closed_pipe])
+    monkeypatch.setattr(backtest, "format_report", lambda metrics: next(uses)(metrics))
+    out = tmp_path / "out"
+    with pytest.raises(BrokenPipeError):
+        run_command(
+            monkeypatch, "--dataset", FIXTURE, "--output", out, "--db", tmp_path / "replay.db"
+        )
+    assert {p.name for p in out.iterdir()} == set(backtest.RESULT_FILES)
+
+
+@pytest.mark.parametrize("moment", ["run_portfolio", "_result_files"])
 def test_output_taken_by_another_replay_meanwhile_is_kept_and_the_result_shown(
-    tmp_path, monkeypatch, capsys
+    tmp_path, monkeypatch, capsys, moment
 ):
     out = tmp_path / "out"
-    replay = backtest.run_portfolio
+    step = getattr(backtest, moment)
 
     def slower_than_the_other(*args, **kwargs):
-        result = replay(*args, **kwargs)
+        result = step(*args, **kwargs)
         (out / "manifest.json").write_text("theirs")
         return result
 
-    monkeypatch.setattr(backtest, "run_portfolio", slower_than_the_other)
+    monkeypatch.setattr(backtest, moment, slower_than_the_other)
     with pytest.raises(SystemExit) as stopped:
         run_command(
             monkeypatch, "--dataset", FIXTURE, "--output", out, "--db", tmp_path / "replay.db"

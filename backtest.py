@@ -105,7 +105,7 @@ def manifest_for(bars, feed, gate="baseline"):
     try:
         # The code's repository, not the caller's working directory; staged edits count.
         # A copy without its own repository can lie inside one that knows nothing about it.
-        if not subprocess.check_output(["git", "ls-files", "--", "."], cwd=root):
+        if not subprocess.check_output(["git", "ls-files", "--", "*.py"], cwd=root):
             raise FileNotFoundError("the enclosing repository tracks none of this code")
         revision = subprocess.check_output(
             ["git", "rev-parse", "HEAD"], cwd=root, text=True
@@ -653,14 +653,18 @@ def main():
         feed,
         metadata={"command": ["backtest.py", "--dataset", args.dataset, "--output", args.output]},
     )
+    unsaved = None
+    try:
+        export_result(result, args.output)  # before printing, which fails if a pipe closes early
+    except (OSError, ValueError) as exc:
+        unsaved = exc
     print(format_report(result["metrics"]))
     print("\n".join(result_notes(result)))
     print(f"Feed: {feed}")
-    try:
-        export_result(result, args.output)
-    except (OSError, ValueError) as exc:
+    if unsaved:
         sys.exit(
-            f"The result was not saved to {args.output}: {exc}\nRun {result['run_id']} is in {args.db}"
+            f"The result was not saved to {args.output}: {unsaved}\n"
+            f"Run {result['run_id']} is in {args.db}"
         )
     print(f"Artifacts: {args.output}; run: {result['run_id']}")
 

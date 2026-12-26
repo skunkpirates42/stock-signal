@@ -38,10 +38,12 @@
 - S12 A symbol whose share price exceeds the position size (BRK.A) never traded, and nothing said so. The terminal and `report.txt` now name it. Gap in S7. 50c1651, `test_share_price_above_the_position_size_is_named`.
 - replay/H2 was fixed by api (68a6d51) and replay/H3 by research (d5f5b3d).
 - replay/H1 was fixed by accounting (accounting/S4).
-- S13 (run-queue/H3) A copy of the code without its own `.git`, inside a folder of another repository, saved the commit of that repository with a clean diff. The revision is now `unknown` unless the repository tracks files in the code's folder. ddc5040, `test_manifest_ignores_a_repository_that_does_not_track_this_code`.
+- S13 (run-queue/H3) A copy of the code without its own `.git`, inside a folder of another repository, saved the commit of that repository with a clean diff. The revision is now `unknown` unless the repository tracks Python files in the code's folder. ddc5040, `test_manifest_ignores_a_repository_that_does_not_track_this_code`.
 - S14 Two replays at once on one `--db`, the default included: the second ended after 30 seconds with "database is locked". Any other writer to that file starved the same way. c6e7189, `test_another_writer_gets_the_journal_between_the_days_of_a_replay`.
 - S15 A disk that filled up while the result was saved ended the finished replay in a traceback without showing the result, and the partial files made a retry with the same output refused. 0cb1d18, `test_full_disk_during_the_export_shows_the_result_and_allows_a_retry`.
 - S16 Of two replays at once with one output, the default included, the slower one ended in a traceback without showing its result. It now shows the result, names the run in the database and exits with an error. 0cb1d18, `test_output_taken_by_another_replay_meanwhile_is_kept_and_the_result_shown`.
+
+- S15 and S13 were corrected after the review: printing before saving lost the files when a pipe such as `| head` closed early, and any tracked file counted as this code. `test_closed_pipe_does_not_cost_the_saved_result`.
 
 ## Parked
 
@@ -56,9 +58,11 @@
 - A `.meta.json` without `feed` ends in a KeyError before the replay: everything this project writes has the field.
 - A full disk under the database ends the replay with "database or disk is full": there is no complete result to show, the run stays marked unfinished, and a retry after freeing space gives the normal result.
 - A replay killed with SIGKILL harms the database or the next replay: after three kills the integrity check passed, the runs were marked unfinished and the next run gave the usual trades.
+- Deleting the replay database during a run ends that run with "attempt to write a readonly database": nothing wrong is saved or shown.
 
 ## Rounds
 
 - r1 2026-12-25: fixed 5, parked 0, handed over 2, dropped 1. One owner decision. Not checked: a dataset fetched from Alpaca, a run of several months, the browser pages.
 - r2 2026-12-25: fixed 4, parked 0, handed over 1, dropped 2. Lens: siblings of S1 to S5. No sibling of S5 found. An independent review found that the first form of S7 named symbols that do trade; corrected. Not checked: a dataset fetched from Alpaca, a run of several months, the browser pages.
 - r3 2026-12-26: fixed 3, parked 0, handed over 0, dropped 4. D1 still has no answer. Lens: 20 invented but realistic datasets (early closes, clock changes, gaps, halts, a split, extended hours, no index, costs, flatten, a crash, 22 symbols), two of three months, and 17 file shapes. An independent review found that S10 changed the dataset hash and that S12 missed prices reached after the warmup; both corrected. Not checked: bars really fetched from Alpaca, the browser pages.
+- r4 2026-12-26: fixed 4, parked 0, handed over 0, dropped 3. D1 still has no answer. Lens: failures: two replays at once with one database and with one output, kills, a full disk under the output and under the database, a deleted database, a closed pipe. An independent review found two faults in the fixes; both corrected. Not checked: a wide watchlist whose day computes for over 30 seconds, the live engine beside a replay on one `DB_PATH` (only a plain waiting writer), bars fetched from Alpaca, the browser pages.
