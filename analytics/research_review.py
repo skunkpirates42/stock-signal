@@ -6,6 +6,7 @@ Accounting supplement only: no entry/exit policy or strategy selection changes.
 import argparse
 import hashlib
 import json
+import os
 import sqlite3
 from decimal import Decimal
 from pathlib import Path
@@ -37,6 +38,16 @@ UNCERTAINTY = {
 
 def _sha256(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def _write_whole(path, text):
+    """Leave either the whole file or none, also when the disk is full or the process is killed."""
+    partial = path.with_name(f"{path.name}.{os.getpid()}.partial")
+    try:
+        partial.write_text(text)
+        os.replace(partial, path)
+    finally:
+        partial.unlink(missing_ok=True)
 
 
 def _canonical_dataset_hash(bars):
@@ -726,7 +737,6 @@ def review(root, *, min_sessions=60):
         "policy": {"candidate_feed_calendar": expected_policy, "all_trials_retained": True},
         "trials": results,
     }
-    output.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
     memo = [
         f"# Registered review decision: {decision['status']}",
         "",
@@ -741,7 +751,9 @@ def review(root, *, min_sessions=60):
         *[f"- {reason}" for reason in decision["reasons"]],
         "",
     ]
-    (root / "decision-memo.md").write_text("\n".join(memo))
+    # The review file marks the review as finished and blocks a repeat, so it comes last.
+    _write_whole(root / "decision-memo.md", "\n".join(memo))
+    _write_whole(output, json.dumps(report, indent=2, allow_nan=False) + "\n")
     print(f"Saved {output}")
     return report
 
