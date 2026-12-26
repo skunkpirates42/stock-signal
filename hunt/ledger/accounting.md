@@ -32,6 +32,7 @@
 - S6 `report.py` printed "Ending capital" and drawdown % of an Alpaca account as if it had started with $100,000; it now says that this is assumed. The figures wait for D4. `test_assumed_capital_is_named_unless_simulated`.
 - S7 `report.py` waited 30 seconds and ended with "database is locked" while a long replay was writing, because it always asked for the write lock to migrate. It now migrates only a journal that needs it. `test_report_works_while_a_replay_is_writing`.
 - S3 `report.py` added live, replay and different accounts into one P&L, counted repeated replay runs again, and said "No closed trades yet" after a replay because it never read the replay database. 752a823, `tests/test_hunt_accounting__report.py`.
+- S8 `report.py` could show a replay without its last session as finished (118.41 instead of 732.78) when the replay ended while the report was reading: it read the trades first and the unfinished markers second. Rare: the final commit must fall into the read, 0.2 seconds with 20,000 trades. It now reads the markers first, as the API does. a740625, `tests/test_hunt_accounting__report.py::test_replay_that_finishes_during_the_report_is_not_shown_half`.
 
 ## Parked
 
@@ -45,9 +46,13 @@
 - R7 The console win/loss count leaves out BREAKEVEN trades (146 closed, 42W / 96L): seen only with prices that barely move, and every figure shown is right.
 - R8 `cashflows.py` is still reached only from tests in r3, so R1 and R2 stand.
 - R3 Console report prints profit factor "inf" when every closed trade is BREAKEVEN: not a realistic history.
+- R9 The opposite order of S8, a replay that starts and commits a day with a trade between the two reads, would show that day as a run with an unknown feed. Forced in a test only: the first trade came about 1 second after the start, and the gap is 0.3 to 8 milliseconds.
+- R10 `report.py` beside a replay of many symbols: a session that outgrows SQLite's cache locks readers out until its commit. With 8 symbols no wait, with 40 up to 8.6 seconds, with 100 "database is locked" after 30 (three replays at once on 4 cores). The watchlist has 8, and a second start works. If large datasets become usual, `PRAGMA cache_spill=OFF` in `replay_connection` (journal) may help; not tried.
+- R11 `cashflows.py` is still reached only from tests in r4, so R1 and R2 stand.
 
 ## Rounds
 
 - r1 2026-12-25: fixed 3, parked 0, handed over 2, dropped 3. Not checked: a real journal, a live Alpaca fill, browser tests.
 - r2 2026-12-25: fixed 4, parked 0, handed over 0, dropped 2. One owner decision. Lens: siblings of S1 to S3 and of replay/S3. Checked and fine: time order, date windows, starting equity, partial exits, portfolio scopes in `analytics/metrics.py`. Not checked: a real journal, a real Alpaca account, the browser pages.
 - r3 2026-12-26: fixed 0, parked 0, handed over 0, dropped 2. Lens: 20 varied inputs each for (a) replays of generated bars: calm, volatile, crash, gaps, 3 to 12,000 dollars, clock changes, half days, year end, missing bars, costs, both session policies; (b) Alpaca journals written by the real broker code with a fake client and partial fills; (c) mixed journals read through `/api/metrics` with date windows and `report.py`. P&L, costs, drawdown, ending capital, counts, and bars held for (a), equal a separate calculation. Also fine: the report beside a running replay, and a journal in an invented old schema. No independent review, because no code or test changed. Not checked: a real journal, real market data, a real Alpaca account, the browser pages, `cashflows.py` on new inputs.
+- r4 2026-12-26: fixed 1, parked 0, handed over 0, dropped 3. Lens: failures. Checked and fine: 15 replays killed, interrupted or stopped by a file size limit (as a full disk) after a finished one, the report kept 732.78 each time; about 1,500 random fake Alpaca accounts with partial fills, cancels, retries, lost answers and restarts, P&L and counts equal to the account's cash in every one that ended flat, and with the fake client corrected the 13 of 731 that did not end flat were left with an order Alpaca does not know (flow-order/D5); `/api/metrics` and the report beside two writers; an empty replay file. Not checked: a real journal, a real Alpaca account, a disk that is really full, the browser pages, `cashflows.py` on new inputs.
