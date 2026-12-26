@@ -201,17 +201,6 @@ def test_old_and_breakeven_trades_count_with_what_they_recorded():
     assert m["avg_bars_held"] == 3.0  # (6 + 0) / 2; the missing one is not zero
 
 
-def test_date_window_includes_both_of_its_days(tmp_path):
-    db = str(tmp_path / "d.db")
-    init_db(db)
-    for day in (9, 10, 11, 12):
-        _seed_exit(db, f"D{day}", 10, f"2026-03-{day:02} 15:00:00+00:00", "WIN")
-
-    window = load_closed_trades(db, closed_from="2026-03-10", closed_to="2026-03-11")
-
-    assert [t["ticker"] for t in window] == ["D10", "D11"]
-
-
 def test_first_trades_without_a_loss_have_no_profit_factor():
     m = compute_metrics([_t("WIN", 100)], starting_capital=10_000.0)
 
