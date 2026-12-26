@@ -98,6 +98,30 @@ def _prompt_for(signal: dict) -> str:
     )
 
 
+# Current Claude models think first, and that counts against max_tokens.
+ANTHROPIC_MAX_TOKENS = 4096
+
+
+def finished_text(message) -> str:
+    """Text of a completed Claude answer. A saved explanation is final, so refuse a partial one."""
+    if message.stop_reason != "end_turn":
+        raise ValueError("unfinished response: %s" % message.stop_reason)
+    text = "".join(b.text for b in message.content if b.type == "text").strip()
+    if not text:
+        raise ValueError("empty response")
+    return text
+
+
+def _groq_options(model: str) -> dict:
+    """Only reasoning models accept reasoning_effort, and each family has values of its own."""
+    if model.startswith("qwen/"):
+        # Without this, qwen3.6 emits its <think> scratchpad into content.
+        return {"max_tokens": 300, "reasoning_effort": "none"}
+    if model.startswith("openai/gpt-oss"):
+        return {"max_tokens": 1024, "reasoning_effort": "low"}  # cannot be switched off
+    return {"max_tokens": 300}
+
+
 def _anthropic_reasoning(signal: dict):
     from anthropic import Anthropic
 
@@ -107,13 +131,10 @@ def _anthropic_reasoning(signal: dict):
     client = Anthropic(timeout=10.0, max_retries=0)
     resp = client.messages.create(
         model=config.LLM_MODEL,
-        max_tokens=300,
+        max_tokens=ANTHROPIC_MAX_TOKENS,
         messages=[{"role": "user", "content": _prompt_for(signal)}],
     )
-    text = "".join(b.text for b in resp.content if b.type == "text").strip()
-    if not text:
-        raise ValueError("empty response")
-    return text, "anthropic:%s" % config.LLM_MODEL
+    return finished_text(resp), "anthropic:%s" % config.LLM_MODEL
 
 
 def _groq_reasoning(signal: dict):
@@ -129,11 +150,11 @@ def _groq_reasoning(signal: dict):
     )
     resp = client.chat.completions.create(
         model=config.GROQ_MODEL,
-        max_tokens=300,
         messages=[{"role": "user", "content": _prompt_for(signal)}],
-        # qwen3.6 is a reasoning model; without this it emits <think> scratchpad into content
-        reasoning_effort="none",
+        **_groq_options(config.GROQ_MODEL),
     )
+    if resp.choices[0].finish_reason != "stop":
+        raise ValueError("unfinished response: %s" % resp.choices[0].finish_reason)
     text = (resp.choices[0].message.content or "").strip()
     if not text:
         raise ValueError("empty response")

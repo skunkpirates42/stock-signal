@@ -117,7 +117,7 @@ def test_groq_reasoning_disables_thinking_output(monkeypatch):
         content = "four bullish votes support the call"
 
     class FakeResponse:
-        choices = [type("Choice", (), {"message": FakeMessage()})()]
+        choices = [type("Choice", (), {"message": FakeMessage(), "finish_reason": "stop"})()]
 
     class FakeCompletions:
         def create(self, **kwargs):
@@ -145,7 +145,7 @@ def test_groq_client_has_bounded_timeout_and_no_retries(monkeypatch):
         content = "four bullish votes support the call"
 
     class FakeResponse:
-        choices = [type("Choice", (), {"message": FakeMessage()})()]
+        choices = [type("Choice", (), {"message": FakeMessage(), "finish_reason": "stop"})()]
 
     class FakeCompletions:
         def create(self, **kwargs):
@@ -174,6 +174,7 @@ def test_anthropic_client_has_bounded_timeout_and_no_retries(monkeypatch):
 
     class FakeResponse:
         content = [FakeContentBlock()]
+        stop_reason = "end_turn"
 
     class FakeMessages:
         def create(self, **kwargs):
