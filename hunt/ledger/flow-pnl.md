@@ -7,6 +7,8 @@
 - The Overview shows one account at a time. `/api/portfolios` lists source, backend and account of every group of trades: accounts with a closed trade first, then the latest journaled. The page opens on the first; `?account=<source>:<backend>:<account>` selects one, with `unknown` for a missing value. Only the view with replays offers all accounts combined, and it starts there.
 - Replays and the live simulator share backend `local` and the same account name, so only the source tells them apart.
 - The Overview counts closed trades only. The profit of a partial Alpaca exit appears there when the trade closes, while `realized_pnl` in `db/logger.py` counts it at once.
+- `tests/test_correctness.py` (replay) compares the whole `/api/metrics` answer with a saved snapshot, so a new field there turns it red. What describes an account goes into `/api/portfolios`; its `replay` field names run, feed and what was left out.
+- `FiguresBasis.tsx` holds the notes under the P&L: costs, replay run, assumed starting balance.
 
 ## For other areas
 
@@ -23,6 +25,11 @@
 - accounting/D3: the live Overview added the local simulator and all Alpaca accounts into one curve. a82e0c5, 5a837cb and d1a402a, `test_every_listed_portfolio_leads_to_its_own_figures`, `overviewAccounts.hunt-flow-pnl.test.tsx`.
 - The tooltip of the equity chart showed a wrong balance when trades closed at the same moment, as at every session close: each got the equity after the first one. 91b865f, `reads out the equity after each trade when several close at the same moment`.
 - With a date filter that matched no trade, the cost card said "No closed trades yet". 5a837cb, `CostAdjustedExpectancy.test.ts`.
+- web-runs/H3, second half of H1: "Include backtest rows" and "Show live trades only" on the Overview dropped the closed dates, so the user saw all-time figures. `keeps the closed dates when switching between live trades and all trades`.
+- api/G4: the Overview showed a replay on synthetic bars, or an interrupted one, like any other result, and did not say that other runs were left out. It now names run and feed, and says what is partial or left out. `test_replay_accounts_name_the_run_behind_their_figures`, `names the replay run and its feed`, `says when a replay is partial, and when other runs are left out`, `keeps several replays apart, and invents no run for trades without one`.
+- Found by the review: when two replays ran at once and the older one wrote last, `report.py` said that the other one "has no trades". `test_finished_replay_is_not_called_empty_when_another_wrote_last`.
+- Sibling of accounting/S6: for an Alpaca account the Overview showed equity and drawdown % from an assumed $100,000 without saying so. The figures wait for accounting/D4. `says that the balance behind equity and drawdown is assumed, unless it is simulated`.
+- Sibling of replay/S8: with the default cost rates of zero, the Overview called P&L "net of recorded costs" although none was recorded, and with rates set it never showed the amount; `report.py` said nothing about costs. Both now do. `shows the recorded costs, and does not present missing ones as deducted`, `test_report_says_what_costs_the_pnl_contains`.
 
 ## Parked
 
@@ -30,6 +37,8 @@
 
 - "Avg bars held" could show 0.00 for trades without a recorded length: every close path records one.
 - A restored local position without entry cost could crash its close: the migration sets 0, not NULL.
+- A negative "Additional cost per trade" raises the expectancy: a mistyped sign in a hypothetical field, and the field shows it.
+- The Live/All switch in the side rail keeps the account, so "All" can still show one live account: the account field and the text say so.
 
 ## Rounds
 

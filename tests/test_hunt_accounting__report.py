@@ -169,3 +169,13 @@ def test_report_says_what_costs_the_pnl_contains(tmp_path, monkeypatch, capsys):
     _closed(db, 10.0, "live", costs=1.25)
     out = _report(monkeypatch, capsys, db, tmp_path / "none.db")
     assert "1.25 recorded" in out
+
+
+def test_finished_replay_is_not_called_empty_when_another_wrote_last(tmp_path, monkeypatch, capsys):
+    replays = str(tmp_path / "replays.db")
+    first = _replay(replays, 10.0)
+    _replay(replays, 20.0)
+    _closed(replays, 5.0, "backtest", run_id=first)
+    out = _report(monkeypatch, capsys, tmp_path / "journal.db", replays)
+    assert _totals(out) == ["+15.00"]
+    assert "Not shown" not in out

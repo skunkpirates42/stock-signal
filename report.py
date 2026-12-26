@@ -63,7 +63,8 @@ def _select_replay(runs: dict[str, dict], replays: list[dict]) -> tuple[str | No
     note = f"{kind}: {chosen or 'unknown'} / feed: {manifest.get('feed') or 'unknown'}"
     order = list(runs)
     newer = order[order.index(chosen) + 1 :] if chosen in runs else order
-    if newer:
+    # Two replays at once can both finish; then the other one is neither empty nor unfinished.
+    if newer and (_unfinished(runs[newer[-1]]) or newer[-1] not in with_trades):
         note += "\n" + _omitted(runs, newer[-1])
     return chosen, note
 

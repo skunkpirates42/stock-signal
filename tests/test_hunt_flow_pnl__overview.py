@@ -126,6 +126,14 @@ def test_replay_accounts_name_the_run_behind_their_figures(journal):
     _replay(db, add, feed="iex")
     assert replay() == {**shown, "other_runs": 2, "newer": "no_trades"}
 
+    latest = _replay(db, add, 3.0, feed="iex")
     other = _replay(db, add, 1.0, feed="iex", account="other")
+    shown = {"run_id": latest, "feed": "iex", "unfinished": False}
     assert replay("other")["run_id"] == other
-    assert replay() == {**shown, "other_runs": 2, "newer": "no_trades"}
+    # The newest run belongs to the other account.
+    assert replay() == {**shown, "other_runs": 3, "newer": None}
+
+    # Two replays at once: the older one wrote last, and the newest one has results too.
+    _replay(db, add, 4.0, feed="iex")
+    add("2026-01-06T15:00:00+00:00", 2.0, "backtest", account="local", run_id=latest)
+    assert replay() == {**shown, "other_runs": 4, "newer": None}

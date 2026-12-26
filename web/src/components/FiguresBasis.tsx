@@ -3,9 +3,12 @@ import type { Portfolio, ReplayRun } from "@/lib/portfolio";
 import type { Metrics } from "@/lib/types";
 
 function describeRun(run: ReplayRun, account: string | null, named: boolean): string {
-  const id = run.run_id ? run.run_id.slice(0, 8) : "without a recorded ID";
   const owner = named ? ` of account ${account ?? "unknown"}` : "";
-  const sentences = [`Replay run ${id}${owner} on feed ${run.feed ?? "unknown"}.`];
+  const sentences = [
+    run.run_id
+      ? `Replay run ${run.run_id.slice(0, 8)}${owner} on feed ${run.feed ?? "unknown"}.`
+      : `Replay trades${owner} without a recorded run; they may come from several.`,
+  ];
   if (run.unfinished) sentences.push("It is unfinished, so its figures are partial.");
   if (run.other_runs > 0) {
     const others = run.other_runs === 1 ? "1 other run is" : `${run.other_runs} other runs are`;
@@ -32,7 +35,9 @@ export default function FiguresBasis({ metrics, portfolios }: FiguresBasisProps)
   );
   // Only the simulator really starts with the configured capital; the balance of an Alpaca
   // account is not journaled, and trades without a backend may come from one.
-  const assumedStart = portfolios.some(({ backend }) => backend !== "local");
+  const assumedStart = portfolios.some(
+    ({ source, backend }) => source !== "backtest" && backend !== "local",
+  );
   return (
     <>
       {metric_basis && (

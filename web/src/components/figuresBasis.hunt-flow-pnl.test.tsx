@@ -91,12 +91,23 @@ describe("what the Overview says about its figures", () => {
     expect(text).not.toMatch(/partial/);
   });
 
+  it("keeps several replays apart, and invents no run for trades without one", async () => {
+    const legacy = { ...replayed({ run_id: null, feed: null }), backend: null, account: null };
+    portfolios = [replayed({ other_runs: 1, newer: "no_trades" }), legacy];
+    const text = await open({}, { source: "all" });
+    expect(text).toMatch(/46ff2a97 of account local .*1 other run is not counted.*has no trades/);
+    expect(text).toMatch(/of account unknown without a recorded run/);
+    expect(text).not.toMatch(/assume/);
+  });
+
   it("shows the recorded costs, and does not present missing ones as deducted", async () => {
     expect(await open({ costs: 125.47 })).toContain("$125.47");
     cleanup();
     expect(await open({ costs: 0 })).toMatch(/No trading costs are recorded/);
     cleanup();
     expect(await open({ costs: 0, n_closed: 0 })).not.toMatch(/No trading costs/);
+    cleanup();
+    expect(await open({ costs: undefined })).not.toMatch(/No trading costs/);
   });
 
   it("says that the balance behind equity and drawdown is assumed, unless it is simulated", async () => {
@@ -105,6 +116,7 @@ describe("what the Overview says about its figures", () => {
     cleanup();
     expect(await open({}, { account: "live:alpaca:PA1" })).toMatch(/assume/);
     cleanup();
+    portfolios = [{ ...LIVE, backend: null, account: null }];
     expect(await open({}, { source: "all" })).toMatch(/assume/);
   });
 });
