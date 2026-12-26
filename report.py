@@ -115,6 +115,13 @@ def main() -> None:
         any_closed = any_closed or metrics["n_closed"] > 0
         print(f"\nPortfolio: {title}")
         print(format_report(metrics))
+        if metrics["n_closed"]:
+            costs = metrics["costs"]
+            print(
+                f"Costs: {costs:.2f} recorded and deducted."
+                if costs
+                else "Costs: none are recorded for these trades."
+            )
     if any_closed:
         print(
             "\nNOTE: backtest/paper results over a limited sample — not a basis for "

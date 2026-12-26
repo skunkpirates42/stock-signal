@@ -59,7 +59,7 @@ export default async function OverviewPage({
           </>
         }
       >
-        <FiguresBasis metrics={metrics} />
+        <FiguresBasis metrics={metrics} portfolios={portfolio ? [portfolio] : portfolios} />
         <ProvenanceBand
           source={bandSource}
           nClosed={metrics.n_closed}

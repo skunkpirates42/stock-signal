@@ -158,3 +158,14 @@ def test_assumed_capital_is_named_unless_simulated(tmp_path, monkeypatch, capsys
 
     _closed(str(journal), -500.0, "live", backend=backend, account="paper-1")
     assert "assume" in _report(monkeypatch, capsys, journal, tmp_path / "none.db")
+
+
+def test_report_says_what_costs_the_pnl_contains(tmp_path, monkeypatch, capsys):
+    db = str(tmp_path / "journal.db")
+    init_db(db)
+    _closed(db, 10.0, "live")
+    assert "none are recorded" in _report(monkeypatch, capsys, db, tmp_path / "none.db")
+
+    _closed(db, 10.0, "live", costs=1.25)
+    out = _report(monkeypatch, capsys, db, tmp_path / "none.db")
+    assert "1.25 recorded" in out

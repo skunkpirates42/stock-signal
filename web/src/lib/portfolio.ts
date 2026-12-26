@@ -1,12 +1,44 @@
 import { readSource, type Source } from "@/lib/types";
-import { readFields, readNullable, readNumber, readString, type Read } from "@/lib/parse";
+import {
+  readBoolean,
+  readFields,
+  readLiteral,
+  readNullable,
+  readNumber,
+  readOptional,
+  readString,
+  type Read,
+} from "@/lib/parse";
+
+/** The replay run behind an account's figures. Runs are alternatives, so only one counts. */
+export interface ReplayRun {
+  run_id: string | null;
+  feed: string | null;
+  unfinished: boolean;
+  /** Other runs of this account with trades, which the figures leave out. */
+  other_runs: number;
+  /** Why the newest run of this account is not the one shown. */
+  newer: "unfinished" | "no_trades" | null;
+}
 
 export interface Portfolio {
   source: Source | null;
   backend: string | null;
   account: string | null;
   n_closed: number;
+  replay?: ReplayRun;
 }
+
+const readReplayRun: Read<ReplayRun> = (value, path) => {
+  const field = readFields(value, path);
+  return {
+    run_id: field("run_id", readNullable(readString)),
+    feed: field("feed", readNullable(readString)),
+    unfinished: field("unfinished", readBoolean),
+    other_runs: field("other_runs", readNumber),
+    newer: field("newer", readNullable(readLiteral("unfinished", "no_trades"))),
+  };
+};
 
 export const readPortfolio: Read<Portfolio> = (value, path) => {
   const field = readFields(value, path);
@@ -15,6 +47,7 @@ export const readPortfolio: Read<Portfolio> = (value, path) => {
     backend: field("backend", readNullable(readString)),
     account: field("account", readNullable(readString)),
     n_closed: field("n_closed", readNumber),
+    replay: field("replay", readOptional(readReplayRun)),
   };
 };
 

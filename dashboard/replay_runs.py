@@ -49,22 +49,17 @@ class ReplayRuns:
             return "unfinished"
         return None if ids[-1] in self._with_trades[scope] else "no_trades"
 
-    def behind(self, trades: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
-        """What a reader must know about the replay runs that these trades come from."""
-        scopes = {(t["backend"], t["account"]) for t in trades if t["source"] == "backtest"}
-        return [
-            {
-                "backend": scope[0],
-                "account": scope[1],
-                "run_id": run_id,
-                "feed": self._journaled.get(run_id, {}).get("feed"),
-                "unfinished": self._is_unfinished(run_id),
-                "other_runs": len(self._with_trades[scope]) - 1,
-                "newer": self._newer(scope),
-            }
-            for scope, run_id in self._shown.items()
-            if scope in scopes
-        ]
+    def describe(self, backend: str | None, account: str | None) -> dict[str, Any]:
+        """What a reader must know about the run behind an account's replay figures."""
+        scope = (backend, account)
+        run_id = self._shown[scope]
+        return {
+            "run_id": run_id,
+            "feed": self._journaled.get(run_id, {}).get("feed"),
+            "unfinished": self._is_unfinished(run_id),
+            "other_runs": len(self._with_trades[scope]) - 1,
+            "newer": self._newer(scope),
+        }
 
     def only_shown(self, trades: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
         return [

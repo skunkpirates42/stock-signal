@@ -1,10 +1,11 @@
-import { formatPrice, formatWholeDollars } from "@/lib/format";
-import type { Metrics, ReplayRun } from "@/lib/types";
+import { formatPrice } from "@/lib/format";
+import type { Portfolio, ReplayRun } from "@/lib/portfolio";
+import type { Metrics } from "@/lib/types";
 
-function describeRun(run: ReplayRun, named: boolean): string {
+function describeRun(run: ReplayRun, account: string | null, named: boolean): string {
   const id = run.run_id ? run.run_id.slice(0, 8) : "without a recorded ID";
-  const account = named ? ` of account ${run.account ?? "unknown"}` : "";
-  const sentences = [`Replay run ${id}${account} on feed ${run.feed ?? "unknown"}.`];
+  const owner = named ? ` of account ${account ?? "unknown"}` : "";
+  const sentences = [`Replay run ${id}${owner} on feed ${run.feed ?? "unknown"}.`];
   if (run.unfinished) sentences.push("It is unfinished, so its figures are partial.");
   if (run.other_runs > 0) {
     const others = run.other_runs === 1 ? "1 other run is" : `${run.other_runs} other runs are`;
@@ -17,10 +18,21 @@ function describeRun(run: ReplayRun, named: boolean): string {
   return sentences.join(" ");
 }
 
-// What the figures rest on: costs, the replay behind them and an assumed balance. Without
-// this, partial or synthetic results look like any other.
-export default function FiguresBasis({ metrics }: { metrics: Metrics }) {
-  const { metric_basis, costs, n_closed, replay_runs = [], assumed_start } = metrics;
+export interface FiguresBasisProps {
+  metrics: Metrics;
+  /** The accounts whose trades the figures add up. */
+  portfolios: Portfolio[];
+}
+
+// Without this, partial or synthetic results look like any other.
+export default function FiguresBasis({ metrics, portfolios }: FiguresBasisProps) {
+  const { metric_basis, costs, n_closed } = metrics;
+  const replays = portfolios.flatMap(({ replay, account }) =>
+    replay ? [{ replay, account }] : [],
+  );
+  // Only the simulator really starts with the configured capital; the balance of an Alpaca
+  // account is not journaled, and trades without a backend may come from one.
+  const assumedStart = portfolios.some(({ backend }) => backend !== "local");
   return (
     <>
       {metric_basis && (
@@ -33,15 +45,15 @@ export default function FiguresBasis({ metrics }: { metrics: Metrics }) {
               : "No trading costs are recorded for these trades.")}
         </p>
       )}
-      {replay_runs.map((run) => (
-        <p className="note" key={`${run.backend}:${run.account}`}>
-          {describeRun(run, replay_runs.length > 1)}
+      {replays.map(({ replay, account }) => (
+        <p className="note" key={`${replay.run_id}:${account}`}>
+          {describeRun(replay, account, replays.length > 1)}
         </p>
       ))}
-      {typeof assumed_start === "number" && (
+      {assumedStart && (
         <p className="note">
-          Equity and drawdown % assume a start of {formatWholeDollars(assumed_start)}; the balance
-          of an account outside the local simulator is not recorded.
+          Equity and drawdown % assume the simulator&apos;s starting capital; the balance of an
+          Alpaca or unknown account is not recorded.
         </p>
       )}
     </>

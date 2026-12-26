@@ -23,9 +23,9 @@ const figures = {
   ),
   n_closed: 3,
 };
-const REPLAY = {
-  backend: "local",
-  account: "local",
+const LIVE = { source: "live", backend: "local", account: "local", n_closed: 3 };
+const ALPACA = { ...LIVE, backend: "alpaca", account: "PA1" };
+const RUN = {
   run_id: "46ff2a97e98c4de8b7e4fc2b14356073",
   feed: "synthetic:seeded-fixture",
   unfinished: false,
@@ -33,11 +33,19 @@ const REPLAY = {
   newer: null,
 };
 
+const replayed = (changes = {}) => ({
+  ...LIVE,
+  source: "backtest",
+  replay: { ...RUN, ...changes },
+});
+
 let answer: Record<string, unknown>;
+let portfolios: unknown[];
 
 beforeEach(() => {
+  portfolios = [LIVE];
   vi.stubGlobal("fetch", async (address: string) =>
-    Response.json(new URL(address).pathname === "/api/portfolios" ? [] : answer),
+    Response.json(new URL(address).pathname === "/api/portfolios" ? portfolios : answer),
   );
 });
 afterEach(() => {
@@ -60,16 +68,24 @@ describe("what the Overview says about its figures", () => {
   });
 
   it("names the replay run and its feed", async () => {
-    const text = await open({ replay_runs: [REPLAY] });
+    portfolios = [replayed(), LIVE];
+    const text = await open({}, { source: "all" });
     expect(text).toContain("46ff2a97");
     expect(text).toContain("synthetic:seeded-fixture");
     expect(text).not.toMatch(/unfinished|not counted/);
+
+    cleanup();
+    expect(await open({}, { source: "all", account: "live:local:local" })).not.toContain(
+      "46ff2a97",
+    );
   });
 
   it("says when a replay is partial, and when other runs are left out", async () => {
-    expect(await open({ replay_runs: [{ ...REPLAY, unfinished: true }] })).toMatch(/partial/);
+    portfolios = [replayed({ unfinished: true })];
+    expect(await open({}, { source: "all" })).toMatch(/partial/);
     cleanup();
-    const text = await open({ replay_runs: [{ ...REPLAY, other_runs: 2, newer: "unfinished" }] });
+    portfolios = [replayed({ other_runs: 2, newer: "unfinished" })];
+    const text = await open({}, { source: "all" });
     expect(text).toMatch(/2 other runs .*not counted/);
     expect(text).toMatch(/newest run is unfinished/);
     expect(text).not.toMatch(/partial/);
@@ -83,9 +99,12 @@ describe("what the Overview says about its figures", () => {
     expect(await open({ costs: 0, n_closed: 0 })).not.toMatch(/No trading costs/);
   });
 
-  it("says that the balance behind equity and drawdown is assumed", async () => {
-    expect(await open({ assumed_start: 100000 })).toMatch(/assume .*\$100,000/);
+  it("says that the balance behind equity and drawdown is assumed, unless it is simulated", async () => {
+    portfolios = [LIVE, ALPACA];
+    expect(await open({})).not.toMatch(/assume/);
     cleanup();
-    expect(await open({ assumed_start: null })).not.toMatch(/assume/);
+    expect(await open({}, { account: "live:alpaca:PA1" })).toMatch(/assume/);
+    cleanup();
+    expect(await open({}, { source: "all" })).toMatch(/assume/);
   });
 });

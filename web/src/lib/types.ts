@@ -85,24 +85,8 @@ export interface EquityPoint {
   pnl: number;
 }
 
-/** The replay run that figures cover: one per account, because runs are alternatives. */
-export interface ReplayRun {
-  backend: string | null;
-  account: string | null;
-  run_id: string | null;
-  feed: string | null;
-  unfinished: boolean;
-  /** Other runs of this account with trades, which the figures leave out. */
-  other_runs: number;
-  /** Why the newest run of this account is not the one shown. */
-  newer: "unfinished" | "no_trades" | null;
-}
-
 export interface Metrics {
   metric_basis?: string;
-  replay_runs?: ReplayRun[];
-  /** The capital that equity and drawdown % start from although the real one is not recorded. */
-  assumed_start?: number | null;
   gross_pnl?: number;
   costs?: number;
   n_breakeven?: number;
@@ -242,25 +226,10 @@ const readEquityPoint: Read<EquityPoint> = (value, path) => {
   };
 };
 
-const readReplayRun: Read<ReplayRun> = (value, path) => {
-  const field = readFields(value, path);
-  return {
-    backend: field("backend", readNullableString),
-    account: field("account", readNullableString),
-    run_id: field("run_id", readNullableString),
-    feed: field("feed", readNullableString),
-    unfinished: field("unfinished", readBoolean),
-    other_runs: field("other_runs", readNumber),
-    newer: field("newer", readNullable(readLiteral("unfinished", "no_trades"))),
-  };
-};
-
 export const readMetrics: Read<Metrics> = (value, path) => {
   const field = readFields(value, path);
   return {
     metric_basis: field("metric_basis", readOptional(readString)),
-    replay_runs: field("replay_runs", readOptional(readArrayOf(readReplayRun))),
-    assumed_start: field("assumed_start", readOptional(readNullableNumber)),
     gross_pnl: field("gross_pnl", readOptional(readNumber)),
     costs: field("costs", readOptional(readNumber)),
     n_breakeven: field("n_breakeven", readOptional(readNumber)),
