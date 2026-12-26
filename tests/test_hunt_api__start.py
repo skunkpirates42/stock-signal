@@ -18,7 +18,7 @@ def test_dashboard_starts_while_the_job_store_cannot_be_opened(tmp_path, monkeyp
 
     with monkeypatch.context() as broken:
         broken.setattr(JobStore, "_connect", full_disk)
-        client = create_app(db).test_client()
+        client = create_app(db, demo_job_db_path=str(tmp_path / "jobs.db")).test_client()
         assert [p["ticker"] for p in client.get("/api/open").json] == ["SPY"]
         assert client.get("/api/demo/v1/runs").status_code == 500
 

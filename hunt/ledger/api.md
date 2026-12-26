@@ -36,7 +36,7 @@
 - G4: done by flow-pnl, f043b65 and 5471ce0. web-data/H4: done by flow-order, 3483b81.
 
 - H4: done by journal, 1707cd1.
-- Asking twice for the explanation of one signal, from a second tab or after closing and reopening the row, paid twice and kept the later text. The second request now waits for the first. 61856f4, `test_asking_twice_at_once_pays_once`.
+- Asking twice for the explanation of one signal, from a second tab or after closing and reopening the row, paid twice and kept the later text. The second request now waits for the first and shares its answer, also a failed one. 61856f4 and the review commit after it, `test_asking_twice_at_once_calls_the_provider_once`.
 - On a full disk the dashboard ended at start with "disk I/O error", because SQLite could not open the job database of the replays; open positions were out of reach and `start-live.sh` stopped the engine too. It now starts, logs the cause, and only the run pages fail until there is space. Reproduced on a full tmpfs. 4b198ad, `test_dashboard_starts_while_the_job_store_cannot_be_opened`.
 
 ## Parked
@@ -55,10 +55,11 @@
 - While another process locks out all readers, `/api/status` and others wait 30 seconds and can occupy all four server threads: the pages give up after 10 seconds and show the failure, and it ends with the lock.
 - Two open tabs of the Flask page both notify the same alert: each tab was asked to.
 - A paid explanation that could not be saved is lost if the API restarts before the next request: it needs a full or locked journal and a restart, and costs one more call.
+- On a full disk the dashboard still ends at start when `demo-artifacts.db` was never created: any earlier start creates it (forced by the reviewer).
 
 ## Rounds
 
 - r1 2026-12-25: fixed 6, parked 0, handed over 3, dropped 3. Stopped at the limit of 6, with two reproduced gaps left (G1, G2). Not checked: a real Alpaca answer, a real LLM provider, the pages in a browser, speed of the signal search on a journal of several years.
 - r2 2026-12-25: fixed 5, parked 0, handed over 1, dropped 2. Two gaps left (G3, G4). Lens: siblings of the r1 fixes. The review found two regressions in the alert notifications, both fixed. Not checked: a real browser, a real LLM provider, a real Alpaca answer, speed on a large journal, one invalid symbol in the batched price request.
 - r3 2026-12-26: fixed 1, parked 0, handed over 0, dropped 3. Lens: 20 varied inputs through the real replay, broker and API code. Settled G3, G4 and web-data/H4. The review found two regressions in the fix (closes not announced, old signals announced after the update) and a weakened test, all fixed. The Flask page was opened in Chromium on four of the journals, two of them again after the review fixes. Not checked: a real Alpaca answer, a real LLM provider, notifications in a real browser, the local live engine as a source of journals.
-- r4 2026-12-26: fixed 2, parked 0, handed over 0, dropped 4. Lens: failures. 14,000 answers of `/api/position-state` after random orders, fills, cancels, lost replies, failed writes and kills between commits hid no pending entry and never claimed protection or a match that the fake broker did not have; P&L stayed equal to the journal. Every read answers on a full disk, except the runs. The signal search takes 0.4 s on 300,000 signals, 1.7 s with dates. Not checked: a real Alpaca answer, a real LLM provider, a browser, macOS.
+- r4 2026-12-26: fixed 2, parked 0, handed over 0, dropped 5. Lens: failures. The review found that requests waiting for a failing provider called it one after another; fixed. 14,000 answers of `/api/position-state` after random orders, fills, cancels, lost replies, failed writes and kills between commits hid no pending entry and never claimed protection or a match that the fake broker did not have; P&L stayed equal to the journal. Every read answers on a full disk, except the runs. The signal search takes 0.4 s on 300,000 signals, 1.7 s with dates. Not checked: a real Alpaca answer, a real LLM provider, a browser, macOS.

@@ -4,6 +4,8 @@ import sqlite3
 import threading
 from concurrent.futures import ThreadPoolExecutor
 
+import pytest
+
 import config
 from dashboard import app as dashboard_app
 from db.logger import init_db, log_signal
@@ -37,7 +39,10 @@ def test_explanation_is_shown_although_a_replay_holds_the_write_lock(tmp_path, m
     assert len(answers) == 1
 
 
-def test_asking_twice_at_once_pays_once(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    "source", ["anthropic:test", "template (fell back from anthropic: timeout)"]
+)
+def test_asking_twice_at_once_calls_the_provider_once(tmp_path, monkeypatch, source):
     db = str(tmp_path / "journal.db")
     init_db(db)
     signal_id = log_signal({"ticker": "AAA", "direction": "LONG", "confidence": 0.7}, db_path=db)
@@ -50,7 +55,7 @@ def test_asking_twice_at_once_pays_once(tmp_path, monkeypatch):
             second_request_asks.set()
         # A provider needs seconds, so a second request arrives before the first is answered.
         second_request_asks.wait(1)
-        return {"reasoning": f"paid text {len(answers)}", "synthesis_source": "anthropic:test"}
+        return {"reasoning": f"text {len(answers)}", "synthesis_source": source}
 
     monkeypatch.setattr(dashboard_app, "synthesize", answer)
     app = dashboard_app.create_app(db)
@@ -61,5 +66,7 @@ def test_asking_twice_at_once_pays_once(tmp_path, monkeypatch):
     with ThreadPoolExecutor(2) as pool:
         texts = list(pool.map(ask, range(2)))
 
-    assert texts == ["paid text 1", "paid text 1"]
+    assert texts == ["text 1", "text 1"]
     assert len(answers) == 1
+    # Asking again later tries a failed provider again, but never pays for a saved text.
+    assert ask(0) == ("text 2" if source.startswith("template") else "text 1")

@@ -98,6 +98,7 @@ def create_app(
     market = MarketStatus()
     unsaved_explanations: dict[int, dict] = {}
     explaining: dict[int, threading.Lock] = {}
+    failed_explanations: dict[int, dict] = {}
 
     @app.route("/api/market-status")
     def api_market_status():
@@ -272,9 +273,19 @@ def create_app(
     @app.route("/api/signals/<int:signal_id>/explain", methods=["POST"])
     def api_explain(signal_id):
         # A second request, from another tab or a reopened row, waits for the answer of the first
-        # and finds it saved. Otherwise both would pay.
-        with explaining.setdefault(signal_id, threading.Lock()):
+        # and finds it saved. Otherwise both would pay. It also shares a failure: one provider
+        # timeout after another would keep the server threads from every other page.
+        lock = explaining.setdefault(signal_id, threading.Lock())
+        waited = not lock.acquire(blocking=False)
+        if waited:
+            lock.acquire()
+        try:
+            if waited and signal_id in failed_explanations:
+                return jsonify(failed_explanations[signal_id])
+            failed_explanations.pop(signal_id, None)
             return _explain(signal_id)
+        finally:
+            lock.release()
 
     def _explain(signal_id):
         # The live loop stores free template text for every signal; a real LLM call happens
@@ -319,14 +330,15 @@ def create_app(
                 # it so that the next request can save it without paying again.
                 unsaved_explanations[signal_id] = result
 
-        return jsonify(
-            {
-                "id": signal_id,
-                "reasoning": result["reasoning"],
-                "synthesis_source": source,
-                "cached": False,
-            }
-        )
+        answer = {
+            "id": signal_id,
+            "reasoning": result["reasoning"],
+            "synthesis_source": source,
+            "cached": False,
+        }
+        if source.startswith("template"):
+            failed_explanations[signal_id] = answer
+        return jsonify(answer)
 
     @app.route("/api/alerts")
     def api_alerts():
