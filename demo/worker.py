@@ -304,10 +304,13 @@ class DemoWorker:
             raise
         except Exception:
             if not prepared:
-                # Nothing has run, and every other queued run would fail the same way. Stopping
-                # with the runs still queued is better than using them all up.
+                # Nothing has run, and every other queued run would fail the same way. Keep them
+                # all queued instead of using them up.
                 shutil.rmtree(attempt_dir, ignore_errors=True)
-                self.store.release(job.id, job.lease_token)
+                try:
+                    self.store.release(job.id, job.lease_token)
+                except (LeaseLost, sqlite3.Error):
+                    pass  # Left for lease recovery; the first error says more.
                 raise
             # One broken attempt must not end the worker: its run would show as running and
             # every later run would wait for a worker that is gone.
@@ -568,8 +571,23 @@ def main(argv: Optional[List[str]] = None) -> int:
         # A signal ignored at startup (nohup) must stay ignored.
         if signal.getsignal(stop_signal) != signal.SIG_IGN:
             signal.signal(stop_signal, stop)
+    failing = False
     while True:
-        outcome = worker.run_once()
+        try:
+            outcome = worker.run_once()
+        except (OSError, sqlite3.OperationalError) as exc:
+            # A full disk or a locked job database often passes. A worker that ended here would
+            # leave every later run waiting. Nothing is lost: an unsettled run is recovered once
+            # its lease lapses.
+            if args.once:
+                raise
+            if not failing:
+                log_event(logger, "worker_waiting", logging.WARNING, exc_info=True, error=str(exc))
+            failing, outcome = True, None
+        else:
+            if failing:
+                log_event(logger, "worker_resumed", logging.WARNING)
+            failing = False
         if args.once:
             return 0
         if outcome is None:

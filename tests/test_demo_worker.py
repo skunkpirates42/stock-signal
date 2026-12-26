@@ -827,6 +827,81 @@ def test_worker_that_cannot_prepare_an_attempt_leaves_the_queue_alone(store, wor
     assert (status["state"], status["attempt"]["value"]) == ("queued", 0)
 
 
+FAIL_ONCE = """
+import sqlite3
+from pathlib import Path
+worker.POLL_SECONDS = 0.05
+worker.DemoWorker.__init__.__kwdefaults__.update(lease_seconds=2.0, heartbeat_seconds=0.2)
+def fail_once(owner, name, error, applies=lambda *args: True):
+    original, failures = getattr(owner, name), [error]
+    def wrapped(*args, **kwargs):
+        if failures and applies(*args):
+            raise failures.pop()
+        return original(*args, **kwargs)
+    setattr(owner, name, wrapped)
+locked = sqlite3.OperationalError("database is locked")
+full = sqlite3.OperationalError("database or disk is full")
+"""
+
+
+@pytest.mark.parametrize(
+    "fault, attempt",
+    [
+        ("fail_once(worker.JobStore, 'recover_expired_leases', locked)", 1),
+        ("fail_once(worker.JobStore, 'claim_next', full)", 1),
+        (
+            "fail_once(Path, 'write_text', OSError(28, 'No space left on device'),"
+            " lambda path, *_: path.name == 'job.json')",
+            1,
+        ),
+        (
+            "fail_once(worker.JobStore, 'heartbeat', full)\n"
+            "fail_once(worker.JobStore, 'abandon', full)",
+            2,
+        ),
+    ],
+    ids=["recover", "claim", "prepare", "settle"],
+)
+def test_worker_outlives_a_job_store_that_fails_for_a_moment(store, tmp_path, fault, attempt):
+    # A worker that ends here leaves every later run waiting, long after the disk has space again.
+    job_id, _ = store.submit("local", run_request())
+    process, _ = start_worker_process(store, tmp_path, worker_setup=FAIL_ONCE + fault)
+
+    def status():
+        return store.job_detail("local", job_id)["data"]["status"]
+
+    try:
+        wait_for(
+            lambda: (status()["state"], status()["attempt"]["value"]) == ("running", attempt),
+            seconds=20,
+        )
+        assert process.poll() is None
+    finally:
+        process.terminate()
+        process.wait(timeout=20)
+    assert status()["state"] == "queued"
+
+
+def test_single_run_worker_still_reports_a_broken_job_store(tmp_path):
+    completed = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import sqlite3, sys, demo.worker as worker\n"
+            "worker.configure_logging = lambda name: None\n"
+            "def broken(self): raise sqlite3.OperationalError('database is locked')\n"
+            "worker.JobStore.recover_expired_leases = broken\n"
+            "sys.exit(worker.main(['--once', '--job-db', %r]))" % str(tmp_path / "jobs.db"),
+        ],
+        cwd=str(ROOT),
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert completed.returncode != 0
+    assert "database is locked" in completed.stderr
+
+
 def test_log_that_cannot_be_kept_does_not_end_the_worker(store, worker, tmp_path, monkeypatch):
     fake_child(
         monkeypatch,
