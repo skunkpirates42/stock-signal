@@ -11,10 +11,15 @@ import pytest
 ENGINE = """
 import run_live
 
-def lost(self, method, url, **options):
-    raise {failure}
-
 import requests
+
+def lost(self, method, url, **options):
+    if {failure!r} == "reset":
+        raise requests.ConnectionError("connection reset")
+    answer = requests.Response()
+    answer.status_code = 503  # the SDK raises its own error for this one
+    return answer
+
 requests.Session.request = lost
 run_live.configure_logging = lambda name: None
 run_live.LiveTrader.seed = lambda self: None
@@ -30,9 +35,7 @@ run_live.main()
 """
 
 
-@pytest.mark.parametrize(
-    "failure", ["requests.ConnectionError('reset')", "requests.ReadTimeout('no answer')"]
-)
+@pytest.mark.parametrize("failure", ["reset", "server error"])
 def test_lost_market_clock_request_does_not_end_the_start(tmp_path, failure):
     db = str(tmp_path / "live.db")
     engine = subprocess.run(
