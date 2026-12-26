@@ -118,3 +118,21 @@ def test_exit_fills_are_listed_by_fill_time_and_an_unrecorded_time_stays_unknown
     with _connect(b.db_path) as conn:  # as written by an engine from before filled_at
         conn.execute("UPDATE orders SET payload_json=json_remove(payload_json,'$.filled_at')")
     assert [f["filled_at"] for f in position_state(b.db_path)["exit_fills"]] == [None, None]
+
+
+def test_account_with_only_closed_trades_can_be_selected(tmp_path):
+    """/positions shows Alpaca trades of the selected account only, so it must be listed."""
+    path = str(tmp_path / "legacy.db")
+    init_db(path)
+    with _connect(path) as conn:
+        trade_id = conn.execute(
+            "INSERT INTO trades (ticker,direction,entry,stop,target,shares,outcome,pnl,created_at) "
+            "VALUES ('AAA','LONG',100,98,104,10,'WIN',40,'2026-01-05T15:00:00+00:00')"
+        ).lastrowid
+    account = "3f0c1f9e-5a7b-4a50-9d1e-0c2a8a1b2c3d"
+    scope = {"source": "live", "backend": "alpaca", "account": account}
+    mapping = {"table": "trades", "id": trade_id, **scope, "evidence": "account statement"}
+    tag(path, [mapping], dry_run=False)
+    listed = position_state(path)["accounts"]
+    # Nothing was ever observed for it, which must not read as an empty account.
+    assert [(a["account"], a["status"]) for a in listed] == [(account, "unavailable")]
