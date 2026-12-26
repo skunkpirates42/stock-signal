@@ -41,6 +41,10 @@ def normalize_bars(df):
     df = df.drop_duplicates("timestamp").sort_values("timestamp").reset_index(drop=True)
     import numpy as np
 
+    # A dataset made from CSV holds its numbers as text; the checks and the replay need numbers.
+    for column in required[1:]:
+        if not pd.api.types.is_numeric_dtype(df[column]):
+            df[column] = df[column].astype(float)
     values = df[required[1:]].to_numpy(dtype=float)
     if (
         not np.isfinite(values).all()
