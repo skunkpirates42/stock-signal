@@ -5,7 +5,16 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useRouteRefresh } from "./useRouteRefresh";
 
 const router = vi.hoisted(() => ({ refresh: vi.fn(), bfcacheId: "" }));
-vi.mock("next/navigation", () => ({ useRouter: () => router }));
+// Next returns a new router object when the ID changes, and the same one otherwise.
+vi.mock("next/navigation", async () => {
+  const { useMemo } = await import("react");
+  return {
+    useRouter: () => {
+      const { bfcacheId } = router;
+      return useMemo(() => ({ refresh: router.refresh, bfcacheId }), [bfcacheId]);
+    },
+  };
+});
 
 let pages = 0;
 beforeEach(() => {
@@ -63,4 +72,16 @@ it("does not refresh the page that Back leads to from this one", async () => {
   visit.unmount();
   await wait(60_000);
   expect(router.refresh).not.toHaveBeenCalled();
+});
+
+it("refreshes when Back skips to an older visit of the same page without mounting it", async () => {
+  renderHook(() => useRouteRefresh(15_000)).unmount();
+  const older = router.bfcacheId;
+  router.bfcacheId = `page-${++pages}`;
+  const visit = renderHook(() => useRouteRefresh(15_000));
+  window.dispatchEvent(new PopStateEvent("popstate"));
+  router.bfcacheId = older;
+  visit.rerender();
+  await wait(0);
+  expect(router.refresh).toHaveBeenCalledTimes(1);
 });

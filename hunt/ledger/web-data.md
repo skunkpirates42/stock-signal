@@ -2,6 +2,8 @@
 
 ## Remaining gaps
 
+- G2 On a very small screen (640x320 for a label in the middle, 320x256 more often) a metric explanation with no room above, below or beside its label still starts above the screen edge. Moving it over the label would swallow taps, so `MetricTerm.tsx` (web-views) would need a scrolling panel first.
+
 ## Worth knowing
 
 - `StatusSummary.refusedOrders` is `null` when the API did not report refused orders; that means unknown, not none.
@@ -19,7 +21,7 @@
 
 ## Settled
 
-- web-shell/H1: after Back or Forward, `/signals` and the Overview showed the cached list or figures, however old, for up to 15 seconds as if they were current; the same between two filters of `/signals`. In Chromium 15.0 and 14.0 seconds before, at once after. c06bf96, `refreshes at once when Back reopens a page from the router's cache` and `refreshes when Back restores an earlier search of the same page`.
+- web-shell/H1: after Back or Forward, `/signals` and the Overview showed the cached list or figures, however old, for up to 15 seconds as if they were current; the same between two filters of `/signals`. In Chromium 15.0 and 14.0 seconds before, at once after. c06bf96, `refreshes at once when Back reopens a page from the router's cache` and `refreshes when Back restores an earlier search of the same page`; a jump back over several entries is covered by `refreshes when Back skips to an older visit of the same page without mounting it`.
 - On a short screen (200% zoom on a laptop, a phone on its side) the explanation of a metric opened above the screen edge, with up to 189 of its 242 pixels cut off. 7822538, `stays on a zoomed screen, ...`.
 - An account with a blank name (trades saved under a blank `ACCOUNT_NAMESPACE` before that was refused) showed the P&L of all accounts of its broker added up on the Overview, and no name in the account list. In a journal with -$500 there and +$10 under `local`, it showed -$490. e43da6f, `asks for the trades of a blank account only, not for those of every account`.
 - H3: settled by web-runs. H4: settled by flow-order.

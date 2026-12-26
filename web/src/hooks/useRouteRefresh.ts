@@ -13,7 +13,7 @@ export function useRouteRefresh(intervalMs: number | null) {
   const [pending, startTransition] = useTransition();
   const refreshing = useRef(false);
   const { bfcacheId } = router;
-  const registered = useRef(false);
+  const registered = useRef<string | null>(null);
   const fromCache = useRef(false);
 
   useEffect(() => {
@@ -27,8 +27,8 @@ export function useRouteRefresh(intervalMs: number | null) {
   }, [router]);
 
   useEffect(() => {
-    if (registered.current || !bfcacheId) return;
-    registered.current = true;
+    if (!bfcacheId || registered.current === bfcacheId) return;
+    registered.current = bfcacheId;
     fromCache.current = openedPages.has(bfcacheId);
     openedPages.add(bfcacheId);
   }, [bfcacheId]);
