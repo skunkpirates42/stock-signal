@@ -199,12 +199,16 @@ it("explains the localhost rule on a plain network address, where browsers have 
 
 it("leaves the user on the page they opened while the run was still being submitted", async () => {
   let finishRequest: ((response: Response) => void) | undefined;
+  fetchResponse.mockRejectedValueOnce(new Error("offline"));
   fetchResponse.mockImplementationOnce(() => new Promise((resolve) => (finishRequest = resolve)));
   const { unmount } = render(
     <StrictMode>
       <RunForm catalog={catalog} />
     </StrictMode>,
   );
+  // While the form is open, its answer counts, also when React mounted its effects twice.
+  await submit();
+  expect(screen.getByRole("alert").textContent).toContain("could not be reached");
   await submit();
   unmount();
   await act(async () => finishRequest?.(Response.json({ data: { status: { run_id: RUN_ID } } })));
