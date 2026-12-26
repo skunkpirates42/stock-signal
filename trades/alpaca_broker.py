@@ -737,10 +737,12 @@ class AlpacaBroker:
     ) -> None:
         if not self._needs_broker_sync(row, known_leg_count):
             return
+        if row["state"] == "pending_submission":
+            # Outside the try: a journal error here must not mark an unsent order as uncertain,
+            # or its exit waits out UNKNOWN_ORDER_GRACE. The worker tries again.
+            self._resolve_pending_submission(row)
+            return
         try:
-            if row["state"] == "pending_submission":
-                self._resolve_pending_submission(row)
-                return
             # An entry needs its own lookup, because only that one names the legs.
             order = listed if listed and not _is_bracket(row) else self._fetch_broker_order(row)
             self._apply_broker_order_state(row["id"], order)

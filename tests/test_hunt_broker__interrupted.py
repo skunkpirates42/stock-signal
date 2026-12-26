@@ -1,5 +1,6 @@
 """The journal fails between two steps of one order; a later heartbeat takes it up again."""
 
+import contextlib
 import sqlite3
 from datetime import datetime, timedelta, timezone
 
@@ -19,7 +20,7 @@ def locked(order_id):
     raise sqlite3.OperationalError("database is locked")
 
 
-@pytest.mark.parametrize("minutes, sent", [(4, True), (8, False)])
+@pytest.mark.parametrize("minutes, sent", [(4, True), (6, False)])
 def test_entry_kept_back_by_a_locked_journal_is_not_sent_long_after_its_decision(
     tmp_path, monkeypatch, minutes, sent
 ):
@@ -68,3 +69,27 @@ def test_exit_kept_back_by_a_locked_journal_never_sells_shares_sold_by_hand_mean
     else:
         assert len(c.submitted) == 2 and c.positions["NVDA"] == 0
         assert b.blocked is None and not b.has_open("NVDA")
+
+
+def test_exit_leaves_at_once_when_the_journal_works_after_a_second_failure(tmp_path):
+    c, b = setup(tmp_path)
+    end_both_legs(c, b)
+    trader = LiveTrader(["NVDA"], b.db_path, broker=b)
+    with pytest.MonkeyPatch.context() as lock:
+        lock.setattr(b, "_submit", locked)
+        with pytest.raises(sqlite3.OperationalError):
+            b.close_position("NVDA", 98, "LOSS", 1, exit_reason="stop")
+    update, calls = module._update, []
+
+    def locked_once(*args):
+        calls.append(args)
+        if len(calls) == 1:
+            raise sqlite3.OperationalError("database is locked")
+        update(*args)
+
+    with pytest.MonkeyPatch.context() as lock:
+        lock.setattr(module, "_update", locked_once)
+        with contextlib.suppress(sqlite3.OperationalError):  # the worker reports it and goes on
+            trader.tick("2026-10-28T18:00:00Z")
+    trader.tick("2026-10-28T18:00:05Z")
+    assert c.positions["NVDA"] == 0 and len(c.submitted) == 2
