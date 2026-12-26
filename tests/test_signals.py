@@ -127,6 +127,17 @@ def test_equal_averages_are_no_trend_whatever_way_the_float_sum_rounds():
     assert classify(up_ind) == classify(down_ind) == "CHOPPY"
 
 
+def test_close_equal_to_its_average_is_not_above_or_below_it():
+    level = [0.01 * d for d in (1, -1, 2, -2, 3, -3) * 3 + (0, 0)]
+    rising = [round(20.37 + d, 2) for d in [0.01 * i for i in range(-100, 0)] + level]
+    falling = [round(20.74 + d, 2) for d in [-0.01 * i for i in range(-100, 0)] + level]
+    up, down = (compute_indicators(_bars(c, "2026-06-01T19:55Z")) for c in (rising, falling))
+    assert up["close"] > up["sma20"] > up["sma50"]
+    assert down["close"] < down["sma20"] < down["sma50"]
+    assert vote(up)["price_vs_sma20"] == vote(down)["price_vs_sma20"] == "bear"
+    assert classify(up) == classify(down) == "CHOPPY"
+
+
 def test_one_cent_of_difference_still_decides_the_vote():
     # The smallest real gap to a 50 bar average, at the highest price of any US stock.
     ind = _indicators(close=742000.0002, sma20=742000.0001, sma50=742000.0, vwap=742000.0)
