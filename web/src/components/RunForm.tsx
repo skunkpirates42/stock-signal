@@ -26,6 +26,7 @@ export default function RunForm({ catalog }: { catalog: ReplayCatalog }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const key = useRef<string | null>(null);
+  const formOpen = useRef(false);
   const datasetSelect = useRef<HTMLSelectElement>(null);
   const windowSelect = useRef<HTMLSelectElement>(null);
   const costSelect = useRef<HTMLSelectElement>(null);
@@ -47,6 +48,13 @@ export default function RunForm({ catalog }: { catalog: ReplayCatalog }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps -- only the first render can differ
   }, []);
 
+  useEffect(() => {
+    formOpen.current = true;
+    return () => {
+      formOpen.current = false;
+    };
+  }, []);
+
   function resetKey() {
     key.current = null;
     setError("");
@@ -65,6 +73,9 @@ export default function RunForm({ catalog }: { catalog: ReplayCatalog }) {
       cost_profile_id: costId,
       idempotency_key: key.current,
     });
+    // Checking a large dataset takes seconds. A user who went on to another page meanwhile must not
+    // be pulled away from it; the run is in the history.
+    if (!formOpen.current) return;
     setBusy(false);
     if (outcome.ok) {
       router.push(`/runs/${encodeURIComponent(outcome.runId)}`);
