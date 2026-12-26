@@ -13,17 +13,21 @@
 - `close_position` settles only its own ticker (`_confirm_exposure`), then needs the account to hold at least the journal quantity in the same direction, with or without a bracket. Extra shares stay and still block entries. The intent is stored first, so ticks go on with it after an outage or restart.
 - `tests/test_hunt_broker__sdk_contract.py` drives the broker through the installed SDK with Alpaca's JSON and no network. Extend it when the question is what the SDK sends or returns (it sends quantities as `53.0`); its answers are written from the SDK models and docs, not recorded from Alpaca.
 - An exit refused every tick for 2 hours left 1500 order rows; a tick then took about 0.1 s, and `/api/status` groups the rows. No problem at that size.
+- Since r4 an order still in `pending_submission` was never sent. An exit is dropped and `close_position` decides it again in the same tick; an entry is sent only within 5 minutes of its decision (`UNSENT_ENTRY_LIMIT`, the same as `MAX_ENTRY_DELAY` in `live/trader.py`, which this area cannot import without a circular import).
+- While the journal cannot be written nothing is canceled or sent, so resting stops and targets stay at Alpaca. The exception is a failure that starts between canceling the legs at session close and saving the exit: the position is bare until the journal can be written again.
+- An entry sent again after a journal failure and then refused by Alpaca leaves its signal without a reason; /signals then says that it may not have filled yet. Vague, not false, so left as it is.
 
 ## For other areas
-
-- H1 -> live: five complete minute bars 14:00Z to 14:04Z arrive, the computer sleeps, the next `LiveTrader.tick` runs at 21:30Z with an Alpaca broker and a LONG signal. Expected: the old bar is journaled but sends no order. Actual: `_finish` runs the bar as current, because `executable` compares the bar only with its own session end, and a GTC market bracket is submitted 7 hours late, after the close. The broker cannot decide this: only `tick` knows the current time that tests and replay use.
-- H2 -> api: Alpaca refuses an entry (403 account restricted), then `GET /api/status`. Expected: the refused order and `orders.last_error` are visible. Actual: `unresolved_orders` is empty and the worker says `running`, because the query leaves out `rejected`; a restricted account looks healthy while no entry ever succeeds. Suggestion: also return the rejected orders of the current day.
 
 ## Decisions for the owner
 
 
 ## Settled
 
+- H1 and H2 are fixed by live and api; their ledgers name the commits.
+- An entry saved just before the journal failed (locked for more than 30 seconds, disk full) or the engine stopped went out as soon as things worked again, 7 to 18 minutes after its decision in the simulated runs and without a limit in the code, with the old stop and target. It is now canceled after 5 minutes and its signal says why. d7c62f0, `test_entry_kept_back_by_a_locked_journal_is_not_sent_long_after_its_decision`.
+- An exit saved but not sent in the same way was sent later without checking the account: after the shares had been sold by hand, it opened a short of 100. a419060, `test_exit_kept_back_by_a_locked_journal_never_sells_shares_sold_by_hand_meanwhile`.
+- When the journal failed a second time while the engine took up such an unsent order, the order counted as uncertain: an exit without stop and target waited 5 minutes more. 29b6110, `test_exit_leaves_at_once_when_the_journal_works_after_a_second_failure`.
 - D1 (owner's answer) an order Alpaca has not known for 5 minutes is now recorded as rejected, 5354cd8.
 - D2 (owner's answer) a touching bar now sends a market exit once both bracket legs have ended, 686073b.
 - One order that Alpaca refused (HTTP 4xx, for example a stop beyond the current price or no short available) stopped all new entries for good, and a refused exit at session close was never sent again after the stop was canceled. Now stored as rejected. 5a7b0f9, `test_refused_entry_is_rejected_and_does_not_block_other_tickers`, `test_flatten_retries_an_exit_the_broker_refused`.
@@ -41,7 +45,7 @@
 
 ## Rejected
 
-- Entry intent sent again after a restart (`pending_submission`): needs a kill in the milliseconds between two local commits; the immediate resend is documented and tested.
+- Entry intent sent again after a restart (`pending_submission`) within 5 minutes: documented and tested. The later resend is fixed since r4.
 - Legs left without a trade ID when the process dies between the entry fill and the leg link: same millisecond window; an ordinary exception there is retried.
 - (until r2) A refused stop exit of a position from before brackets was not repeated until a later bar touched a level. Since 339962c the exit stays pending and every tick tries it again.
 - P&L of an exit seen in several partial steps rounds each step: at most half a cent per step.
@@ -50,9 +54,12 @@
 - Local positions mapped from old journals have no NULL that stops the simulator: `entry_cost` gets the column default 0, the other fields are read with a fallback.
 - (r3) Realistic input could make the journal differ from the account: 32 single brackets (eight tickers, both directions, partial legs, a restart), 20 runs of two sessions with the real engine, and the same 20 with 429, 502 and lost answers, all through the installed SDK, ended with equal shares and P&L (at most 4 cents apart per run, from rounding partial fills).
 - (r3) Local fills with costs: 4000 random portfolios of 30 steps matched an independent decimal calculation of P&L and capital, and never reserved more than the capital.
+- (r4) A locked journal, a full disk, lost requests, HTTP 429, kills, or brackets canceled by hand could otherwise lose, duplicate or misprice a position: about 2,000 simulated runs of three tickers through the real `LiveTrader`, with a really locked SQLite file or a really full small file system, ended with the shares and P&L of an asynchronous fake account equal to the journal. Seven runs with `flatten` kept a position overnight; in the six traced ones the fault lasted almost to the bell or beyond it. A lost exit (flow-order/D5) also left a position bare for minutes.
+- (r4) The local simulator could lose or misprice trades under a locked journal or a full disk with restarts: about 1,000 runs with 12,000 trades ended with memory, journal, capital and an independent P&L calculation equal, and no signal without a trade or a reason.
 
 ## Rounds
 
 - r1 2026-12-25: fixed 4, parked 2, handed over 2, dropped 5. Two owner decisions. Offline only, never run against Alpaca.
 - r2 2026-12-25: fixed 3, parked 0, handed over 0, dropped 2. Offline only, never run against Alpaca: the content of its open order list and the request limit are not verified there.
 - r3 2026-12-26: fixed 0, parked 1, handed over 0, dropped 2. Added a test of the SDK contract and one for a short account that differs from the journal; no product code changed. Offline only, never run against Alpaca: its JSON, refusals and leg states are invented after the SDK models and docs.
+- r4 2026-12-26: fixed 3, parked 0, handed over 0, dropped 2. Lens: failures. The review found the third bug. Offline only, never run against Alpaca. Not checked: a real power loss, macOS and its file system, the SQLite timeout of 30 seconds in real time (the runs used 0), positions without a bracket under these faults.

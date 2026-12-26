@@ -38,6 +38,8 @@ FAILED_ORDER_STATES = ("rejected", "expired", "suspended")
 REFUSED_SUBMISSION_CODES = {400, 401, 403, 404, 422, 429}
 # Long enough for an accepted order to become visible to a lookup by client ID.
 UNKNOWN_ORDER_GRACE = timedelta(minutes=5)
+# Same limit as live.trader.MAX_ENTRY_DELAY, which only sees an entry before it is journaled.
+UNSENT_ENTRY_LIMIT = timedelta(minutes=5)
 OrderRow = Mapping[str, Any] | sqlite3.Row
 
 
@@ -735,10 +737,12 @@ class AlpacaBroker:
     ) -> None:
         if not self._needs_broker_sync(row, known_leg_count):
             return
+        if row["state"] == "pending_submission":
+            # Outside the try: a journal error here must not mark an unsent order as uncertain,
+            # or its exit waits out UNKNOWN_ORDER_GRACE. The worker tries again.
+            self._resolve_pending_submission(row)
+            return
         try:
-            if row["state"] == "pending_submission":
-                self._resolve_pending_submission(row)
-                return
             # An entry needs its own lookup, because only that one names the legs.
             order = listed if listed and not _is_bracket(row) else self._fetch_broker_order(row)
             self._apply_broker_order_state(row["id"], order)
@@ -776,12 +780,37 @@ class AlpacaBroker:
         return _is_bracket(row) and known_leg_count != 2 and row["applied_qty"] > 0
 
     def _resolve_pending_submission(self, row: Mapping[str, Any]) -> None:
-        if _is_bracket(row) and _payload(row).get("pending_exit"):
-            # No request was sent: cancel the durable intent locally.
-            with _connect(self.db_path) as conn:
-                _update(conn, "orders", row["id"], {"state": "canceled", "updated_at": now()})
+        """The request was never sent: a locked journal, a full disk or a stop came between."""
+        payload = _payload(row)
+        if row["purpose"] == "exit":
+            # The position keeps its pending exit; close_position confirms the shares again.
+            self._drop_unsent(row, "Not sent: the exit is decided again")
+            return
+        if _is_bracket(row) and payload.get("pending_exit"):
+            self._drop_unsent(row)
+            return
+        decided = utc(payload.get("decision_at") or row["created_at"])
+        if utc(now()) - decided > UNSENT_ENTRY_LIMIT:
+            self._drop_unsent(row, "Not sent: the entry was decided too long ago", "stale_decision")
             return
         self._submit(row["id"])
+
+    def _drop_unsent(
+        self, row: Mapping[str, Any], error: str | None = None, skip_reason: str | None = None
+    ) -> None:
+        log_event(
+            logger,
+            "order_not_sent",
+            logging.WARNING,
+            order_id=row["id"],
+            ticker=row["ticker"],
+            reason=error,
+        )
+        with _connect(self.db_path) as conn:
+            values = {"state": "canceled", "last_error": error, "updated_at": now()}
+            _update(conn, "orders", row["id"], values)
+            if skip_reason and row["signal_id"] is not None:
+                _update(conn, "signals", row["signal_id"], {"skip_reason": skip_reason})
 
     def _fetch_broker_order(self, row: Mapping[str, Any]) -> Any:
         from alpaca.trading.requests import GetOrderByIdRequest
