@@ -178,6 +178,24 @@ def test_both_legs_filling_blocks_only_until_the_extra_shares_are_bought_back(
     assert b.open_position({**LONG, "ticker": "MSFT"}, 1)
 
 
+def test_stop_filling_in_steps_past_a_partial_target_ends_the_trade_as_a_stop(tmp_path):
+    c, b = setup(tmp_path)
+    parent = c.submitted[0]
+    c.fill(parent + "-limit", 60, 104, "canceled")
+    c.fill(parent + "-stop", 20, 98, "partially_filled")
+    b.reconcile()
+    assert b.open_positions["NVDA"]["remaining_shares"] == 20
+    c.fill(parent + "-stop", 50, 98, "partially_filled")
+    # The account can report the extra sale a moment after the order does.
+    c.positions["NVDA"] = 0
+    assert not b.reconcile()
+    c.fill(parent + "-stop", 100, 98)
+    b.reconcile()
+    with _connect(b.db_path) as conn:
+        trade = conn.execute("SELECT * FROM trades").fetchone()
+    assert (trade["pnl"], trade["remaining_shares"], trade["exit_reason"]) == (110, 0, "stop")
+
+
 def test_rounding_and_invalid_levels_never_submit(tmp_path):
     c = BracketClient()
     b = AlpacaBroker(client=c, db_path=str(tmp_path / "brackets.db"))

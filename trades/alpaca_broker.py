@@ -354,8 +354,15 @@ class AlpacaBroker:
                         applied = self._applicable_leg_quantity(conn, row, qty)
                         if applied < qty:
                             error = f"Both legs filled: {qty - applied} of {qty} shares were extra"
+                            self.blocked = error  # the account may report them a moment later
                     trade_closed = applied > row["applied_qty"] and self._apply_exit_fill(
-                        conn, row, payload, applied, price, fill_at, state
+                        conn,
+                        row,
+                        payload,
+                        applied,
+                        price,
+                        fill_at,
+                        state if applied == qty else "filled",  # it had shares to spare
                     )
                     if trade_closed:
                         event = ("close", row["trade_id"])
