@@ -1,5 +1,6 @@
 """What research.py writes must be importable and reach the /research API unchanged."""
 
+import hashlib
 import json
 import shutil
 from pathlib import Path
@@ -7,7 +8,9 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
+import backtest
 import config
+import research
 from analytics.research_review import review
 from dashboard.app import create_app
 from demo.artifacts import ArtifactImportError, ArtifactIndex
@@ -118,6 +121,36 @@ def test_paging_keeps_each_comparison_together_and_in_order(tmp_path, monkeypatc
     # A bookmarked page of an index that was deleted and imported again.
     forgotten = "/api/demo/v1/research?cursor=123e4567-e89b-12d3-a456-426614174000"
     assert client.get(forgotten).status_code == 404
+
+
+def test_files_changed_during_a_comparison_do_not_change_what_it_says_it_ran(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "WARMUP_BARS", 10**6)  # records only; no signals needed
+    dataset, code = tmp_path / "bars.json", tmp_path / "code"
+    shutil.copy(FIXTURES / "bars.json", dataset)
+    (tmp_path / "bars.meta.json").write_text('{"feed": "synthetic:copy"}')
+    digest = hashlib.sha256(dataset.read_bytes()).hexdigest()
+    code.mkdir()
+    (code / "engine.py").write_text("LOADED = 1\n")
+    monkeypatch.setattr(backtest, "__file__", str(code / "backtest.py"))
+    source = backtest.manifest_for({}, "fixture")["source_sha256"]
+
+    check, replay = research.check_replayable, research.run_portfolio
+
+    def refetch_after_loading(bars):
+        dataset.write_text("{}")
+        check(bars)
+
+    def edit_after_a_replay(*args, **kwargs):
+        result = replay(*args, **kwargs)
+        (code / "engine.py").write_text("LOADED = 2\n")
+        return result
+
+    monkeypatch.setattr(research, "check_replayable", refetch_after_loading)
+    monkeypatch.setattr(research, "run_portfolio", edit_after_a_replay)
+    compare(tmp_path / "out", dataset=dataset)
+    runs = [detail["run"] for detail in saved_details(tmp_path, tmp_path / "out").values()]
+    assert {run["dataset_sha256"]["value"] for run in runs} == {digest}
+    assert {run["code"]["source_sha256"]["value"] for run in runs} == {source}
 
 
 def test_pages_answer_after_the_index_is_deleted_under_a_running_dashboard(tmp_path, monkeypatch):
