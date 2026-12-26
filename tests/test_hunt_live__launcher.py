@@ -1,11 +1,14 @@
-"""Closing the terminal window must stop everything start-live.sh started."""
+"""Closing the terminal window or Ctrl-C must stop everything start-live.sh started."""
 
+import fcntl
 import os
 import pty
+import re
 import select
 import shutil
 import signal
 import subprocess
+import termios
 import time
 from pathlib import Path
 
@@ -16,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PYTHON = """#!/bin/bash
 case "$*" in
   *run_live.py*)
-    trap 'echo stopped > "$RECORD/stopped"; exit 0' TERM
+    trap '$ENGINE_STOP; echo stopped > "$RECORD/stopped"; exit 0' TERM
     echo $$ > "$RECORD/engine"
     while true; do sleep 0.1; done ;;
   *run_dashboard.py*) exec sleep 60 ;;
@@ -38,41 +41,117 @@ def wait_until(condition, seconds=15):
     return condition()
 
 
-@pytest.mark.parametrize("sent", [signal.SIGHUP, signal.SIGTERM])
-def test_engine_stops_when_the_terminal_is_gone(tmp_path, sent):
-    shutil.copy(ROOT / "start-live.sh", tmp_path)
-    (tmp_path / "web/node_modules").mkdir(parents=True)
-    executable(tmp_path / ".venv/bin/python", PYTHON)
-    executable(tmp_path / "bin/pnpm", '#!/bin/bash\n[ "$1" = build ] || exec sleep 60\n')
-    executable(tmp_path / "bin/curl", "#!/bin/bash\nexit 0\n")
-    executable(tmp_path / "bin/lsof", "#!/bin/bash\nexit 1\n")
-    env = {**os.environ, "RECORD": str(tmp_path), "PATH": f"{tmp_path}/bin:{os.environ['PATH']}"}
-    terminal, side = pty.openpty()
-    launcher = subprocess.Popen(
-        ["bash", str(tmp_path / "start-live.sh")],
-        env=env,
-        stdin=side,
-        stdout=side,
-        stderr=side,
-        start_new_session=True,
-        preexec_fn=lambda: signal.signal(signal.SIGHUP, signal.SIG_DFL),  # also under nohup
-    )
-    os.close(side)
-    engine = tmp_path / "engine"
-    try:
-        shown = b""
-        while b"Ctrl-C stops all services" not in shown:
-            assert select.select([terminal], [], [], 20)[0], shown
-            shown += os.read(terminal, 4096)
-        assert wait_until(lambda: engine.exists() and engine.read_text().strip())
-        os.close(terminal)  # every later write to the terminal fails
-        launcher.send_signal(sent)
-        launcher.wait(timeout=40)
-        assert wait_until((tmp_path / "stopped").exists, 3)
-    finally:
-        launcher.kill()
-        if engine.exists() and engine.read_text().strip():
+class Launcher:
+    """start-live.sh with invented services, in the foreground of its own terminal."""
+
+    def __init__(self, tmp_path, curl="exit 0", engine_stop=":"):
+        shutil.copy(ROOT / "start-live.sh", tmp_path)
+        (tmp_path / "web/node_modules").mkdir(parents=True)
+        executable(tmp_path / ".venv/bin/python", PYTHON)
+        executable(tmp_path / "bin/pnpm", '#!/bin/bash\n[ "$1" = build ] || exec sleep 60\n')
+        executable(tmp_path / "bin/curl", f"#!/bin/bash\n{curl}\n")
+        executable(tmp_path / "bin/lsof", "#!/bin/bash\nexit 1\n")
+        self.engine, self.stopped = tmp_path / "engine", tmp_path / "stopped"
+        self.terminal, side = pty.openpty()
+
+        def take_terminal():
+            signal.signal(signal.SIGHUP, signal.SIG_DFL)  # also under nohup
+            fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+
+        self.process = subprocess.Popen(
+            ["bash", str(tmp_path / "start-live.sh")],
+            env={
+                **os.environ,
+                "RECORD": str(tmp_path),
+                "ENGINE_STOP": engine_stop,
+                "PATH": f"{tmp_path}/bin:{os.environ['PATH']}",
+            },
+            stdin=side,
+            stdout=side,
+            stderr=side,
+            start_new_session=True,
+            preexec_fn=take_terminal,
+        )
+        os.close(side)
+        self.shown = b""
+
+    def wait_for_output(self, text):
+        while text not in self.shown:
+            assert select.select([self.terminal], [], [], 20)[0], self.shown
+            self.shown += os.read(self.terminal, 4096)
+
+    def wait_for_engine(self):
+        assert wait_until(lambda: self.engine.exists() and self.engine.read_text().strip())
+
+    def groups(self):
+        """The process group of each service, from the lines that announce them."""
+        return [int(n) for n in re.findall(rb"\(pid (\d+)\)", self.shown)]
+
+    def alive(self):
+        found = []
+        for group in self.groups():
             try:
-                os.killpg(int(engine.read_text()), signal.SIGKILL)
-            except ProcessLookupError:
+                os.killpg(group, 0)
+                found.append(group)
+            except (ProcessLookupError, PermissionError):  # macOS: only a zombie is left
                 pass
+        return found
+
+    def cleanup(self):
+        self.process.kill()
+        self.process.wait()
+        for group in self.alive():
+            try:
+                os.killpg(group, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+
+
+@pytest.fixture
+def launch(tmp_path):
+    launched = []
+
+    def start(**options):
+        launched.append(Launcher(tmp_path, **options))
+        return launched[-1]
+
+    yield start
+    for launcher in launched:
+        launcher.cleanup()
+
+
+@pytest.mark.parametrize("sent", [signal.SIGHUP, signal.SIGTERM])
+def test_engine_stops_when_the_terminal_is_gone(launch, sent):
+    launcher = launch()
+    launcher.wait_for_output(b"Ctrl-C stops all services")
+    launcher.wait_for_engine()
+    os.close(launcher.terminal)  # every later write to the terminal fails
+    launcher.process.send_signal(sent)
+    launcher.process.wait(timeout=40)
+    assert wait_until(launcher.stopped.exists, 3)
+
+
+@pytest.mark.parametrize("curl", ["exit 1", "sleep 2; exit 1"])  # interrupts sleep, or curl
+def test_ctrl_c_while_the_services_start_stops_them(launch, curl):
+    launcher = launch(curl=curl)
+    launcher.wait_for_output(b"Started web")
+    launcher.wait_for_output(b"web.log")
+    launcher.wait_for_engine()
+    time.sleep(0.5)  # into the wait for the API
+    os.write(launcher.terminal, b"\x03")
+    launcher.process.wait(timeout=40)
+    assert wait_until(launcher.stopped.exists, 3)
+    assert wait_until(lambda: not launcher.alive(), 3)
+
+
+def test_second_ctrl_c_does_not_cut_off_the_engine_shutdown(launch):
+    launcher = launch(engine_stop="sleep 3")
+    launcher.wait_for_output(b"Ctrl-C stops all services")
+    launcher.wait_for_engine()
+    os.write(launcher.terminal, b"\x03")
+    launcher.wait_for_output(b"Stopping services")
+    time.sleep(1.5)
+    os.write(launcher.terminal, b"\x03")
+    launcher.process.wait(timeout=45)
+    assert launcher.stopped.exists()
+    assert launcher.alive() == []
