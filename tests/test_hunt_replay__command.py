@@ -1,8 +1,12 @@
 """The replay command: refused output, unusable datasets, provenance and unfinished runs."""
 
+import contextlib
 import json
+import sqlite3
 import subprocess
 import sys
+import threading
+import time
 from pathlib import Path
 
 import pandas as pd
@@ -274,3 +278,34 @@ def test_manifest_ignores_a_repository_that_does_not_track_this_code(tmp_path, m
     subprocess.check_call([*git, "commit", "-q", "-m", "vendored"], cwd=tmp_path)
     head = subprocess.check_output([*git, "rev-parse", "HEAD"], cwd=tmp_path, text=True).strip()
     assert backtest.manifest_for({}, "fixture")["revision"] == head
+
+
+def test_another_writer_gets_the_journal_between_the_days_of_a_replay(tmp_path, monkeypatch):
+    # A second replay, or the live engine with a shared DB_PATH, waits in SQLite's busy
+    # handler, which looks at the lock only every 100 ms and gives up after 30 seconds.
+    bars = {s: pd.DataFrame(rows) for s, rows in json.loads(FIXTURE.read_text()).items()}
+    db = str(tmp_path / "replay.db")
+
+    def write():
+        with contextlib.closing(sqlite3.connect(db, timeout=30)) as conn, conn:
+            conn.execute("INSERT INTO signals(ticker) VALUES ('OTHER')")
+
+    writer = threading.Thread(target=write)
+    process = backtest.LiveTrader.process_batch
+    calls, written = [], []
+
+    def with_a_waiting_writer(self, batch):
+        process(self, batch)
+        calls.append(1)
+        if len(calls) == 78:  # the last batch of the first day; its rows are not committed yet
+            writer.start()
+            time.sleep(0.5)
+        if len(calls) == 79:
+            with _connect(db) as conn:
+                query = "SELECT count(*) FROM signals WHERE ticker='OTHER'"
+                written.append(conn.execute(query).fetchone()[0])
+
+    monkeypatch.setattr(backtest.LiveTrader, "process_batch", with_a_waiting_writer)
+    backtest.run_portfolio(bars, db)
+    writer.join()
+    assert written == [1]

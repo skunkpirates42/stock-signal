@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import subprocess
+import time
 from pathlib import Path
 
 import pandas as pd
@@ -26,6 +27,8 @@ from db.logger import (
 )
 from live.trader import MAX_ENTRY_DELAY, LiveTrader
 from trades.executor import FillPolicy, PaperBroker
+
+JOURNAL_PAUSE_SECONDS = 0.12
 
 
 def normalize_bars(df):
@@ -393,7 +396,11 @@ def run_portfolio(
         flatten_at = None
         for ts in sorted(events):
             if ts.date() != previous_day:
-                conn.commit()
+                if conn.in_transaction:
+                    conn.commit()
+                    # The next day takes the write lock again at once. SQLite's waiting
+                    # writers look only every 100 ms, so without a pause they would starve.
+                    time.sleep(JOURNAL_PAUSE_SECONDS)
                 previous_day = ts.date()
             # Live marks positions on the clock five minutes before the close. Replay has
             # no clock, so do it before the first batch at or after that moment; otherwise
