@@ -9,13 +9,12 @@
 - `runtime_status.status` can stay `incomplete` after the close when a symbol's last bucket was dropped. It clears with that symbol's next complete bar. A start in the middle of a bucket also shows it for about five minutes.
 - An exception in `process_batch` still loses that batch's signals, as `docs/execution/issue-98-worker-errors.md` says. Since r2 the next batch repairs the window and checks local stops and targets on the lost bar.
 - Since r2 every hole in a window (silence, lost minute, failed batch) costs one REST request per symbol with that symbol's next complete bar. After a failed request the symbol stays in `unfilled_gaps`, the status says `incomplete`, and each later bar asks again. Only a trader that called `seed()` does this; replay never does.
+- Since r3 a batch asks REST for no further symbol after 10 seconds (`GAP_FILL_SECONDS`), open positions first. A request already running still ends by its own limit, so a dead server delays a batch by about 10 seconds, at worst about 20. Symbols not asked stay `incomplete` until a later bar.
 - Behind an unfilled hole a local position keeps its old `observed_at` and `observed_bars` in the journal, on purpose: the missed bars are checked once REST answers. If the position closes on a normal bar first, the missed bars are never checked or counted.
 - Several incomplete buckets in a row delay the check of a stop until the next complete bar. The recorded price and time are still those of the first touch.
 - `start-live.sh` waits 30 seconds: the SDK takes up to 10 to close its stream, then `worker.stop()` may join for 15. No automated test covers that number.
 
 ## For other areas
-
-- H1 -> market-data: Alpaca's REST data server accepts the connection but never answers, for example after a network change. Expected: `data/alpaca_rest.py` `fetch_bars` gives up within about 10 seconds, like the trading client in `trades/alpaca_broker.py` (`timeout` (3, 10)). Actual: the SDK sets no timeout; against a silent local server `fetch_bars` was still waiting after 25 seconds. The live worker calls it for every hole, so meanwhile no stop is checked and no heartbeat is written. An exception is enough: live already retries with the next bar.
 
 ## Decisions for the owner
 
@@ -38,6 +37,9 @@
 - A second Ctrl-C or stop signal cut off the shutdown, so the status line kept "running". d3ebadc, `test_terminate_signal_records_an_orderly_shutdown`.
 - broker/H1: an old bar finished after computer sleep sends no paper order. The worker's wall clock has refused it since abf219c, `test_alpaca_entry_is_not_sent_long_after_its_decision`.
 
+- market-data/H3: after a restart or a hole, a REST server that did not answer held up every batch for 10 seconds per symbol, 80 with the watchlist, before any stop was checked. 20bcffd, `test_dead_rest_server_delays_a_batch_only_briefly`.
+- H1 (was handed to market-data): `fetch_bars` had no time limit. Fixed there in 2ffa90d, `tests/test_hunt_market_data__rest_timeout.py`.
+
 ## Parked
 
 ## Rejected
@@ -48,8 +50,10 @@
 - A position in a ticker that left the watchlist gets no bars: the watchlist is a source constant, not a shipped setting.
 - A market exit sent from `process_batch` could lift the legacy block for the rest of that batch: while the position is open the broker stays blocked for its missing protection, so this needs an exit fill in the seconds since the last heartbeat.
 - A paper position whose bracket legs both ended, with its stop touched only inside a hole: the next bar beyond the level sends the exit. Read in the code, not run.
+- Realistic sessions could give wrong windows, entries, exits, P&L, bar counts, duplicate signals or wrong capital: 25 kinds of sessions (clock changes, early closes, holidays, halts, thin feed, late and repeated bars, bursts, restarts, days off, costs, prices from 2 to 9000 dollars) and 24 runs that combined them had no difference from an independent calculation. Differences appeared only while REST requests failed: the hole described under Worth knowing, and D3.
 
 ## Rounds
 
 - r1 2026-12-25: fixed 6, parked 0, handed over 0, dropped 4. Not checked: a real Alpaca connection, macOS sleep on a real machine, `start-live.sh` end to end.
 - r2 2026-12-25: fixed 5, parked 0, handed over 1, dropped 2. Settled flow-signal/H1 and broker/H1. Not checked: a real Alpaca connection, macOS and its bash 3.2, real computer sleep, any browser.
+- r3 2026-12-26: fixed 1, parked 0, handed over 0, dropped 1. Settled market-data/H3. Lens: simulated minute streams through the real `LiveTrader` with the local broker; the real worker thread once, with a REST server that never answers. Not checked: recorded market data, a real Alpaca connection, the Alpaca broker path (flow-order ran it), macOS, any browser.
