@@ -348,3 +348,30 @@ def test_mapped_legacy_position_counts_its_original_shares(journal):
     account = position_state(journal)["accounts"][0]
     assert account["journal_positions"] == {"SPY": 10}
     assert account["mismatch"] is False
+
+
+def test_local_position_heartbeat_follows_the_exact_live_scope(journal):
+    from db.logger import set_status
+
+    for source, account in [("live", "old"), ("backtest", "replay")]:
+        log_trade_open(
+            dict(
+                ticker="SPY", direction="LONG", entry=1, shares=1, backend="local", account=account
+            ),
+            journal,
+            source,
+        )
+    set_status("live:local:new", "running", db_path=journal)
+    set_status("live:alpaca:old", "running", db_path=journal)
+    client = create_app(journal).test_client()
+    assert client.get("/api/status").json["open_local_accounts"] == ["old"]
+
+    def observed_heartbeat():
+        rows = client.get("/api/position-state").json["positions"]
+        return next(row for row in rows if row["account"] == "old")["local_heartbeat_at"]
+
+    assert observed_heartbeat() is None
+    set_status("live:local:old", "running", db_path=journal)
+    assert observed_heartbeat()
+    set_status("live:local:old", "stopped", db_path=journal)
+    assert observed_heartbeat() is None

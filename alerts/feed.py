@@ -4,7 +4,7 @@ The dashboard's "alert conditions" ARE the signal engine's own output: there is 
 separate rule engine (see CLAUDE.md — the engine decides, everything downstream just
 surfaces it). An "alert" is therefore one of three events:
 
-    signal  — a new actionable LONG/SHORT signal fired
+    signal  — a LONG/SHORT signal, including its recorded skip reason
     open    — a paper trade opened
     close   — a paper trade closed (WIN/LOSS + P&L)
 
@@ -39,6 +39,7 @@ def build_alert_events(signals, trades, limit: int = 80) -> list:
             {
                 "key": f"sig:{s['id']}",
                 "kind": "signal",
+                "skip_reason": s.get("skip_reason"),
                 "ticker": s.get("ticker"),
                 "direction": s.get("direction"),
                 "confidence": s.get("confidence"),

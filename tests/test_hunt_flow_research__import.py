@@ -120,17 +120,24 @@ def test_paging_keeps_each_comparison_together_and_in_order(tmp_path, monkeypatc
     monkeypatch.setattr(config, "WARMUP_BARS", 10**6)  # order only; no signals needed
     demo_db = tmp_path / "demo.db"
     imported = []
+    spreads = {}
     for name, spread in (("base", 2), ("adverse", 5)):
         monkeypatch.setattr(config, "SPREAD_BPS", spread)
         compare(tmp_path / name)
         report = ArtifactIndex(demo_db).import_directory(tmp_path / name, synthetic=True)
         imported += report.result_ids
+        spreads.update(dict.fromkeys(report.result_ids, spread))
     client = create_app(str(tmp_path / "journal.db"), demo_db_path=str(demo_db)).test_client()
 
     shown, query = [], "limit=3"
     while query:
         page = client.get("/api/demo/v1/research?" + query).get_json()["data"]
         shown += [result["id"] for result in page["results"]]
+        assert set(page["policies"]) == {result["id"] for result in page["results"]}
+        for result_id, policy in page["policies"].items():
+            assert policy["spread_bps"] == spreads[result_id]
+            assert policy["cost_id"]
+            assert policy["session_policy"] == config.SESSION_POLICY
         query = page["next_cursor"] and f"limit=3&cursor={page['next_cursor']}"
     assert shown == imported
 

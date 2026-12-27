@@ -144,3 +144,29 @@ it("does not report the working stop and target orders of an open position as a 
   expect(visible).toContain("MSFT exit: accepted");
   expect(visible).toContain("AAPL entry: new");
 });
+
+it("warns about positions without a matching heartbeat even if another account is healthy", () => {
+  const checkedAt = "2026-06-10T14:00:00Z";
+  const active = { updated_at: checkedAt, status: "running", detail: "", data_at: null };
+  const summary = describeStatus({
+    source: "live",
+    apiFailed: false,
+    checkedAt,
+    status: {
+      latest_bar: null,
+      unresolved_orders: [],
+      open_local_accounts: ["old", "current", "missing", "closed"],
+      runtime: [
+        { ...active, scope: "live:local:old", updated_at: "2026-06-09T12:00:00Z" },
+        { ...active, scope: "live:alpaca:old" },
+        { ...active, scope: "live:local:current" },
+        { ...active, scope: "live:local:closed", status: "stopped" },
+      ],
+    },
+  });
+  const html = renderToStaticMarkup(createElement(StatusLine, { summary, error: null }));
+  const collapsed = html.match(/<summary>(.*?)<\/summary>/)?.[1];
+  for (const account of ["old", "missing", "closed"])
+    expect(collapsed).toContain(`Open local positions for ${account}`);
+  expect(collapsed).not.toContain("Open local positions for current");
+});

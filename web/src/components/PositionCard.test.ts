@@ -67,3 +67,18 @@ it("shows the live price above the scale without duplicating it in the metrics",
   expect(html.indexOf("Live price")).toBeLessThan(html.indexOf("level-scale"));
   expect(html).not.toContain(">Last price</dt>");
 });
+
+it("warns when a local engine heartbeat is missing or goes stale", () => {
+  const now = new Date("2026-10-28T15:00:00Z");
+  const card = (local_heartbeat_at: string | null) =>
+    renderToStaticMarkup(
+      createElement(PositionCard, {
+        stale: false,
+        now,
+        position: { ...position, backend: "local", account: "old", local_heartbeat_at },
+      }),
+    );
+  expect(card(null)).toContain("monitoring is unconfirmed");
+  expect(card("2026-10-28T14:59:29Z")).toContain("monitoring is unconfirmed");
+  expect(card(now.toISOString())).not.toContain("monitoring is unconfirmed");
+});

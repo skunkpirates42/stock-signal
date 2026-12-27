@@ -126,6 +126,10 @@
   letter-spacing: 0.03em;
 }
 
+.signal-row-provenance {
+  grid-column: 1 / -1;
+}
+
 .signal-row-timestamp {
   font-family: var(--font-mono);
   font-size: var(--text-small);

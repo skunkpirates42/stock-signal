@@ -23,6 +23,7 @@ export interface ExecutionOrder {
 }
 export interface ExecutionPosition extends Trade {
   provenance: string;
+  local_heartbeat_at?: string | null;
   execution: null | {
     entry: ExecutionOrder | null;
     protection: string;
@@ -130,6 +131,7 @@ const readExecutionPosition: Read<ExecutionPosition> = (value, path) => {
   return {
     ...readTrade(value, path),
     provenance: field("provenance", readString),
+    local_heartbeat_at: field("local_heartbeat_at", readOptional(readNullableString)),
     execution: field("execution", readExecution),
   };
 };

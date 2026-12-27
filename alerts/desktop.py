@@ -77,7 +77,7 @@ def notify_event(kind: str, payload: dict, min_confidence: float = None) -> bool
         min_confidence = config.ALERT_MIN_CONFIDENCE
 
     if kind == "signal":
-        if payload.get("direction") not in ACTIONABLE:
+        if payload.get("skip_reason") or payload.get("direction") not in ACTIONABLE:
             return False  # WAIT signals aren't alerts
         if (payload.get("confidence") or 0) < min_confidence:
             return False

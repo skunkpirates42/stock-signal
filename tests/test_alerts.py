@@ -161,3 +161,11 @@ def test_format_event_shapes():
     assert title == "AAPL WIN"
     assert "+120.50" in sub
     assert "190.0" in body
+
+
+def test_skipped_signal_retains_reason_without_desktop_alert():
+    signal = {**_signal(1), "skip_reason": "quality_gate"}
+    with mock.patch("alerts.desktop.notify") as notify:
+        assert notify_event("signal", signal) is False
+        notify.assert_not_called()
+    assert build_alert_events([signal], [])[0]["skip_reason"] == "quality_gate"

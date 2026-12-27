@@ -62,11 +62,12 @@
 </header>
 
 <div class="wrap">
+  <p>All sources and accounts combined, including replays. These figures do not represent a single account.</p>
   <div id="cards" class="cards"></div>
 
   <section class="panel" id="alertsPanel">
     <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px">
-      <h2 style="margin:0">🔔 Alerts</h2>
+      <h2 style="margin:0">🔔 Alerts · live only</h2>
       <div class="alertctl">
         <label>Min conf
           <select id="fConf">
@@ -91,15 +92,15 @@
 
   <section class="grid2">
     <div class="panel">
-      <h2>Realized equity curve</h2>
+      <h2>Realized equity curve · all sources</h2>
       <div id="equity"></div>
     </div>
     <div class="panel">
-      <h2>By regime</h2>
+      <h2>By regime · all sources</h2>
       <table id="byregime"><thead>
         <tr><th>Regime</th><th>N</th><th>Win%</th><th>P&amp;L</th></tr></thead>
         <tbody></tbody></table>
-      <h2 style="margin-top:20px">By ticker</h2>
+      <h2 style="margin-top:20px">By ticker · all sources</h2>
       <div class="scroll"><table id="byticker"><thead>
         <tr><th>Ticker</th><th>N</th><th>Win%</th><th>P&amp;L</th></tr></thead>
         <tbody></tbody></table></div>
@@ -107,21 +108,21 @@
   </section>
 
   <section class="panel">
-    <h2>Open positions</h2>
+    <h2>Open positions · live only</h2>
     <table id="open"><thead>
       <tr><th>Ticker</th><th>Dir</th><th>Entry</th><th>Stop</th><th>Target</th><th>Shares</th></tr>
       </thead><tbody></tbody></table>
   </section>
 
   <section class="panel">
-    <h2>Recent trades</h2>
+    <h2>Recent trades · all sources</h2>
     <div class="scroll"><table id="trades"><thead>
       <tr><th>ID</th><th>Ticker</th><th>Dir</th><th>Entry</th><th>Exit</th><th>Outcome</th>
           <th>P&amp;L</th><th>Bars</th></tr></thead><tbody></tbody></table></div>
   </section>
 
   <section class="panel">
-    <h2>Recent signals</h2>
+    <h2>Recent signals · all sources</h2>
     <div class="scroll"><table id="signals"><thead>
       <tr><th>ID</th><th>Ticker</th><th>Dir</th><th>Conf</th><th>Entry</th><th>R:R</th>
           <th>Regime</th><th>Bar time</th></tr></thead><tbody></tbody></table></div>
@@ -195,6 +196,11 @@ function passes(a) {
 }
 
 function alertText(a) {
+  if (a.kind === "signal" && a.skip_reason) {
+    const reason = document.createElement("span");
+    reason.textContent = a.skip_reason;
+    return { title: `${a.ticker} ${a.direction} skipped`, body: reason.innerHTML };
+  }
   if (a.kind === "signal") return { title:`${a.ticker} ${a.direction}`,
     body:`conf ${Math.round((a.confidence||0)*100)}% · entry ${fmt(a.entry)} · stop ${fmt(a.stop)} · target ${fmt(a.target)} · R:R ${fmt(a.rr)}` };
   if (a.kind === "open") return { title:`${a.ticker} opened ${a.direction}`,
@@ -227,7 +233,7 @@ function processAlerts(list) {
   // whole backlog on first ever load, nor everything missed in weeks away.
   const count = {};
   const announced = fresh.filter(a =>
-    passes(a) && (count[a.kind] = (count[a.kind] || 0) + 1) <= MAX_ANNOUNCED);
+    !a.skip_reason && passes(a) && (count[a.kind] = (count[a.kind] || 0) + 1) <= MAX_ANNOUNCED);
   if (!firstVisit) announced.reverse().forEach(fireNotification);
   // Only the last keys are stored, so the ones still in the feed go to the end.
   list.forEach(a => { seen.delete(a.key); seen.add(a.key); });

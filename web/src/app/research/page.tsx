@@ -27,7 +27,7 @@ export default async function ResearchPage({
     throw error;
   }
   const { data, warnings } = page;
-  const table = buildComparisonTable(data.results);
+  const table = buildComparisonTable(data.results, data.policies);
   const nextCursor = data.next_cursor && isOpaqueDemoId(data.next_cursor) ? data.next_cursor : null;
   const partial = cursor !== undefined || nextCursor !== null;
 

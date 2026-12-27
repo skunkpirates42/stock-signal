@@ -1,4 +1,4 @@
-import type { Accounting, Result } from "@/lib/demo/contracts";
+import type { Accounting, ComparisonPolicy, Result } from "@/lib/demo/contracts";
 import { formatTimestamp, type Tone } from "@/lib/format";
 import { describeObservation } from "@/lib/observation";
 
@@ -7,6 +7,8 @@ const VARIANT_ORDER = ["baseline", "strength", "rvol", "both"];
 export interface ComparisonEntry {
   id: string;
   pnlLabel: string;
+  policyLabel: string;
+  costRates: string | null;
   tone: Tone;
   synthetic: boolean;
   retrospective: boolean | null;
@@ -77,7 +79,21 @@ function compareVariants(left: string, right: string): number {
   return left.localeCompare(right);
 }
 
-export function buildComparisonTable(results: Result[]): ComparisonTable {
+function describeCostRates(policy: ComparisonPolicy): string | null {
+  const { spread_bps, slippage_bps_per_fill, fee_per_share_per_fill } = policy;
+  if (
+    spread_bps === undefined ||
+    slippage_bps_per_fill === undefined ||
+    fee_per_share_per_fill === undefined
+  )
+    return null;
+  return `${spread_bps} bps spread · ${slippage_bps_per_fill} bps slippage/fill · $${fee_per_share_per_fill}/share/fill`;
+}
+
+export function buildComparisonTable(
+  results: Result[],
+  policies: Record<string, ComparisonPolicy> = {},
+): ComparisonTable {
   const sharedCoverage = sharedValue(results.map((result) => result.accounting.coverage));
   const sharedRetrospective = sharedValue(results.map((result) => result.provenance.retrospective));
 
@@ -108,10 +124,13 @@ export function buildComparisonTable(results: Result[]): ComparisonTable {
   for (const result of results) {
     const cells = cellsByVariant.get(result.variant) ?? columns.map(() => []);
     cellsByVariant.set(result.variant, cells);
+    const policy = policies[result.id] ?? {};
     const pnl = describeObservation("realized_net_pnl", result.metrics.realized_net_pnl);
     cells[columnIndex.get(windowKey(result))!].push({
       id: result.id,
       pnlLabel: pnl.text,
+      policyLabel: `Costs: ${policy.cost_id || "unknown"} · Session: ${policy.session_policy || "unknown"}`,
+      costRates: describeCostRates(policy),
       tone: pnl.tone,
       synthetic: result.provenance.synthetic,
       retrospective: sharedRetrospective === null ? result.provenance.retrospective : null,

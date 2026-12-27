@@ -82,6 +82,14 @@ describe("savedMetricGroups", () => {
     expect(realized.basis).toBe(REALIZED);
     expect(realized.rows.filter((row) => row.ownBasis !== null)).toEqual([
       expect.objectContaining({
+        name: "gross_pnl",
+        ownBasis: expect.stringContaining("Before recorded costs"),
+      }),
+      expect.objectContaining({
+        name: "recorded_costs",
+        ownBasis: expect.stringContaining("Recorded costs only"),
+      }),
+      expect.objectContaining({
         name: "censored_positions",
         ownBasis: "Positions open at window end",
       }),

@@ -19,6 +19,7 @@ test("searches beyond 500 rows and preserves filters on refresh, shared links an
     /ticker=DEEP&direction=SHORT&min_confidence=0.9&from=2026-06-10&to=2026-06-10/,
   );
   await expect(page.getByRole("main").locator(".signal-row-ticker")).toHaveText("DEEP");
+  await expect(page.locator(".signal-row-provenance")).toHaveCSS("text-transform", "none");
   const sharedUrl = page.url();
 
   await page.reload();

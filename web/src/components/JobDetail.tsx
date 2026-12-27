@@ -1,3 +1,4 @@
+import { displayedMetricBasis } from "@/lib/savedResult";
 import researchStyles from "@/styles/research.module.css";
 import AvailableValue from "@/components/AvailableValue";
 import Card from "@/components/Card";
@@ -248,7 +249,7 @@ function JobResult({
                   <AvailableValue {...describeObservation(metricName, metric)} />
                 </dd>
                 <small>
-                  {metric.unit} · {metric.basis}
+                  {metric.unit} · {displayedMetricBasis(metricName, metric.basis)}
                 </small>
               </div>
             ))}
