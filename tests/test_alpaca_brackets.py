@@ -706,3 +706,19 @@ def test_partial_legs_closing_exactly_use_the_last_execution(tmp_path, first_see
     closed = broker.events[-1][1]
     assert (closed["exit_reason"], closed["pnl"]) == ("target", -10)
     assert closed["exit_at"] == "2026-06-10T14:20:30+00:00"
+
+
+@pytest.mark.parametrize("state", ["canceled", "pending_cancel"])
+def test_untimed_partial_cannot_be_allocated_against_a_full_stop_overfill(tmp_path, state):
+    client, broker = setup(tmp_path)
+    parent = client.submitted[0]
+    client.fill(parent + "-limit", 40, 104, state)
+    client.orders[parent + "-limit"].filled_at = None
+    client.fill(parent + "-stop", 100, 98)
+    client.orders[parent + "-stop"].filled_at = "2026-06-10T14:20:00Z"
+    assert not broker.reconcile()
+    assert broker.open_positions["NVDA"]["remaining_shares"] == 100
+    assert [kind for kind, _ in broker.events] == ["open"]
+    legs = [row for row in broker._orders() if row["purpose"] == "exit"]
+    assert len(legs) == 2
+    assert all(row["state"] == "unresolved" and row["applied_qty"] == 0 for row in legs)
