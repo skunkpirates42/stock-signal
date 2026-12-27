@@ -14,6 +14,8 @@ from datetime import datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, overload
 
+import pandas as pd
+
 import config
 from app_logging import log_event
 from data.sessions import session_bounds, utc
@@ -333,6 +335,8 @@ class AlpacaBroker:
         state = _status(order)
         # Same text form as every other journal timestamp; they are ordered as text.
         filled_at = getattr(order, "filled_at", None)
+        if filled_at is not None and pd.isna(utc(filled_at)):
+            raise ValueError("Invalid broker fill timestamp")
         fill_at = utc(filled_at).isoformat() if filled_at else now()
         event: tuple[str, int] | None = None
         error = state if state in FAILED_ORDER_STATES else None
@@ -371,6 +375,7 @@ class AlpacaBroker:
                         price,
                         fill_at,
                         state if applied == qty else "filled",  # it had shares to spare
+                        confirmed_time=filled_at is not None,
                     )
                     if trade_closed:
                         event = ("close", row["trade_id"])
@@ -490,12 +495,17 @@ class AlpacaBroker:
         price: float,
         fill_at: str,
         state: str,
+        *,
+        confirmed_time: bool,
     ) -> bool:
         trade = dict(conn.execute("SELECT * FROM trades WHERE id=?", (row["trade_id"],)).fetchone())
         reason = payload.get("exit_reason")
-        # The order that ends a trade fills completely. After a failed lookup its fill can be on
-        # record before that of the partly filled order whose place it took.
-        if state != "filled" and trade["exit_at"]:
+        # A late lookup of a partial fill can predate the exit already on record.
+        if (
+            state != "filled"
+            and trade["exit_at"]
+            and (not confirmed_time or utc(fill_at) <= utc(trade["exit_at"]))
+        ):
             fill_at, reason = utc(trade["exit_at"]).isoformat(), trade["exit_reason"]
         delta = applied_qty - row["applied_qty"]
         new_shares = filled_qty - row["filled_qty"]
@@ -575,10 +585,12 @@ class AlpacaBroker:
                     )
                 elif parent["trade_id"] is not None:
                     _update(conn, "orders", leg_order_id, {"trade_id": parent["trade_id"]})
-        # Children may be returned before any entry fill. Record fills only once
-        # the parent trade exists; unresolved child fills then block reconciliation.
-        for leg in getattr(order, "legs", None) or []:
-            self._apply_broker_order_state("leg-" + str(leg.id), leg)
+        legs = {str(leg.id): leg for leg in getattr(order, "legs", None) or []}
+        if legs:
+            children = [
+                row for row in self._orders(parent["ticker"]) if _parent_order_id(row) == order_id
+            ]
+            self._sync_bracket_legs(children, legs)
 
     @staticmethod
     def _is_bracket_leg(row: OrderRow) -> bool:
@@ -688,10 +700,81 @@ class AlpacaBroker:
         self, orders: list[dict[str, Any]], open_orders: Mapping[str, Any] | None = None
     ) -> None:
         known_leg_counts = self._count_known_legs_by_parent(orders)
-        # Parent first, then children, including fills received between bars.
+        siblings: dict[str, list[dict[str, Any]]] = {}
+        refreshed_brackets = set()
         for row in orders:
+            parent_id = _parent_order_id(row)
+            if parent_id:
+                siblings.setdefault(parent_id, []).append(row)
+                continue
             listed = (open_orders or {}).get(row["broker_id"])
-            self._sync_order_with_broker(row, known_leg_counts.get(row["id"], 0), listed)
+            if self._sync_order_with_broker(row, known_leg_counts.get(row["id"], 0), listed):
+                refreshed_brackets.add(row["id"])
+        for parent_id, legs in siblings.items():
+            if parent_id not in refreshed_brackets:
+                self._sync_bracket_legs(legs, open_orders or {})
+
+    def _sync_bracket_legs(self, legs: list[dict[str, Any]], listed: Mapping[str, Any]) -> None:
+        active = [row for row in legs if row["state"] not in TERMINAL_ORDER_STATES]
+        if not active:
+            return
+        try:
+            updates = [
+                (row, listed.get(row["broker_id"]) or self._fetch_broker_order(row))
+                for row in active
+            ]
+            self._order_leg_fills(updates)
+        except Exception as exc:
+            for row in active:
+                self._mark_unresolved(row["id"], exc)
+            return
+        for row, order in updates:
+            try:
+                self._apply_broker_order_state(row["id"], order)
+            except Exception as exc:
+                self._mark_unresolved(row["id"], exc)
+                return
+
+    def _order_leg_fills(self, updates: list[tuple[dict[str, Any], Any]]) -> None:
+        if len(updates) < 2:
+            return
+        new_shares = []
+        for row, order in updates:
+            qty, _ = self._validated_cumulative_fill(row, order, _status(order))
+            self._validated_leg_quantity(order, qty)
+            new_shares.append(qty - row["filled_qty"])
+        if not all(new_shares):
+            return
+        position = self.open_positions.get(updates[0][0]["ticker"])
+        if position is None:
+            return
+        times = [getattr(order, "filled_at", None) for _, order in updates]
+        if any(at is not None and pd.isna(utc(at)) for at in times):
+            raise ValueError("Invalid broker fill timestamp")
+        if all(times) and len({utc(at) for at in times}) == len(updates):
+            updates.sort(key=lambda update: utc(update[1].filled_at))
+        elif sum(new_shares) == position["remaining_shares"] and self._has_confirmed_closing_leg(
+            updates
+        ):
+            updates.sort(key=lambda update: _status(update[1]) == "filled")
+        elif sum(new_shares) >= position["remaining_shares"]:
+            raise ValueError("Competing bracket fills need distinct confirmed execution times")
+
+    @staticmethod
+    def _has_confirmed_closing_leg(updates: list[tuple[dict[str, Any], Any]]) -> bool:
+        # Alpaca can omit the partial leg's timestamp when the resized sibling closes the trade.
+        if len(updates) != 2:
+            return False
+        partial, closing = sorted(updates, key=lambda update: _status(update[1]) == "filled")
+        row, canceled = partial
+        _, filled = closing
+        return (
+            _status(canceled) in {"canceled", "pending_cancel"}
+            and getattr(canceled, "filled_at", None) is None
+            and float(canceled.filled_qty) < row["requested_qty"]
+            and _status(filled) == "filled"
+            and getattr(filled, "filled_at", None) is not None
+        )
 
     def _fetch_open_orders(self, orders: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
         """One request instead of one per resting order; a full watchlist would exceed the
@@ -773,25 +856,28 @@ class AlpacaBroker:
 
     def _sync_order_with_broker(
         self, row: Mapping[str, Any], known_leg_count: int, listed: Any = None
-    ) -> None:
+    ) -> bool:
+        """Return true when a nested lookup superseded the earlier open-order snapshot."""
         if not self._needs_broker_sync(row, known_leg_count):
-            return
+            return False
         if row["state"] == "pending_submission":
             # Outside the try: a journal error here must not mark an unsent order as uncertain,
             # or its exit waits out UNKNOWN_ORDER_GRACE. The worker tries again.
             self._resolve_pending_submission(row)
-            return
+            return False
         try:
             # An entry needs its own lookup, because only that one names the legs.
             order = listed if listed and not _is_bracket(row) else self._fetch_broker_order(row)
             self._apply_broker_order_state(row["id"], order)
             if _is_bracket(row):
                 self._discover_legs(row["id"], order)
+                return bool(getattr(order, "legs", None))
         except Exception as exc:
             if row["state"] == "unresolved" and not row["broker_id"]:
                 self._settle_unanswered_submission(row, exc)
             else:
                 self._mark_unresolved(row["id"], exc)
+        return False
 
     def _settle_unanswered_submission(self, row: Mapping[str, Any], exc: Exception) -> None:
         from alpaca.common.exceptions import APIError

@@ -95,6 +95,7 @@ def test_hole_at_the_end_of_the_previous_session_is_filled(running):
 def test_consecutive_bars_need_no_request_also_overnight(running):
     trader, rest = running
     trader.process_batch({"AAA": bar("2026-06-10T14:05Z")})
+    rest.bars[utc("2026-06-12T19:50Z")] = bar("2026-06-12T19:50Z")
     trader.process_batch({"AAA": bar("2026-06-12T19:55Z")})
     rest.requests = 0
     trader.process_batch({"AAA": bar("2026-06-15T13:30Z")})
@@ -102,8 +103,9 @@ def test_consecutive_bars_need_no_request_also_overnight(running):
     assert rest.requests == 0
 
 
-def test_hole_without_any_trade_is_asked_for_once(running):
+def test_sparse_gap_with_rest_coverage_is_asked_for_once(running):
     trader, rest = running
+    rest.bars[utc("2026-06-10T14:10Z")] = bar("2026-06-10T14:10Z")
     for ts in ("14:15", "14:20", "14:25"):
         trader.process_batch({"AAA": bar(f"2026-06-10T{ts}Z")})
     assert rest.requests == 1
@@ -268,6 +270,9 @@ def test_hole_that_could_not_be_filled_stays_visible(running):
     assert "AAA" in reported()[1]
     rest.down = False
     trader.process_batch({"AAA": bar("2026-06-10T14:20Z")})
+    assert reported()[0] == "incomplete"
+    rest.bars[utc("2026-06-10T14:10Z")] = bar("2026-06-10T14:10Z")
+    trader.process_batch({"AAA": bar("2026-06-10T14:25Z")})
     assert reported()[0] == "running"
 
 
@@ -322,6 +327,7 @@ def test_slow_or_single_failing_requests_do_not_starve_other_symbols(tmp_path, m
         for ts in pd.date_range("2026-06-10T15:15Z", periods=6, freq=STEP):
             trader.process_batch({s: bar(ts) for s in symbols})
         monkeypatch.setattr("live.trader.get_bars", slow)
+    rest.bars[utc("2026-06-10T15:40Z")] = bar("2026-06-10T15:40Z")
     for ts in pd.date_range("2026-06-10T15:45Z", periods=2 if dead else 1, freq=STEP):
         trader.process_batch({s: bar(ts) for s in symbols})
     assert trader.incomplete == dead
@@ -415,3 +421,42 @@ def test_dead_rest_server_delays_the_start_only_briefly(tmp_path, monkeypatch, a
         with pytest.raises(ConnectionError, match="read timed out"):
             trader.seed()
     assert clock[0] == 10
+
+
+@pytest.mark.parametrize("missing", ["empty", "stale", "unavailable"])
+@pytest.mark.parametrize("alpaca", [False, True])
+def test_live_entries_wait_for_rest_coverage(running, monkeypatch, missing, alpaca):
+    from tests.test_alpaca_brackets import BracketClient
+    from tests.test_hunt_flow_signal__skip_reason import candidate
+    from trades.alpaca_broker import AlpacaBroker
+
+    trader, rest = running
+    client = BracketClient()
+    monkeypatch.setattr("trades.alpaca_broker.now", lambda: "2026-06-10T14:30:00+00:00")
+    if alpaca:
+        trader = LiveTrader(
+            ["AAA"], trader.db_path, broker=AlpacaBroker(client=client, db_path=trader.db_path)
+        )
+        trader.seed()
+        trader.process_batch({"AAA": bar("2026-06-10T14:00Z")})
+    monkeypatch.setattr(config, "WARMUP_BARS", 1)
+    monkeypatch.setattr("live.trader.compute_indicators", lambda df: {"close": 100.0})
+    monkeypatch.setattr("live.trader.generate_signal", candidate)
+    if not alpaca:
+        trader.process_batch({"AAA": bar("2026-06-10T14:05Z")})
+        assert trader.pending
+    if missing == "empty":
+        rest.bars.clear()
+    rest.down = missing == "unavailable"
+    for ts in ("14:15", "14:20"):
+        signal = trader.process_batch({"AAA": bar(f"2026-06-10T{ts}Z")})["AAA"]
+        assert signal["skip_reason"] == "incomplete_data"
+        assert not trader.pending and not trader.broker.open_positions and not client.submitted
+    with _connect(trader.db_path) as conn:
+        reasons = [row[0] for row in conn.execute("SELECT skip_reason FROM signals")]
+        assert reasons == ["incomplete_data"] * (2 if alpaca else 3)
+        assert not conn.execute("SELECT * FROM local_pending").fetchall()
+    rest.down = False
+    rest.bars[utc("2026-06-10T14:10Z")] = bar("2026-06-10T14:10Z")
+    trader.process_batch({"AAA": bar("2026-06-10T14:25Z")})
+    assert client.submitted if alpaca else trader.pending

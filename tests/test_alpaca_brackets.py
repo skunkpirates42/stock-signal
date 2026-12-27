@@ -162,6 +162,8 @@ def test_both_legs_filling_blocks_only_until_the_extra_shares_are_bought_back(
     parent = c.submitted[0]
     c.fill(parent + "-limit", target_qty, 104, "filled" if target_qty == 100 else "canceled")
     c.fill(parent + "-stop", 100, 98)
+    c.orders[parent + "-limit"].filled_at = "2026-06-10T14:20:00Z"
+    c.orders[parent + "-stop"].filled_at = "2026-06-10T14:20:30Z"
     for _ in range(2):
         assert not b.reconcile() and "exposure mismatch" in b.blocked
     # Only the shares it had, bought at 100.5: 60 x 3.5 - 40 x 2.5 after a partial target.
@@ -619,3 +621,88 @@ def test_pending_partial_entry_retains_legs_until_parent_cancellation_is_confirm
     _flatten(client, broker, monkeypatch)
     assert client.positions["NVDA"] == 0
     assert client.requests[-1].qty == 100
+
+
+@pytest.mark.parametrize("nested", [False, True])
+@pytest.mark.parametrize("stop_qty,expected_pnl,reason", [(100, -250, "stop"), (60, -10, "target")])
+def test_bracket_exit_uses_fill_time_even_when_target_is_listed_first(
+    tmp_path, nested, stop_qty, expected_pnl, reason
+):
+    client, broker = setup(tmp_path)
+    parent = client.submitted[0]
+    if nested:
+        with _connect(broker.db_path) as conn:
+            conn.execute("DELETE FROM orders WHERE purpose='exit'")
+    client.fill(parent + "-stop", stop_qty, 98, "filled" if stop_qty == 100 else "canceled")
+    client.fill(parent + "-limit", 100, 104)
+    client.orders[parent + "-stop"].filled_at = "2026-06-10T14:20:00Z"
+    client.orders[parent + "-limit"].filled_at = "2026-06-10T10:20:30-04:00"
+    assert not broker.reconcile()
+    assert [event for event, _ in broker.events] == ["open", "close"]
+    closed = broker.events[-1][1]
+    assert (closed["pnl"], closed["exit_reason"]) == (expected_pnl, reason)
+    restarted = AlpacaBroker(client=client, db_path=broker.db_path)
+    assert not restarted.reconcile() and not restarted.events
+    assert "exposure mismatch" in restarted.blocked
+    quantities = {row["broker_id"]: row["applied_qty"] for row in restarted._orders()}
+    assert quantities[parent + "-stop"] == stop_qty
+    assert quantities[parent + "-limit"] == 100 - stop_qty
+
+
+@pytest.mark.parametrize("ambiguous", [None, "NaT", float("inf"), "2026-06-10T14:20:00Z"])
+def test_competing_bracket_exits_wait_for_confirmed_chronology(tmp_path, ambiguous):
+    client, broker = setup(tmp_path)
+    parent = client.submitted[0]
+    client.fill(parent + "-stop", 100, 98)
+    client.fill(parent + "-limit", 100, 104)
+    client.orders[parent + "-stop"].filled_at = "2026-06-10T14:20:00Z"
+    client.orders[parent + "-limit"].filled_at = ambiguous
+    assert not broker.reconcile()
+    assert broker.open_positions["NVDA"]["remaining_shares"] == 100
+    legs = [row for row in broker._orders() if row["purpose"] == "exit"]
+    assert all(row["state"] == "unresolved" and row["applied_qty"] == 0 for row in legs)
+    client.orders[parent + "-limit"].filled_at = "2026-06-10T14:20:30Z"
+    assert not broker.reconcile()
+    assert broker.events[-1][1]["pnl"] == -250
+
+
+def test_nested_exit_fill_supersedes_earlier_open_order_snapshot(tmp_path, monkeypatch):
+    client = BracketClient()
+    client.next_state = "new"
+    broker = AlpacaBroker(client=client, db_path=str(tmp_path / "brackets.db"))
+    broker.open_position(LONG, 0)
+    parent = client.submitted[0]
+    listed = [NS(**vars(leg)) for leg in client.orders[parent].legs]
+    monkeypatch.setattr(client, "get_orders", lambda request: listed, raising=False)
+    client.fill(parent, 100, 100.5)
+    client.fill(parent + "-stop", 100, 98)
+    client.orders[parent + "-limit"].status = "canceled"
+    assert broker.reconcile()
+    assert not broker.has_open("NVDA")
+    assert [event for event, _ in broker.events] == ["open", "close"]
+
+
+@pytest.mark.parametrize("first_seen", [None, "stop", "limit"])
+def test_partial_legs_closing_exactly_use_the_last_execution(tmp_path, first_seen):
+    client, broker = setup(tmp_path)
+    parent = client.submitted[0]
+
+    def fill(kind):
+        key = parent + "-" + kind
+        if kind == "stop":
+            client.fill(key, 60, 98, "canceled")
+            client.orders[key].filled_at = "2026-06-10T14:20:00Z"
+        else:
+            client.fill(key, 40, 104, "canceled")
+            client.orders[key].filled_at = "2026-06-10T14:20:30Z"
+
+    if first_seen:
+        fill(first_seen)
+        broker.reconcile()
+    for kind in ("stop", "limit"):
+        if kind != first_seen:
+            fill(kind)
+    assert broker.reconcile()
+    closed = broker.events[-1][1]
+    assert (closed["exit_reason"], closed["pnl"]) == ("target", -10)
+    assert closed["exit_at"] == "2026-06-10T14:20:30+00:00"
