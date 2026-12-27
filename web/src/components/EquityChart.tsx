@@ -12,7 +12,11 @@ import {
 import type { EquityPoint } from "@/lib/types";
 import { formatDate, formatBalance, formatWholeDollarBalance } from "@/lib/format";
 
-export default function EquityChart({ points }: { points: EquityPoint[] }) {
+export interface EquityChartProps {
+  points: EquityPoint[];
+}
+
+export default function EquityChart({ points }: EquityChartProps) {
   // Trades can close at the same moment, all of them at the session close, and Recharts reads
   // equal axis values as one point. The position in the curve is unique.
   const data = points.map((point, position) => ({ ...point, position }));

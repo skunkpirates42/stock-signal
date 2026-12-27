@@ -1,21 +1,19 @@
 const DASH = "—";
+const dollarAmount = new Intl.NumberFormat("en-US", {
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+});
 
 export function formatCurrency(value: number | null | undefined): string {
   if (value === null || value === undefined) return DASH;
-  const abs = Math.abs(value).toLocaleString("en-US", {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  });
+  const abs = dollarAmount.format(Math.abs(value));
   if (value === 0) return `$${abs}`;
   return `${value > 0 ? "+" : "-"}$${abs}`;
 }
 
 export function formatPrice(value: number | null | undefined): string {
   if (value === null || value === undefined) return DASH;
-  const abs = Math.abs(value).toLocaleString("en-US", {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  });
+  const abs = dollarAmount.format(Math.abs(value));
   return `$${abs}`;
 }
 

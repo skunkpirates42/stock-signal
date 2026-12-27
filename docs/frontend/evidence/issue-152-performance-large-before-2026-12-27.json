@@ -1,0 +1,131 @@
+{
+  "fixture": "large",
+  "cpuSlowdown": 4,
+  "results": [
+    {
+      "route": "/",
+      "documentBytes": 49642,
+      "scriptBytes": 239796,
+      "scriptRequests": 8,
+      "chartScriptBytes": 101295,
+      "chartVisibleMs": 1017,
+      "firstContentfulPaintMs": 60,
+      "largestContentfulPaintMs": 368,
+      "longTaskBlockingMs": 454,
+      "domNodes": 420,
+      "chartRendered": true,
+      "dataTableOpenMs": 713,
+      "backgroundRequests": {
+        "/api/market-status": 2,
+        "/api/operational-status": 2,
+        "/ (route refresh)": 2,
+        "/system (prefetch)": 2,
+        "/runs (prefetch)": 2,
+        "/run (prefetch)": 2,
+        "/research (prefetch)": 2,
+        "/positions (prefetch)": 2,
+        "/signals (prefetch)": 2
+      },
+      "backgroundRequestLimit": 8
+    },
+    {
+      "route": "/?source=all",
+      "documentBytes": 51176,
+      "scriptBytes": 239796,
+      "scriptRequests": 8,
+      "chartScriptBytes": 101295,
+      "chartVisibleMs": 1102,
+      "firstContentfulPaintMs": 60,
+      "largestContentfulPaintMs": 396,
+      "longTaskBlockingMs": 511,
+      "domNodes": 439,
+      "chartRendered": true,
+      "dataTableOpenMs": 713,
+      "backgroundRequests": {
+        "/api/market-status": 2,
+        "/api/operational-status": 2,
+        "/ (route refresh)": 2,
+        "/system (prefetch)": 2,
+        "/runs (prefetch)": 2,
+        "/run (prefetch)": 2,
+        "/research (prefetch)": 2,
+        "/positions (prefetch)": 2,
+        "/signals (prefetch)": 2
+      },
+      "backgroundRequestLimit": 8
+    },
+    {
+      "route": "/positions",
+      "documentBytes": 2420,
+      "scriptBytes": 140091,
+      "scriptRequests": 7,
+      "chartScriptBytes": 0,
+      "chartVisibleMs": null,
+      "firstContentfulPaintMs": 48,
+      "largestContentfulPaintMs": 48,
+      "longTaskBlockingMs": 15,
+      "domNodes": 1090,
+      "chartRendered": false,
+      "dataTableOpenMs": null,
+      "backgroundRequests": {
+        "/api/position-state": 6,
+        "/api/market-status": 2,
+        "/api/operational-status": 2
+      },
+      "backgroundRequestLimit": 12
+    },
+    {
+      "route": "/signals",
+      "documentBytes": 8617,
+      "scriptBytes": 140449,
+      "scriptRequests": 7,
+      "chartScriptBytes": 0,
+      "chartVisibleMs": null,
+      "firstContentfulPaintMs": 64,
+      "largestContentfulPaintMs": 380,
+      "longTaskBlockingMs": 19,
+      "domNodes": 821,
+      "chartRendered": false,
+      "dataTableOpenMs": null,
+      "backgroundRequests": {
+        "/api/market-status": 2,
+        "/api/operational-status": 2,
+        "/signals (route refresh)": 2,
+        "/system (prefetch)": 2,
+        "/runs (prefetch)": 2,
+        "/run (prefetch)": 2,
+        "/research (prefetch)": 2,
+        "/positions (prefetch)": 2,
+        "/ (prefetch)": 2
+      },
+      "backgroundRequestLimit": 8
+    },
+    {
+      "route": "/runs/active",
+      "documentBytes": 8040,
+      "scriptBytes": 136856,
+      "scriptRequests": 7,
+      "chartScriptBytes": 0,
+      "chartVisibleMs": null,
+      "firstContentfulPaintMs": 68,
+      "largestContentfulPaintMs": 68,
+      "longTaskBlockingMs": 0,
+      "domNodes": 174,
+      "chartRendered": false,
+      "dataTableOpenMs": null,
+      "backgroundRequests": {
+        "/runs/2bf59c96-ce95-4594-ae66-4bcaa4f3ae8b (route refresh)": 11,
+        "/system (prefetch)": 11,
+        "/runs (prefetch)": 11,
+        "/run (prefetch)": 11,
+        "/research (prefetch)": 11,
+        "/positions (prefetch)": 11,
+        "/signals (prefetch)": 11,
+        "/ (prefetch)": 11,
+        "/api/market-status": 2,
+        "/api/operational-status": 2
+      },
+      "backgroundRequestLimit": 16
+    }
+  ]
+}

@@ -2,7 +2,11 @@ import DataTable from "@/components/DataTable";
 import type { EquityPoint } from "@/lib/types";
 import { formatBalance, formatTimestamp } from "@/lib/format";
 
-export default function EquityDataTable({ points }: { points: EquityPoint[] }) {
+export interface EquityDataTableProps {
+  points: EquityPoint[];
+}
+
+export default function EquityDataTable({ points }: EquityDataTableProps) {
   return (
     <DataTable caption="Equity data">
       <thead>

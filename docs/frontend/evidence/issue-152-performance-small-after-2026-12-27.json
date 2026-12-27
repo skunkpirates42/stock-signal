@@ -1,0 +1,106 @@
+{
+  "fixture": "small",
+  "cpuSlowdown": 4,
+  "results": [
+    {
+      "route": "/",
+      "documentBytes": 8470,
+      "scriptBytes": 138568,
+      "scriptRequests": 7,
+      "chartScriptBytes": 0,
+      "chartVisibleMs": null,
+      "firstContentfulPaintMs": 116,
+      "largestContentfulPaintMs": 116,
+      "longTaskBlockingMs": 26,
+      "domNodes": 211,
+      "chartRendered": false,
+      "dataTableOpenMs": null,
+      "backgroundRequests": {
+        "/ (route refresh)": 2,
+        "/api/market-status": 2,
+        "/api/operational-status": 2
+      },
+      "backgroundRequestLimit": 8
+    },
+    {
+      "route": "/?source=all",
+      "documentBytes": 10289,
+      "scriptBytes": 239863,
+      "scriptRequests": 8,
+      "chartScriptBytes": 101295,
+      "chartVisibleMs": 570,
+      "firstContentfulPaintMs": 116,
+      "largestContentfulPaintMs": 116,
+      "longTaskBlockingMs": 77,
+      "domNodes": 379,
+      "chartRendered": true,
+      "dataTableOpenMs": 26,
+      "backgroundRequests": {
+        "/ (route refresh)": 2,
+        "/api/market-status": 2,
+        "/api/operational-status": 2
+      },
+      "backgroundRequestLimit": 8
+    },
+    {
+      "route": "/positions",
+      "documentBytes": 2418,
+      "scriptBytes": 140158,
+      "scriptRequests": 7,
+      "chartScriptBytes": 0,
+      "chartVisibleMs": null,
+      "firstContentfulPaintMs": 52,
+      "largestContentfulPaintMs": 52,
+      "longTaskBlockingMs": 14,
+      "domNodes": 490,
+      "chartRendered": false,
+      "dataTableOpenMs": null,
+      "backgroundRequests": {
+        "/api/position-state": 6,
+        "/api/market-status": 2,
+        "/api/operational-status": 2
+      },
+      "backgroundRequestLimit": 12
+    },
+    {
+      "route": "/signals",
+      "documentBytes": 6456,
+      "scriptBytes": 140518,
+      "scriptRequests": 7,
+      "chartScriptBytes": 0,
+      "chartVisibleMs": null,
+      "firstContentfulPaintMs": 224,
+      "largestContentfulPaintMs": 224,
+      "longTaskBlockingMs": 18,
+      "domNodes": 763,
+      "chartRendered": false,
+      "dataTableOpenMs": null,
+      "backgroundRequests": {
+        "/signals (route refresh)": 2,
+        "/api/market-status": 2,
+        "/api/operational-status": 2
+      },
+      "backgroundRequestLimit": 8
+    },
+    {
+      "route": "/runs/active",
+      "documentBytes": 8125,
+      "scriptBytes": 136923,
+      "scriptRequests": 7,
+      "chartScriptBytes": 0,
+      "chartVisibleMs": null,
+      "firstContentfulPaintMs": 76,
+      "largestContentfulPaintMs": 76,
+      "longTaskBlockingMs": 0,
+      "domNodes": 174,
+      "chartRendered": false,
+      "dataTableOpenMs": null,
+      "backgroundRequests": {
+        "/runs/4c7e47d0-6b6c-488a-809b-0097e0be2607 (route refresh)": 11,
+        "/api/market-status": 2,
+        "/api/operational-status": 2
+      },
+      "backgroundRequestLimit": 16
+    }
+  ]
+}

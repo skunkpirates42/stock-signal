@@ -9,6 +9,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
+LARGE_FIXTURE_TRADES = 5_000
 
 
 def seed_signal_search(database_path: Path) -> None:
@@ -26,15 +27,12 @@ def seed_signal_search(database_path: Path) -> None:
         )
 
 
-LARGE_FIXTURE_TRADES = 5_000
-
-
 def seed_large_live_history(database_path: Path) -> None:
     tickers = ["AAA", "QQQ", "SPY", "MSFT", "NVDA", "AMD", "TSLA", "META"]
     regimes = ["TRENDING", "CHOPPY"]
     first_close = datetime(2025, 6, 2, 14, 0, tzinfo=timezone.utc)
     with sqlite3.connect(database_path) as connection:
-        template = connection.execute(
+        signal_template = connection.execute(
             "SELECT indicators_json, reasoning FROM signals ORDER BY id LIMIT 1"
         ).fetchone()
         for index in range(LARGE_FIXTURE_TRADES):
@@ -54,8 +52,8 @@ def seed_large_live_history(database_path: Path) -> None:
                     ticker,
                     opened_at.isoformat(),
                     direction,
-                    template[0],
-                    template[1],
+                    signal_template[0],
+                    signal_template[1],
                     regimes[index % 2],
                     opened_at.isoformat(),
                 ),
