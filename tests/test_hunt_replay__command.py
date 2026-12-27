@@ -473,3 +473,38 @@ def test_publication_conflict_rolls_back_only_own_files(tmp_path):
         backtest._publish_result(staging, tmp_path)
     assert set(tmp_path.iterdir()) == {saved, staging}
     assert saved.read_text() == "original"
+
+
+@pytest.mark.parametrize("mixed", [False, True])
+def test_dataset_requires_an_explicit_offset_on_every_bar(tmp_path, monkeypatch, capsys, mixed):
+    dataset = small_dataset(tmp_path / "input.json")
+    bars = json.loads(dataset.read_text())
+    for row in bars["AAA"][3:4] if mixed else bars["AAA"]:
+        row["timestamp"] = row["timestamp"].removesuffix("+00:00")
+    dataset.write_text(json.dumps(bars))
+    with pytest.raises(SystemExit):
+        run_command(
+            monkeypatch,
+            "--dataset",
+            dataset,
+            "--output",
+            tmp_path / "out",
+            "--db",
+            tmp_path / "run.db",
+        )
+    assert "AAA" in (error := capsys.readouterr().err)
+    assert "offset" in error
+    assert not (tmp_path / "out").exists()
+    assert not (tmp_path / "run.db").exists()
+
+
+def test_explicit_replay_offsets_refer_to_the_same_session(tmp_path):
+    dataset = small_dataset(tmp_path / "input.json")
+    bars = json.loads(dataset.read_text())["AAA"]
+    bars[0]["timestamp"] = "2026-06-10T09:30:00-04:00"
+    bars[1]["timestamp"] = "2026-06-10T13:35:00Z"
+    frame = pd.DataFrame(bars)
+    backtest.check_replayable({"AAA": frame})
+    assert list(backtest.normalize_bars(frame).timestamp) == list(
+        pd.date_range("2026-06-10T13:30Z", periods=8, freq="5min")
+    )

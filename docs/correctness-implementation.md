@@ -12,6 +12,23 @@ Implemented on `fix/pipeline-correctness`.
 | Research | Saved datasets and checksums, code/config fingerprints, fixed baseline/strength/RVOL/both comparisons on declared development/holdout windows, fixture metrics |
 | Dashboard | Scoped open positions and labels, historical fill times, recorded-net cost basis, breakeven outcomes, visibility-aware refresh, worker/data status and unresolved orders |
 
+## Follow-up safeguards
+
+- When both bracket legs report new fills, confirmed execution times determine
+  which shares closed the trade. Competing fills that could close it without a
+  clear ordering stay unresolved. Broker exposure still requires reconciliation.
+- After a detected live data gap, new entries wait for REST history reaching
+  the gap boundary. Sparse symbols can lack trades inside that interval.
+  Protective exits remain active. The journal records `incomplete_data` when
+  the gap blocks entry. Skipped signals retain their reasons in the alert feed.
+- Applied legacy mappings record before and after scopes, supporting evidence,
+  time and the originating mapping in `provenance_changes`. Linked signal
+  changes share the same transaction. Use `--dry-run` to check the mapping first.
+- Shadow runs retain late exit triggers across restarts. An eligible close must
+  follow receipt of the trigger. Missed flatten windows carry forward to the
+  next executable observation. Existing run fingerprints remain frozen. Start
+  a new run under the updated code and keep prior evidence separate.
+
 ## Deliberate choices and limits
 
 - Local simulation fills at the **next completed five-minute observation's close**.

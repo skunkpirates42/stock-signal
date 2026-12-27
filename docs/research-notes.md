@@ -5,8 +5,9 @@ Execution rules, research workflow and archived findings, moved here from the RE
 ## Corrected execution and research workflow
 
 Configuration loads `.env` from the repository root before settings are read. Defaults:
-`papertrader.db` for live/PoC and `backtest.db` for replay. An explicit `DB_PATH` overrides
-both; source/backend/account filtering still prevents automatic replay restoration.
+`papertrader.db` for live/PoC and `backtest.db` for replay. Use `DB_PATH` to override the live/PoC
+journal and `BACKTEST_DB_PATH` to override the replay journal. Source, backend and
+account filtering prevents automatic replay restoration.
 New databases initialize automatically for dashboard and report commands.
 
 Live order intents, IDs and cumulative fills are durable. Uncertain requests remain

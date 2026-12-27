@@ -33,13 +33,28 @@ from trades.executor import FillPolicy, PaperBroker
 JOURNAL_PAUSE_SECONDS = 0.12
 
 
+def _replay_timestamps(values):
+    if isinstance(values.dtype, pd.DatetimeTZDtype) and not values.isna().any():
+        return values.dt.tz_convert("UTC")
+    timestamps = []
+    for value in values:
+        try:
+            timestamp = pd.Timestamp(value)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError("Invalid ISO 8601 bar timestamp") from exc
+        if pd.isna(timestamp) or timestamp.tzinfo is None:
+            raise ValueError("Bar timestamps require an explicit UTC offset or Z")
+        timestamps.append(timestamp.tz_convert("UTC"))
+    return pd.DatetimeIndex(timestamps, tz="UTC")
+
+
 def normalize_bars(df):
     df = df.copy()
     required = ["timestamp", "open", "high", "low", "close", "volume"]
     if any(k not in df for k in required):
         raise ValueError("Missing OHLCV columns")
     df = df[required]
-    df["timestamp"] = pd.to_datetime(df["timestamp"], utc=True)
+    df["timestamp"] = _replay_timestamps(df["timestamp"])
     for _, group in df[df.timestamp.duplicated(keep=False)].groupby("timestamp"):
         if len(group.drop_duplicates()) > 1:
             raise ValueError("Conflicting duplicate bar timestamps")
@@ -81,7 +96,7 @@ def check_replayable(bars):
         except ValueError as exc:
             raise ValueError(f"{symbol}: {exc}") from exc
         if times.empty:
-            first = pd.to_datetime(df["timestamp"], utc=True).min()
+            first = _replay_timestamps(df["timestamp"]).min()
             raise ValueError(
                 f"{symbol} has no regular-hours bars (earliest timestamp read as {first}); "
                 "timestamps must be ISO 8601"
@@ -95,6 +110,25 @@ def check_replayable(bars):
         raise ValueError("Dataset does not hold five-minute bars")
 
 
+def _git_identity(root):
+    environment = {name: os.environ[name] for name in ("PATH", "SYSTEMROOT") if name in os.environ}
+    environment.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+
+    def git(*args):
+        return subprocess.check_output(
+            ["git", *args], cwd=root, env=environment, stderr=subprocess.DEVNULL
+        )
+
+    try:
+        if not git("ls-files", "--", "*.py"):
+            return "unknown", None
+        revision = git("rev-parse", "HEAD").decode().strip()
+        diff = git("diff", "--no-ext-diff", "--no-textconv", "--binary", "HEAD")
+    except (OSError, subprocess.CalledProcessError):
+        return "unknown", None
+    return revision, hashlib.sha256(diff).hexdigest()
+
+
 def manifest_for(bars, feed, gate="baseline"):
     canonical = {
         s: [{**r, "timestamp": utc(r["timestamp"]).isoformat()} for r in df.to_dict("records")]
@@ -102,17 +136,7 @@ def manifest_for(bars, feed, gate="baseline"):
     }
     serialized = json.dumps(canonical, sort_keys=True, separators=(",", ":"))
     root = Path(__file__).resolve().parent
-    try:
-        # The code's repository, not the caller's working directory; staged edits count.
-        # A copy without its own repository can lie inside one that knows nothing about it.
-        if not subprocess.check_output(["git", "ls-files", "--", "*.py"], cwd=root):
-            raise FileNotFoundError("the enclosing repository tracks none of this code")
-        revision = subprocess.check_output(
-            ["git", "rev-parse", "HEAD"], cwd=root, text=True
-        ).strip()
-        diff = subprocess.check_output(["git", "diff", "--binary", "HEAD"], cwd=root)
-    except (OSError, subprocess.CalledProcessError):
-        revision, diff = "unknown", b""
+    revision, working_diff = _git_identity(root)
     code_files = sorted(
         [
             p
@@ -141,7 +165,7 @@ def manifest_for(bars, feed, gate="baseline"):
         "account": config.ACCOUNT_NAMESPACE,
         "revision": revision,
         "source_sha256": source_hash,
-        "working_diff_sha256": hashlib.sha256(diff).hexdigest(),
+        "working_diff_sha256": working_diff,
         "dataset_sha256": hashlib.sha256(serialized.encode()).hexdigest(),
         "feed": feed,
         "start": min(times).isoformat() if times else None,

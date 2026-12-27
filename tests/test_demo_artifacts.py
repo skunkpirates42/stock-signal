@@ -111,6 +111,9 @@ def test_synthetic_projection_uses_explicit_source_evidence(tmp_path):
         result_json, run_json = conn.execute(
             "SELECT result_json, run_json FROM demo_artifact_results"
         ).fetchone()
+    metrics = json.loads(result_json)["metrics"]
+    assert "before recorded costs" in metrics["gross_pnl"]["basis"]
+    assert metrics["recorded_costs"]["basis"].startswith("Recorded costs")
     assert json.loads(result_json)["provenance"]["label_evidence"] == ["protocol.synthetic=true"]
     assert json.loads(run_json)["provenance"]["label_evidence"] == ["protocol.synthetic=true"]
     # An arbitrary local directory name must not reach a public record.

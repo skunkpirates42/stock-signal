@@ -119,13 +119,13 @@ def sanitize_log(text: str, attempt_dir: Path) -> str:
 def result_record(
     result_id: str, run: Dict[str, Any], metrics: Dict[str, Any], artifact_ids: List[str]
 ) -> Dict[str, Any]:
-    realized_basis = "Realized closed trades; " + metrics["metric_basis"]
+    contract = ArtifactIndex._contract_module()
 
-    def measured(source_name: str, unit: str, basis: str = realized_basis) -> Dict[str, Any]:
+    def measured(source_name: str, unit: str, basis: Optional[str] = None) -> Dict[str, Any]:
         return {
             "observation": available(metrics[source_name]),
             "unit": unit,
-            "basis": basis,
+            "basis": basis or contract.realized_metric_basis(source_name, metrics),
             "source_pointer": "/metrics/" + source_name,
         }
 
@@ -183,7 +183,7 @@ def result_record(
     by_regime = (
         available(
             {
-                "basis": realized_basis,
+                "basis": contract.realized_metric_basis("by_regime", metrics),
                 "unit": "USD",
                 "source_pointer": "/metrics/by_regime",
                 "values": metrics["by_regime"],
@@ -450,6 +450,12 @@ class DemoWorker:
         manifest = json.loads(contents["manifest.json"])
         metrics = json.loads(contents["metrics.json"])
         run, policy = job.normalized_run, job.normalized_run["cost_policy"]
+        for field in ("revision", "working_diff_sha256", "source_sha256"):
+            recorded = manifest[field]
+            if field == "revision" and recorded == "unknown":
+                recorded = None
+            if recorded != run["code"][field]["value"]:
+                raise ValueError(f"Replay {field} differs from queued code")
         settings = manifest["settings"]
         if (
             manifest["dataset_sha256"] != run["selected_data_sha256"]["value"]
