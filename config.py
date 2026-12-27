@@ -87,8 +87,8 @@ ALERT_SOUND = "Ping"  # macOS notification sound name ("" to silence)
 # Synthesis is presentation-only and never affects the trading decision, so any
 # provider (or none) is safe. 'template' needs no network and no key.
 LLM_PROVIDER = os.environ.get("LLM_PROVIDER", "groq").lower()
-LLM_MODEL = os.environ.get("LLM_MODEL", "claude-haiku-4-5")
-GROQ_MODEL = os.environ.get("GROQ_MODEL", "qwen/qwen3.6-27b")
+LLM_MODEL = os.environ.get("LLM_MODEL") or "claude-haiku-4-5"
+GROQ_MODEL = os.environ.get("GROQ_MODEL") or "qwen/qwen3.6-27b"
 GROQ_BASE_URL = "https://api.groq.com/openai/v1"
 
 # Execution policies. Spread is round-trip basis points; slippage applies per fill.
@@ -103,6 +103,10 @@ BACKTEST_DB_PATH = os.environ.get("BACKTEST_DB_PATH") or os.path.join(
 )
 if BROKER not in {"local", "alpaca"}:
     raise ValueError("BROKER must be local or alpaca")
+# Trades saved without an account block entries after a restart. Do not fall back to "local"
+# here: that would silently leave behind what a journal already holds under the blank name.
+if not ACCOUNT_NAMESPACE.strip():
+    raise ValueError("ACCOUNT_NAMESPACE must not be blank; remove the line to use local")
 if LLM_PROVIDER not in {"template", "groq", "anthropic"}:
     raise ValueError("LLM_PROVIDER must be template, groq, or anthropic")
 if SESSION_POLICY not in {"overnight", "flatten"}:

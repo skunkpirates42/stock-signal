@@ -71,6 +71,16 @@ def test_catalog_and_research_responses_are_versioned_and_descriptive(tmp_path):
     research = _assert_envelope(client.get("/api/demo/v1/research?limit=1"))
     detail = _assert_envelope(client.get("/api/demo/v1/results/%s" % result_id))
 
+    records = [
+        *strategies["data"],
+        *datasets["data"]["datasets"],
+        *research["data"]["results"],
+        *(detail["data"][name] for name in ("result", "run", "status")),
+        *detail["data"]["artifacts"],
+    ]
+    ArtifactIndex._contract_module().validate(
+        [{"schema_version": 1, "data": record, "warnings": []} for record in records]
+    )
     assert strategies["data"][0]["record_type"] == "strategy"
     assert strategies["data"][0]["editable_fields"] == []
     assert datasets["data"]["datasets"][0]["approved_windows"] == []

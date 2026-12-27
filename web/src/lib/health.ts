@@ -5,6 +5,7 @@ import {
   readNumber,
   readString,
   readBoolean,
+  readOptional,
   type Read,
 } from "@/lib/parse";
 
@@ -30,11 +31,20 @@ export interface UnresolvedOrder {
   state: string;
   filled_qty: number;
   requested_qty: number;
+  last_error: string | null;
+  account: string | null;
+}
+/** The newest refusal of the New York day for one account, ticker, purpose and exit reason. */
+export interface RefusedOrder extends UnresolvedOrder {
+  exit_reason: string | null;
+  updated_at: string;
+  times: number;
 }
 export interface OperationalStatus {
   latest_bar: string | null;
   runtime: RuntimeRow[];
   unresolved_orders: UnresolvedOrder[];
+  refused_orders?: RefusedOrder[];
 }
 
 export interface StatusSummary {
@@ -43,8 +53,18 @@ export interface StatusSummary {
   heartbeat: HeartbeatSummary;
   checkedAt: string | null;
   latestBar: string | null;
-  runtime: (RuntimeRow & { heartbeat: "fresh" | "stale" })[];
+  runtime: (RuntimeRow & { heartbeat: "fresh" | "stale"; replaced: boolean })[];
   unresolvedOrders: UnresolvedOrder[];
+  /** Null while the API has not reported them; that does not mean none were refused. */
+  refusedOrders: RefusedOrder[] | null;
+}
+
+const REPLACED_AFTER_MS = 24 * 60 * 60 * 1000;
+
+// The journal keeps one row per broker and account for good, so a change of BROKER leaves the
+// old row behind. Without a clean stop, a short silence may also be a second engine that died.
+function isReplaced(row: RuntimeRow, now: number): boolean {
+  return row.status === "stopped" || now - Date.parse(row.updated_at) > REPLACED_AFTER_MS;
 }
 
 export function describeStatus({
@@ -59,14 +79,23 @@ export function describeStatus({
   checkedAt: string | null;
 }): StatusSummary {
   const api: ApiState = apiFailed ? "unavailable" : status ? "ok" : "checking";
-  const runtime = (status?.runtime ?? []).map((row) => ({
+  const observed = (status?.runtime ?? []).map((row) => {
+    const now = Date.parse(checkedAt ?? row.updated_at);
+    return { row, now, heartbeat: heartbeatState(row.updated_at, now) };
+  });
+  const engineBeats = observed.some(({ heartbeat }) => heartbeat === "fresh");
+  const runtime = observed.map(({ row, now, heartbeat }) => ({
     ...row,
-    heartbeat: heartbeatState(row.updated_at, Date.parse(checkedAt ?? row.updated_at)),
+    heartbeat,
+    replaced: engineBeats && heartbeat === "stale" && isReplaced(row, now),
   }));
   let heartbeat: HeartbeatSummary;
   if (api !== "ok") heartbeat = "unknown";
   else if (runtime.length === 0) heartbeat = "none";
-  else heartbeat = runtime.some((row) => row.heartbeat === "stale") ? "stale" : "fresh";
+  else
+    heartbeat = runtime.some((row) => row.heartbeat === "stale" && !row.replaced)
+      ? "stale"
+      : "fresh";
   return {
     scope: source === "all" ? "All sources" : "Live",
     api,
@@ -75,6 +104,7 @@ export function describeStatus({
     latestBar: status?.latest_bar ?? null,
     runtime,
     unresolvedOrders: status?.unresolved_orders ?? [],
+    refusedOrders: status?.refused_orders ?? null,
   };
 }
 
@@ -110,6 +140,18 @@ const readUnresolvedOrder: Read<UnresolvedOrder> = (value, path) => {
     state: field("state", readString),
     filled_qty: field("filled_qty", readNumber),
     requested_qty: field("requested_qty", readNumber),
+    last_error: field("last_error", readNullable(readString)),
+    account: field("account", readNullable(readString)),
+  };
+};
+
+const readRefusedOrder: Read<RefusedOrder> = (value, path) => {
+  const field = readFields(value, path);
+  return {
+    ...readUnresolvedOrder(value, path),
+    exit_reason: field("exit_reason", readNullable(readString)),
+    updated_at: field("updated_at", readString),
+    times: field("times", readNumber),
   };
 };
 
@@ -119,6 +161,7 @@ export const readOperationalStatus: Read<OperationalStatus> = (value, path) => {
     latest_bar: field("latest_bar", readNullable(readString)),
     runtime: field("runtime", readArrayOf(readRuntimeRow)),
     unresolved_orders: field("unresolved_orders", readArrayOf(readUnresolvedOrder)),
+    refused_orders: field("refused_orders", readOptional(readArrayOf(readRefusedOrder))),
   };
 };
 

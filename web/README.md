@@ -17,6 +17,9 @@ pnpm lint
 pnpm build
 ```
 
+`pnpm build` stops with a message while a dashboard runs from the same folder, because a build
+replaces the files that the dashboard serves. Stop it first, or build in another checkout.
+
 Logic lives in `src/lib/` with tests alongside, components in `src/components/`, and
 design tokens in `src/styles/tokens.css`. `/system` shows every shared component in each
 of its states. See the [main README](../README.md) for the pages, the design-system checks

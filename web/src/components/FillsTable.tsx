@@ -14,10 +14,16 @@ function outcomeClass(outcome: Trade["outcome"]): string {
   return "tone-muted";
 }
 
+// Local exits are journaled as "...T14:00", Alpaca exits as "... 14:00", so text does not sort
+// by time. A time without a zone is UTC. Trades without a readable time go last.
+function exitTime(trade: Trade): number {
+  const raw = (trade.exit_at ?? trade.closed_at ?? "").replace(" ", "T");
+  const time = Date.parse(/(Z|[+-]\d{2}:?\d{2})$/.test(raw) ? raw : `${raw}Z`);
+  return Number.isNaN(time) ? 0 : time;
+}
+
 export default function FillsTable({ trades }: FillsTableProps) {
-  const sorted = [...trades].sort((a, b) =>
-    (b.exit_at ?? b.closed_at ?? "").localeCompare(a.exit_at ?? a.closed_at ?? ""),
-  );
+  const sorted = [...trades].sort((a, b) => exitTime(b) - exitTime(a));
   const shares = shareOfMax(sorted.map((trade) => trade.pnl ?? 0));
 
   return (

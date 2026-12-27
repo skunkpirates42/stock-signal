@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { StrictMode } from "react";
+import { renderToString } from "react-dom/server";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ReplayCatalog } from "@/lib/jobs/contracts";
 import { RUN_REQUEST_TIMEOUT_MS, type ReplayChoices } from "@/lib/runRequests";
@@ -137,4 +139,78 @@ it("prevents submission when no approved local dataset is available", () => {
     screen.getByRole<HTMLButtonElement>("button", { name: "Queue historical replay" }).disabled,
   ).toBe(true);
   expect(fetchResponse).not.toHaveBeenCalled();
+});
+
+it.each([
+  { changed: "the window", marketFirst: true },
+  { changed: "the dataset", marketFirst: false },
+])(
+  "submits the choices on screen when $changed changed before the page became interactive",
+  async ({ marketFirst }) => {
+    const market = {
+      ...catalog.datasets[0],
+      id: "market",
+      label: "Market data",
+      windows: ["development", "holdout"].map((id) => ({
+        id,
+        start: "2026-03-01",
+        end_exclusive: "2026-07-01",
+      })),
+    };
+    const datasets = marketFirst ? [market, ...catalog.datasets] : [...catalog.datasets, market];
+    const form = <RunForm catalog={{ ...catalog, datasets }} />;
+    const container = document.body.appendChild(document.createElement("div"));
+    container.innerHTML = renderToString(form);
+    // A browser restoring the page on Back, or a user on a slow load, changes the plain HTML.
+    screen.getByLabelText<HTMLSelectElement>("Dataset").value = "market";
+    if (marketFirst) screen.getByLabelText<HTMLSelectElement>("Window").value = "holdout";
+    screen.getByLabelText<HTMLSelectElement>("Cost scenario").value = "adverse-v2";
+    fetchResponse.mockResolvedValueOnce(Response.json({ data: { status: { run_id: RUN_ID } } }));
+    render(form, { container, hydrate: true });
+
+    const shown = {
+      dataset_id: screen.getByLabelText<HTMLSelectElement>("Dataset").value,
+      window_id: screen.getByLabelText<HTMLSelectElement>("Window").value,
+      cost_profile_id: screen.getByLabelText<HTMLSelectElement>("Cost scenario").value,
+    };
+    await submit();
+    expect(submittedChoices(0)).toMatchObject(shown);
+    expect(shown).toEqual({
+      dataset_id: "market",
+      window_id: marketFirst ? "holdout" : "development",
+      cost_profile_id: "adverse-v2",
+    });
+  },
+);
+
+it("explains the localhost rule on a plain network address, where browsers have no randomUUID", async () => {
+  vi.stubGlobal("crypto", { getRandomValues: crypto.getRandomValues.bind(crypto) });
+  fetchResponse.mockResolvedValueOnce(
+    Response.json({ error: { code: "forbidden_origin", message: "" } }, { status: 403 }),
+  );
+  render(<RunForm catalog={catalog} />);
+  await submit();
+  expect(submittedChoices(0).idempotency_key).toMatch(/^[A-Za-z0-9_-]{8,128}$/);
+  expect(screen.getByRole("alert").textContent).toContain("localhost");
+  expect(
+    screen.getByRole<HTMLButtonElement>("button", { name: "Queue historical replay" }).disabled,
+  ).toBe(false);
+});
+
+it("leaves the user on the page they opened while the run was still being submitted", async () => {
+  let finishRequest: ((response: Response) => void) | undefined;
+  fetchResponse.mockRejectedValueOnce(new Error("offline"));
+  fetchResponse.mockImplementationOnce(() => new Promise((resolve) => (finishRequest = resolve)));
+  const { unmount } = render(
+    <StrictMode>
+      <RunForm catalog={catalog} />
+    </StrictMode>,
+  );
+  // While the form is open, its answer counts, also when React mounted its effects twice.
+  await submit();
+  expect(screen.getByRole("alert").textContent).toContain("could not be reached");
+  await submit();
+  unmount();
+  await act(async () => finishRequest?.(Response.json({ data: { status: { run_id: RUN_ID } } })));
+  expect(navigation.push).not.toHaveBeenCalled();
 });

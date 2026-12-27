@@ -44,13 +44,18 @@ names=()
 
 stop_all() {
   local status=$?
-  trap - EXIT INT TERM
-  echo "Stopping services..."
+  # A closed terminal window makes every echo fail; the services must stop anyway.
+  # A second Ctrl-C must not kill the engine before its last writes; the wait is bounded.
+  trap '' HUP INT TERM
+  trap - EXIT
+  set +e
+  echo "Stopping services..." 2>/dev/null
   for pid in "${pids[@]}"; do
     kill -TERM -- "-$pid" 2>/dev/null || true
   done
-  # Bound shutdown even when a service or one of its children hangs.
-  for _ in {1..10}; do
+  # Bound shutdown even when a service or one of its children hangs. The engine may
+  # need 10 seconds to close its stream, then 15 to finish a broker request.
+  for _ in {1..30}; do
     local alive=0
     for pid in "${pids[@]}"; do
       if kill -0 -- "-$pid" 2>/dev/null; then alive=1; fi
@@ -65,6 +70,7 @@ stop_all() {
   exit "$status"
 }
 trap stop_all EXIT
+trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
@@ -102,6 +108,9 @@ wait_for() {
 start api "$PYTHON" -u run_dashboard.py
 start engine "$PYTHON" -u run_live.py
 start web bash -c 'cd web && exec pnpm start --hostname 127.0.0.1 --port 3000'
+# From here on Ctrl-C must reach this shell too. When it kills only a curl or sleep with its
+# own process group, bash leaves the function it is in and stop_all fails.
+set +m
 wait_for API "$FLASK_API_URL/api/status"
 wait_for Dashboard "http://127.0.0.1:3000/"
 echo "Engine process running; see engine.log for feed connection and market status."

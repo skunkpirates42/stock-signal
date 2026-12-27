@@ -3,6 +3,8 @@
 No data fetch / no network — positions and bars are hand-built.
 """
 
+import pytest
+
 from trades.executor import PaperBroker
 from trades.tracker import check_exit
 
@@ -33,6 +35,15 @@ def test_wait_signal_does_not_open():
     b = PaperBroker()
     sig = {"ticker": "TEST", "direction": "WAIT", "entry": 100.0, "stop": None, "target": None}
     assert b.open_position(sig, entry_bar=0) is None
+
+
+@pytest.mark.parametrize("fill", [97.5, 98.0, 104.0, 104.5])
+@pytest.mark.parametrize("direction, stop, target", [("LONG", 98.0, 104.0), ("SHORT", 104.0, 98.0)])
+def test_fill_at_or_beyond_a_level_does_not_open(direction, stop, target, fill):
+    b = PaperBroker()
+    signal = {**_long_signal(fill, stop, target), "direction": direction}
+    assert b.open_position(signal, entry_bar=0) is None
+    assert b.open_position({**signal, "entry": 100.0}, entry_bar=0)
 
 
 def test_long_target_hit_is_win_and_profit():

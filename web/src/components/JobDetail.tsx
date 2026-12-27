@@ -2,10 +2,11 @@ import researchStyles from "@/styles/research.module.css";
 import AvailableValue from "@/components/AvailableValue";
 import Card from "@/components/Card";
 import JobActions from "@/components/JobActions";
+import ArtifactEntry from "@/lib/demo/ArtifactEntry";
 import type { Availability } from "@/lib/demo/contracts";
 import { availabilityText } from "@/lib/demo/presentation";
 import type { JobDetail as JobDetailRecord } from "@/lib/jobs/contracts";
-import { phaseLabel } from "@/lib/jobs/presentation";
+import { phaseLabel, workerIsSilent } from "@/lib/jobs/presentation";
 import { formatTimestamp, labelFromKey } from "@/lib/format";
 import { describeObservation } from "@/lib/observation";
 import PageHeader from "@/components/PageHeader";
@@ -59,6 +60,7 @@ export default function JobDetail({
 }
 
 function JobProgress({ status }: Pick<JobDetailRecord, "status">) {
+  const silent = workerIsSilent(status);
   return (
     <Card title="Progress">
       <dl className={researchStyles["config-grid"]}>
@@ -96,9 +98,21 @@ function JobProgress({ status }: Pick<JobDetailRecord, "status">) {
         </div>
       </dl>
       {status.state === "queued" && (
-        <p className="card-note">Waiting for the separate local worker to claim this run.</p>
+        <p className="card-note">
+          Waiting for the separate local worker to claim this run. If one is running and nothing
+          happens, compare the job database that it and the dashboard print when they start.
+        </p>
       )}
-      {status.state === "cancel_requested" && (
+      {silent && (
+        <p className={researchStyles["research-warning"]}>
+          No worker heartbeat for more than 30 seconds, so the worker on this run may have stopped.
+          The next time a worker looks for work, which can be after another run, it{" "}
+          {status.state === "cancel_requested"
+            ? "marks this run cancelled. To settle it now, cancel it again."
+            : "starts this run again or marks it failed."}
+        </p>
+      )}
+      {status.state === "cancel_requested" && !silent && (
         <p className="card-note">
           Cancellation requested. The worker is stopping the current attempt.
         </p>
@@ -113,7 +127,7 @@ function JobProgress({ status }: Pick<JobDetailRecord, "status">) {
             : "The run failed without a recorded summary."}
         </p>
       )}
-      <JobActions status={status} />
+      <JobActions status={status} workerSilent={silent} />
     </Card>
   );
 }
@@ -254,12 +268,10 @@ function JobResult({
           <ul className={researchStyles["artifact-list"]}>
             {artifacts.map((artifact) => (
               <li key={artifact.id}>
-                <a href={`/api/demo/v1/runs/${status.run_id}/artifacts/${artifact.id}`}>
-                  {labelFromKey(artifact.kind)}
-                </a>
-                <span className="note">
-                  {artifact.mime_type} · {artifact.byte_size} bytes · SHA-256 {artifact.sha256}
-                </span>
+                <ArtifactEntry
+                  artifact={artifact}
+                  href={`/api/demo/v1/runs/${status.run_id}/artifacts/${artifact.id}`}
+                />
               </li>
             ))}
           </ul>

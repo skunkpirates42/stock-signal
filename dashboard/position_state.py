@@ -3,10 +3,12 @@
 import json
 from datetime import datetime, timezone
 
+from dashboard.replay_runs import ReplayRuns
 from db.logger import _connect
+from trades.alpaca_broker import TERMINAL_ORDER_STATES
 
 STALE_SECONDS = 30  # worker ticks five seconds after its previous tick completes
-TERMINAL = {"filled", "canceled", "rejected", "expired", "done_for_day", "suspended"}
+RECENT_PER_SCOPE = 50
 ACTIVE = {"new", "accepted", "partially_filled"}
 
 
@@ -35,6 +37,24 @@ def provenance(row):
         if row.get("backend") == "local":
             return "Local simulation"
     return "Unknown provenance"
+
+
+def remaining_shares(position):
+    """A mapped legacy trade has no remaining quantity; it still holds its original shares."""
+    remaining = position.get("remaining_shares")
+    return remaining if remaining is not None else position.get("shares") or 0
+
+
+def latest_per_account(rows):
+    kept = {}
+    for row in rows:
+        kept.setdefault(row["account"], []).append(row)
+    return [row for group in kept.values() for row in group[:RECENT_PER_SCOPE]]
+
+
+def filled_at(order):
+    """Time of the last fill, unknown in older rows: updated_at only says when it was looked up."""
+    return payload(order).get("filled_at")
 
 
 def order_view(row):
@@ -105,7 +125,7 @@ def execution(position, orders, observation, at):
         for o in orders
         if o["trade_id"] == position["id"]
         and o["purpose"] == "exit"
-        and o["state"] not in TERMINAL
+        and o["state"] not in TERMINAL_ORDER_STATES
         and not payload(o).get("parent_id")
     ]
     pending = payload(parent).get("pending_exit") if parent else None
@@ -130,10 +150,14 @@ def execution(position, orders, observation, at):
 
 
 def position_state(db_path, at=None):
-    at = at or datetime.now(timezone.utc)
     with _connect(db_path) as conn:
         conn.execute("BEGIN")  # one consistent journal snapshot across the projection
         positions = [dict(r) for r in conn.execute("SELECT * FROM trades WHERE outcome='OPEN'")]
+        # The first read can wait for the worker and then see what it wrote. A time taken before
+        # the wait would be older than that evidence, which would then count as not fresh.
+        at = at or datetime.now(timezone.utc)
+        runs = ReplayRuns(conn)
+        positions = runs.only_shown(positions)
         orders = [
             dict(r)
             for r in conn.execute(
@@ -144,16 +168,29 @@ def position_state(db_path, at=None):
             r["account"]: dict(r) for r in conn.execute("SELECT * FROM broker_observations")
         }
         runtimes = {r["scope"]: dict(r) for r in conn.execute("SELECT * FROM runtime_status")}
+        # Replays share one scope and exit at historical times, so their newest rows go by id.
+        recency = "julianday(CASE WHEN source='live' THEN COALESCE(exit_at, closed_at) END)"
+        # Each run gets its own 50 rows, so a run that is not shown cannot push out the one that is.
         closed = [
             dict(r)
             for r in conn.execute(
-                "SELECT * FROM trades WHERE outcome!='OPEN' ORDER BY id DESC LIMIT 50"
+                f"""SELECT * FROM trades WHERE id IN (
+                    SELECT id FROM (
+                        SELECT id, ROW_NUMBER() OVER (
+                            PARTITION BY source, backend, account,
+                                CASE WHEN source='backtest' THEN run_id END
+                            ORDER BY {recency} DESC, id DESC
+                        ) AS position FROM trades WHERE outcome!='OPEN'
+                    ) WHERE position <= ?
+                ) ORDER BY {recency} DESC, id DESC""",
+                (RECENT_PER_SCOPE,),
             )
         ]
+        closed = runs.only_shown(closed)
     accounts = sorted(
         set(observations)
         | {o["account"] for o in orders}
-        | {p["account"] for p in positions if provenance(p) == "Alpaca paper"}
+        | {t["account"] for t in positions + closed if provenance(t) == "Alpaca paper"}
     )
     scopes = []
     for account in accounts:
@@ -163,7 +200,7 @@ def position_state(db_path, at=None):
         ]
         expected = {}
         for p in scoped:
-            expected[p["ticker"]] = expected.get(p["ticker"], 0) + (p["remaining_shares"] or 0) * (
+            expected[p["ticker"]] = expected.get(p["ticker"], 0) + remaining_shares(p) * (
                 1 if p["direction"] == "LONG" else -1
             )
         actual = (
@@ -226,13 +263,25 @@ def position_state(db_path, at=None):
             ),
         }
         for o in orders
-        if o["purpose"] == "entry" and o["trade_id"] is None and o["state"] not in TERMINAL
+        if o["purpose"] == "entry"
+        and o["trade_id"] is None
+        and o["state"] not in TERMINAL_ORDER_STATES
     ]
     fills = [
-        {**order_view(o), "account": o["account"], "reason": payload(o).get("exit_reason")}
-        for o in sorted(orders, key=lambda o: o["updated_at"] or "", reverse=True)
-        if o["filled_qty"] and o["purpose"] == "exit"
-    ][:50]
+        {
+            **order_view(o),
+            "account": o["account"],
+            "reason": payload(o).get("exit_reason"),
+            "filled_at": filled_at(o),
+        }
+        for o in latest_per_account(
+            sorted(
+                (o for o in orders if o["filled_qty"] and o["purpose"] == "exit"),
+                key=lambda o: filled_at(o) or o["updated_at"] or "",
+                reverse=True,
+            )
+        )
+    ]
     return {
         "fetched_at": at.isoformat(),
         "stale_seconds": STALE_SECONDS,

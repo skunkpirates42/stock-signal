@@ -7,15 +7,18 @@ Never writes source artifacts or computes financial performance.
 import argparse
 import hashlib
 import json
+import re
 from datetime import datetime
 from pathlib import Path
 from uuid import NAMESPACE_URL, uuid5
 
+import pandas as pd
 from jsonschema import Draft202012Validator, FormatChecker
 
 HERE = Path(__file__).resolve().parent
 SCHEMA = json.loads((HERE / "v1.schema.json").read_text())
 VALIDATOR = Draft202012Validator(SCHEMA, format_checker=FormatChecker())
+UTC_TEXT = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d(\.\d+)?)?(Z|\+00:00)", re.ASCII)
 LEGACY_GAPS = ["dividend_cashflow", "borrow_cost", "taxes", "cost_decomposition"]
 
 
@@ -36,6 +39,43 @@ def identifier(value):
     return str(uuid5(NAMESPACE_URL, "urn:stock-signal:contract-example:" + value))
 
 
+def utc_text(value):
+    """A saved time in the contract's UTC form; one that already has it keeps its text."""
+    if UTC_TEXT.fullmatch(value):
+        return value
+    # Read it as research.py did: any form pandas knows, UTC when no offset is given.
+    return pd.to_datetime(value, utc=True).isoformat()
+
+
+def dataset_symbols(metadata, manifest):
+    """The noted symbols if the contract can hold them, else those the run recorded."""
+    noted = metadata.get("symbols")
+    if (
+        isinstance(noted, list)
+        and all(isinstance(symbol, str) and symbol for symbol in noted)
+        and len(set(noted)) == len(noted)
+    ):
+        return noted
+    return manifest.get("symbols", [])
+
+
+def requested_bounds(metadata):
+    """The noted request dates. research.py never reads them, so they can be any text."""
+    noted = [metadata.get(key) for key in ("requested_start", "requested_end_exclusive")]
+    if not all(noted):
+        return unavailable()
+    try:
+        for value in noted:
+            datetime.fromisoformat(value)  # pandas would also guess at "today" or "09:30 ET"
+        start, end = (utc_text(value) for value in noted)
+        ordered = pd.Timestamp(start) < pd.Timestamp(end)
+    except (TypeError, ValueError):
+        ordered = False
+    if not ordered:
+        return unavailable("unverified", "The saved request dates are not a readable range.")
+    return available({"start": start, "end_exclusive": end})
+
+
 def envelope(data):
     return {"schema_version": 1, "data": data, "warnings": []}
 
@@ -49,15 +89,30 @@ def metric(value, unit, basis, pointer, missing=None):
     }
 
 
-def normalize(protocol, row, manifest, marked, scenario, synthetic, row_index=0, marked_index=0):
+def normalize(
+    protocol,
+    row,
+    manifest,
+    marked,
+    scenario,
+    synthetic,
+    row_index=0,
+    marked_index=0,
+    marked_pointer="/marked_review",
+):
     """Contract example projection; source omissions and saved numbers remain intact."""
     source_window = row["window"]
     window = {
         "name": source_window["name"],
         "role": source_window["role"],
-        "start": source_window["start"],
-        "end_exclusive": source_window["end"],
+        "start": utc_text(source_window["start"]),
+        "end_exclusive": utc_text(source_window["end"]),
     }
+    # Without git, a manifest says revision "unknown" next to the digest of an empty diff,
+    # which would read as a clean working tree.
+    code = dict(manifest)
+    if code.get("revision") == "unknown":
+        code.update(revision=None, working_diff_sha256=None)
     dataset_id = identifier(scenario + ":dataset")
     run_id = identifier(scenario + ":" + window["name"] + ":" + row["variant"])
     result_id = identifier(run_id + ":result")
@@ -79,8 +134,12 @@ def normalize(protocol, row, manifest, marked, scenario, synthetic, row_index=0,
         ],
     }
     accounting = {
-        "version": unavailable(
-            "unknown_legacy", "No accounting policy version in these saved sources."
+        "version": (
+            available(str(manifest["accounting_version"]))
+            if manifest.get("accounting_version") is not None
+            else unavailable(
+                "unknown_legacy", "No accounting policy version in these saved sources."
+            )
         ),
         "mode": "recorded_costs_only",
         "coverage": "incomplete",
@@ -99,19 +158,14 @@ def normalize(protocol, row, manifest, marked, scenario, synthetic, row_index=0,
         "template_version": version,
         "strategy_version": version,
     }
-    bounds = (
-        {"start": metadata["requested_start"], "end_exclusive": metadata["requested_end_exclusive"]}
-        if metadata.get("requested_start") and metadata.get("requested_end_exclusive")
-        else None
-    )
     dataset = {
         "record_type": "dataset",
         "id": dataset_id,
         "label": scenario,
         "content_sha256": recorded(protocol, "dataset_file_sha256"),
         "feed": recorded(metadata, "feed"),
-        "symbols": metadata.get("symbols", []),
-        "requested_bounds": available(bounds) if bounds else unavailable(),
+        "symbols": dataset_symbols(metadata, manifest),
+        "requested_bounds": requested_bounds(metadata),
         "session_coverage": recorded(protocol, "coverage"),
         "synthetic": synthetic,
         "metadata_state": "partial",
@@ -155,8 +209,7 @@ def normalize(protocol, row, manifest, marked, scenario, synthetic, row_index=0,
         "fill_policy": recorded(manifest, "fill_policy"),
         "session_policy": recorded(manifest, "session_policy"),
         "code": {
-            key: recorded(manifest, key)
-            for key in ("revision", "source_sha256", "working_diff_sha256")
+            key: recorded(code, key) for key in ("revision", "source_sha256", "working_diff_sha256")
         },
         "provenance": provenance,
     }
@@ -195,7 +248,7 @@ def normalize(protocol, row, manifest, marked, scenario, synthetic, row_index=0,
             marked_values.get(source_name),
             unit,
             marked_basis,
-            "/marked_review/" + str(marked_index) + "/marked/" + source_name,
+            marked_pointer + "/" + str(marked_index) + "/marked/" + source_name,
             unavailable("missing_artifact", "No saved marked review value in this fixture."),
         )
     for name in ("borrow_cost", "dividend_cashflow", "spread_cost", "slippage_cost", "fees"):

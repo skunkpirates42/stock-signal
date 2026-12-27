@@ -65,7 +65,7 @@ class DemoReadService:
     def __init__(self, db_path: Path | str, *, owner_id: str = "local"):
         if not isinstance(owner_id, str) or not owner_id:
             raise ValueError("A configured demo owner is required")
-        # A2 creates/migrates the local index once; this service has no write method.
+        # A2 creates/migrates the local index; this service has no write method.
         self.index = ArtifactIndex(db_path)
         self.owner_id = owner_id
 
@@ -83,6 +83,12 @@ class DemoReadService:
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(str(self.index.db_path), timeout=30)
         conn.row_factory = sqlite3.Row
+        # The user refreshes saved results by deleting the index and importing again, also while
+        # the dashboard runs; until then there are simply none.
+        if not conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='demo_artifact_files'"
+        ).fetchone():
+            self.index.init_db()
         return conn
 
     @staticmethod
@@ -140,16 +146,22 @@ class DemoReadService:
     ) -> Dict[str, Any]:
         page_size = self._limit(limit)
         cursor_id = self._opaque_id(cursor) if cursor is not None else None
+        # Import order (rowid) keeps the results of one comparison together; IDs are random.
         sql = """SELECT id, result_json FROM demo_artifact_results
                  WHERE owner_id=?"""
         params: List[Any] = [self.owner_id]
-        if cursor_id is not None:
-            sql += " AND id>?"
-            params.append(cursor_id)
-        sql += " ORDER BY id LIMIT ?"
-        params.append(page_size + 1)
         with self._connect() as conn:
-            rows = conn.execute(sql, params).fetchall()
+            if cursor_id is not None:
+                after = conn.execute(
+                    "SELECT rowid FROM demo_artifact_results WHERE id=? AND owner_id=?",
+                    (cursor_id, self.owner_id),
+                ).fetchone()
+                if after is None:
+                    raise DemoNotFound("Unknown cursor")
+                sql += " AND rowid>?"
+                params.append(after["rowid"])
+            params.append(page_size + 1)
+            rows = conn.execute(sql + " ORDER BY rowid LIMIT ?", params).fetchall()
 
         has_more = len(rows) > page_size
         rows = rows[:page_size]

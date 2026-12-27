@@ -42,6 +42,13 @@ describe("queueReplayRun", () => {
     });
   });
 
+  it("names the address as the problem when the proxy refuses a non-local one", async () => {
+    respondWith(403, { error: { code: "forbidden_origin" } });
+    const outcomes = [await queueReplayRun(choices), await requestRunCancel(RUN_ID)];
+    for (const outcome of outcomes)
+      expect(outcome).toMatchObject({ ok: false, message: expect.stringContaining("localhost") });
+  });
+
   it("flags an idempotency conflict so the form drops the used key", async () => {
     respondWith(409, { error: { code: "idempotency_conflict" } });
     const outcome = await queueReplayRun(choices);

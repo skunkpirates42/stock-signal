@@ -13,10 +13,14 @@ import type { EquityPoint } from "@/lib/types";
 import { formatDate, formatBalance, formatWholeDollarBalance } from "@/lib/format";
 
 export default function EquityChart({ points }: { points: EquityPoint[] }) {
+  // Trades can close at the same moment, all of them at the session close, and Recharts reads
+  // equal axis values as one point. The position in the curve is unique.
+  const data = points.map((point, position) => ({ ...point, position }));
+  const dateAt = (position: unknown) => formatDate(points[Number(position)]?.label);
   return (
     <ResponsiveContainer width="100%" height={260}>
       <AreaChart
-        data={points}
+        data={data}
         accessibilityLayer
         aria-label="Equity over time"
         margin={{ top: 5, right: 20, bottom: 5, left: 0 }}
@@ -28,7 +32,7 @@ export default function EquityChart({ points }: { points: EquityPoint[] }) {
           </linearGradient>
         </defs>
         <CartesianGrid stroke="var(--line)" strokeDasharray="3 3" />
-        <XAxis dataKey="label" tickFormatter={formatDate} stroke="var(--faint)" fontSize={11} />
+        <XAxis dataKey="position" tickFormatter={dateAt} stroke="var(--faint)" fontSize={11} />
         <YAxis
           domain={["auto", "auto"]}
           tickFormatter={formatWholeDollarBalance}
@@ -37,7 +41,7 @@ export default function EquityChart({ points }: { points: EquityPoint[] }) {
           fontSize={11}
         />
         <Tooltip
-          labelFormatter={(label) => formatDate(String(label))}
+          labelFormatter={dateAt}
           formatter={(value) => formatBalance(typeof value === "number" ? value : undefined)}
           isAnimationActive="auto"
           contentStyle={{

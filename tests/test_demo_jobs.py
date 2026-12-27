@@ -441,6 +441,24 @@ def test_restart_settles_a_lost_cancel_request_as_cancelled(store, clock):
     assert status_of(store, job_id)["state"] == "cancelled"
 
 
+@pytest.mark.parametrize("cancelled_before_the_worker_died", [True, False])
+def test_cancel_settles_a_run_whose_worker_is_gone(store, clock, cancelled_before_the_worker_died):
+    job_id, _ = store.submit("local", run_request())
+    claim = store.claim_next(lease_seconds=LEASE)
+    if cancelled_before_the_worker_died:
+        store.request_cancel("local", job_id)
+        requested_at = status_of(store, job_id)["cancellation"]["requested_at"]
+    clock.advance(LEASE + 1)
+    status = store.request_cancel("local", job_id)["data"]["status"]
+    assert status["state"] == "cancelled"
+    if cancelled_before_the_worker_died:
+        assert status["cancellation"]["requested_at"] == requested_at
+    contract.validate(contract.envelope(status))
+    with pytest.raises(LeaseLost):
+        store.heartbeat(job_id, claim.lease_token, lease_seconds=LEASE)
+    assert store.claim_next(lease_seconds=LEASE) is None
+
+
 def test_list_is_newest_first_with_a_scoped_cursor(store, clock):
     ids = []
     for index in range(3):

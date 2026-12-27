@@ -138,6 +138,8 @@ export interface Envelope<T> {
   warnings: string[];
 }
 
+export const MAX_ARTIFACT_BYTES = 1024 * 1024;
+
 const OPAQUE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 export function isOpaqueDemoId(value: string): boolean {

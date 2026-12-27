@@ -490,8 +490,17 @@ class ArtifactIndex:
             )
 
         marked = parsed.get("marked-review.json")
+        marked_pointer = "/marked_review"
+        # The two reviewed v2 bundles saved a bare array; research.py --review now saves
+        # a schema 2 report that carries the same rows under "trials".
+        if isinstance(marked, dict) and marked.get("schema_version") == 2:
+            marked, marked_pointer = marked.get("trials"), "/marked_review/trials"
+            if marked is None:
+                raise ArtifactImportError("marked-review.json lacks its trials")
         if marked is not None and not isinstance(marked, list):
-            raise ArtifactImportError("marked-review.json must be an array")
+            raise ArtifactImportError(
+                "marked-review.json must be an array or a schema 2 review report"
+            )
         marked_by_key = self._marked_rows(marked)
         rows = []
         for index, row in enumerate(comparison):
@@ -605,6 +614,9 @@ class ArtifactIndex:
             "protocol": protocol,
             "protocol_sha256": _sha256(protocol_bytes),
             "rows": rows,
+            "marked_pointer": marked_pointer,
+            # A synthetic directory name is arbitrary, so only a reviewed name is public.
+            "scenario": None if synthetic else root.name,
             "files": files,
             "source_manifest_sha256": _sha256(fingerprint),
             "projection_sha256": projection_sha256,
@@ -720,10 +732,11 @@ class ArtifactIndex:
                 source["row"],
                 source["manifest"],
                 marked_row,
-                candidate["protocol"].get("label", import_id),
+                candidate["scenario"] or candidate["protocol"].get("label", import_id),
                 synthetic,
                 source["index"],
                 marked_index,
+                candidate["marked_pointer"],
             )
             if synthetic:
                 for envelope in records:

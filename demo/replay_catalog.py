@@ -368,6 +368,11 @@ def build_replay_request(request: Any, *, root: Path = ROOT) -> ReplayRequest:
     strategy_version = strategy_version_for(strategy_configuration)
     first_bar = min(frame.timestamp.iloc[0] for frame in selected.values())
     last_bar = max(frame.timestamp.iloc[-1] for frame in selected.values())
+    # Without git the manifest holds the digest of an empty diff, which would read as a clean tree.
+    git_was_read = manifest["revision"] != "unknown"
+    git_not_read = unavailable(
+        "not_recorded", "The git state was unavailable when the request was built."
+    )
 
     normalized_run = {
         "record_type": "normalized_run",
@@ -405,16 +410,14 @@ def build_replay_request(request: Any, *, root: Path = ROOT) -> ReplayRequest:
         "fill_policy": available(manifest["fill_policy"]),
         "session_policy": available(manifest["session_policy"]),
         "code": {
-            "revision": available(manifest["revision"])
-            if manifest["revision"] != "unknown"
-            else unavailable(
-                "not_recorded", "Git revision was unavailable when the request was built."
-            ),
+            "revision": available(manifest["revision"]) if git_was_read else git_not_read,
             "source_sha256": available(manifest["source_sha256"]),
             "working_diff_sha256": available(
                 manifest["working_diff_sha256"],
                 "Digest of the working diff; a revision with a diff is not a clean build.",
-            ),
+            )
+            if git_was_read
+            else git_not_read,
         },
         "provenance": _provenance(dataset),
     }

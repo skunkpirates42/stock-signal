@@ -1,7 +1,9 @@
 "use client";
 
-import { useState, useTransition } from "react";
+import { useRouter } from "next/navigation";
+import { useState } from "react";
 import { explainSignal } from "@/lib/actions";
+import type { ExplainResult } from "@/lib/types";
 import { describeSynthesisSource, hasLlmReasoning } from "@/lib/synthesis";
 import Button from "@/components/Button";
 
@@ -16,24 +18,35 @@ export default function SignalReasoning({
   reasoning,
   synthesisSource,
 }: SignalReasoningProps) {
-  const [text, setText] = useState(reasoning);
-  const [source, setSource] = useState(synthesisSource);
+  const router = useRouter();
+  const [answer, setAnswer] = useState<ExplainResult | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [isPending, startTransition] = useTransition();
+  // Not a transition: React holds back every navigation until a pending one ends, and the
+  // provider can take a minute.
+  const [isPending, setIsPending] = useState(false);
 
+  // A row reopened while the provider was answering gets the text from the refreshed journal.
+  const saved = hasLlmReasoning(synthesisSource);
+  const text = answer && !saved ? answer.reasoning : reasoning;
+  const source = answer && !saved ? answer.synthesis_source : synthesisSource;
   const explained = hasLlmReasoning(source);
 
-  function handleExplain() {
+  async function handleExplain() {
     setError(null);
-    startTransition(async () => {
-      try {
-        const result = await explainSignal(signalId);
-        setText(result.reasoning);
-        setSource(result.synthesis_source);
-      } catch (cause) {
-        setError(cause instanceof Error ? cause.message : "explain failed");
-      }
-    });
+    setIsPending(true);
+    try {
+      const result = await explainSignal(signalId);
+      setAnswer(result);
+      // Closing the row drops this state, so the list must carry the saved explanation.
+      if (hasLlmReasoning(result.synthesis_source)) router.refresh();
+      else if (result.synthesis_source === "template")
+        setError("No AI provider is configured (LLM_PROVIDER=template).");
+    } catch {
+      // A production build replaces the message of a failed action with internal text.
+      setError("Could not explain this signal: the API failed or did not answer. Try again.");
+    } finally {
+      setIsPending(false);
+    }
   }
 
   return (
@@ -45,7 +58,11 @@ export default function SignalReasoning({
           {isPending ? "Explaining…" : "Explain with AI"}
         </Button>
       )}
-      {error && <p className="rationale-explain-error">Could not explain: {error}</p>}
+      {error && !explained && (
+        <p className="rationale-explain-error" role="alert">
+          {error}
+        </p>
+      )}
     </div>
   );
 }

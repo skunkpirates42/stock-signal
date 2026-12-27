@@ -1,9 +1,9 @@
 import "server-only";
 
 import { API_BASE, READ_TIMEOUT_MS } from "@/lib/backend";
+import { MAX_ARTIFACT_BYTES } from "@/lib/demo/contracts";
 import { logUpstreamError, logUpstreamStatus } from "@/lib/log";
 
-const MAX_ARTIFACT_BYTES = 1024 * 1024;
 const ALLOWED_TYPES = new Set(["application/json", "text/plain", "text/markdown"]);
 const SAFE_HEADERS = { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" };
 
@@ -71,7 +71,9 @@ export async function proxyArtifact(path: string): Promise<Response> {
     body.set(chunk, offset);
     offset += chunk.byteLength;
   }
+  // Python writes these files as UTF-8; without the charset a browser guesses a legacy one.
+  const contentType = mimeType.startsWith("text/") ? `${mimeType}; charset=utf-8` : mimeType;
   return new Response(body, {
-    headers: { ...SAFE_HEADERS, "Content-Type": mimeType, "Content-Length": String(total) },
+    headers: { ...SAFE_HEADERS, "Content-Type": contentType, "Content-Length": String(total) },
   });
 }

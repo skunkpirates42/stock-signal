@@ -82,6 +82,8 @@ test("expands one signal at a time with the keyboard without requesting paid exp
 
 test("keeps an invalid date range local until corrected", async ({ page }) => {
   await page.goto("/signals?ticker=DEEP");
+  // Dates filled in before React attaches its handlers would not reach the filter.
+  await page.waitForLoadState("networkidle");
   await page.getByRole("main").getByLabel("From (UTC, inclusive)").fill("2026-06-11");
   await page.getByRole("main").getByLabel("To (UTC, inclusive)").fill("2026-06-10");
   await expect(page.getByRole("main").getByRole("alert")).toHaveText(

@@ -1,20 +1,25 @@
-import { Space_Grotesk, IBM_Plex_Sans, IBM_Plex_Mono } from "next/font/google";
+import localFont from "next/font/local";
 
-const display = Space_Grotesk({
+// The Latin subsets Google Fonts serves, kept here so that a build needs no network.
+const display = localFont({
   variable: "--font-display",
-  subsets: ["latin"],
+  src: "./fonts/space-grotesk-latin.woff2",
+  weight: "300 700",
 });
 
-const sans = IBM_Plex_Sans({
+const sans = localFont({
   variable: "--font-sans",
-  subsets: ["latin"],
-  weight: ["400", "500", "600"],
+  src: "./fonts/ibm-plex-sans-latin.woff2",
+  weight: "400 600",
 });
 
-const mono = IBM_Plex_Mono({
+const mono = localFont({
   variable: "--font-mono",
-  subsets: ["latin"],
-  weight: ["400", "500", "600"],
+  src: [
+    { path: "./fonts/ibm-plex-mono-latin-400.woff2", weight: "400" },
+    { path: "./fonts/ibm-plex-mono-latin-500.woff2", weight: "500" },
+    { path: "./fonts/ibm-plex-mono-latin-600.woff2", weight: "600" },
+  ],
 });
 
 export const fontVariableClasses = `${display.variable} ${sans.variable} ${mono.variable}`;

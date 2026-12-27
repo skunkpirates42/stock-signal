@@ -16,11 +16,11 @@ edited=$({
 [ -z "$edited" ] && exit 0
 
 cd "$repo/web" || exit 0
-echo "$edited" | xargs pnpm exec prettier --write --ignore-unknown >/dev/null 2>&1
+echo "$edited" | tr '\n' '\0' | xargs -0 pnpm exec prettier --write --ignore-unknown >/dev/null 2>&1
 
 # Exit 2 returns ESLint errors to the agent as feedback so it fixes them in the same turn.
 lintable=$(echo "$edited" | grep -E '\.(js|jsx|mjs|cjs|ts|tsx)$')
 [ -z "$lintable" ] && exit 0
-lint_output=$(echo "$lintable" | xargs pnpm exec eslint 2>&1) && exit 0
+lint_output=$(echo "$lintable" | tr '\n' '\0' | xargs -0 pnpm exec eslint 2>&1) && exit 0
 echo "$lint_output" >&2
 exit 2

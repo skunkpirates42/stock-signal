@@ -14,7 +14,16 @@ export type QueueOutcome =
 
 export type CancelOutcome = { ok: true } | { ok: false; message: string };
 
-export const RUN_REQUEST_TIMEOUT_MS = 35_000;
+export const RUN_REQUEST_TIMEOUT_MS = 45_000;
+
+// The proxy accepts runs and cancels only from a page opened at a localhost address.
+const FOREIGN_ADDRESS_TEXT =
+  "Runs can only be queued or cancelled at a localhost address. Open the dashboard at http://localhost, with the same port, on the computer that runs it.";
+
+const QUEUE_TIMEOUT_TEXT =
+  "The submission timed out. The run may still have been queued. Retry to look up the same run.";
+const CANCEL_TIMEOUT_TEXT =
+  "The cancel request timed out. Check the run status before trying again.";
 
 const QUEUE_ERROR_TEXT: Record<string, string> = {
   dataset_changed:
@@ -23,7 +32,19 @@ const QUEUE_ERROR_TEXT: Record<string, string> = {
   idempotency_conflict:
     "This submission key was already used for different choices. Choose again and retry.",
   job_store_busy: "The local job store is busy. Retry with the same choices.",
+  forbidden_origin: FOREIGN_ADDRESS_TEXT,
   demo_unavailable: "The local demo service is unavailable. Check the dashboard process and retry.",
+  demo_timeout: QUEUE_TIMEOUT_TEXT,
+  demo_failed:
+    "The dashboard process answered with an error, for example because the disk is full. Its log names the cause. The run may still have been queued. Retry to look up the same run.",
+};
+
+const CANCEL_ERROR_TEXT: Record<string, string> = {
+  job_store_busy: "The job store is busy. Try cancelling again.",
+  forbidden_origin: FOREIGN_ADDRESS_TEXT,
+  demo_timeout: CANCEL_TIMEOUT_TEXT,
+  demo_failed:
+    "The dashboard process answered with an error, for example because the disk is full. Its log names the cause. Check the run status before trying again.",
 };
 
 const readMutationRunId: Read<string> = (value, path) => {
@@ -95,10 +116,9 @@ async function readCancelOutcome(response: Response, runId: string): Promise<Can
   const code = readMutationErrorCode(await response.json(), "cancellation");
   return {
     ok: false,
-    message:
-      code === "job_store_busy"
-        ? "The job store is busy. Try cancelling again."
-        : "The cancel request failed. Try again.",
+    message: Object.hasOwn(CANCEL_ERROR_TEXT, code)
+      ? CANCEL_ERROR_TEXT[code]
+      : "The cancel request failed. Try again.",
   };
 }
 
@@ -108,8 +128,7 @@ export async function queueReplayRun(choices: ReplayChoices): Promise<QueueOutco
   } catch (error) {
     let message = "The submission response could not be read. Retry to look up the same run.";
     if (error instanceof RunRequestTimeout) {
-      message =
-        "The submission timed out. The run may still have been queued. Retry to look up the same run.";
+      message = QUEUE_TIMEOUT_TEXT;
     } else if (!(error instanceof SyntaxError || error instanceof ResponseShapeError)) {
       message =
         "The local demo service could not be reached. The run may still have been queued. Retry to look up the same run.";
@@ -138,7 +157,7 @@ export async function requestRunCancel(runId: string): Promise<CancelOutcome> {
     if (error instanceof RunRequestTimeout)
       return {
         ok: false,
-        message: "The cancel request timed out. Check the run status before trying again.",
+        message: CANCEL_TIMEOUT_TEXT,
       };
     if (error instanceof SyntaxError || error instanceof ResponseShapeError)
       return {

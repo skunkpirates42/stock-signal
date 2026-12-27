@@ -370,6 +370,42 @@ def test_minute_aggregation_matches_portfolio_replay(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize(
+    "missing,exit_at",
+    [
+        ([], "2026-06-10T19:55Z"),
+        # Without the 15:50 bar nothing is executable before the close, so the exit
+        # stays pending for the next session's first bar, as the live clock leaves it.
+        (["19:50"], "2026-06-11T13:35Z"),
+        (["19:50", "19:55"], "2026-06-11T13:35Z"),
+    ],
+)
+def test_replay_flatten_with_missing_closing_bars_matches_live(
+    tmp_path, monkeypatch, missing, exit_at
+):
+    monkeypatch.setattr(config, "SESSION_POLICY", "flatten")
+    monkeypatch.setattr(config, "WARMUP_BARS", 2)
+    monkeypatch.setattr(
+        "live.trader.compute_indicators", lambda df: {"close": float(df.close.iloc[-1])}
+    )
+    monkeypatch.setattr("live.trader.generate_signal", candidate)
+    times = [
+        t
+        for t in pd.date_range("2026-06-10T19:20Z", periods=8, freq="5min")
+        if t.strftime("%H:%M") not in missing
+    ] + list(pd.date_range("2026-06-11T13:30Z", periods=2, freq="5min"))
+    rows = [bar(t) for t in times]
+    replay = run_portfolio({"AAA": pd.DataFrame(rows)}, str(tmp_path / "replay.db"))
+    live = LiveTrader(["AAA"], str(tmp_path / "live.db"))
+    for row in rows:
+        if row["timestamp"] == utc("2026-06-11T13:30Z"):
+            live.tick(utc("2026-06-10T19:55:36Z"))
+        live.process_batch({"AAA": row})
+    trade = replay["trades"][0]
+    assert utc(trade["exit_at"]) == utc(exit_at) and trade["exit_reason"] == "session_close"
+    assert trade["exit_at"] == live.broker.closed_trades[0]["exit_at"]
+
+
+@pytest.mark.parametrize(
     "direction,stop,target,fill",
     [
         ("LONG", 99, 102, 98.5),

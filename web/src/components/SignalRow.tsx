@@ -35,7 +35,7 @@ export default function SignalRow({ signal, outcome, expanded, onToggle }: Signa
         <span className={`signal-badge ${directionClass(signal.direction)}`}>
           {signal.direction}
         </span>
-        <ConfidenceMeter confidence={signal.confidence} />
+        <ConfidenceMeter confidence={signal.confidence} direction={signal.direction} />
         <span className="signal-row-outcome">
           {outcome && <span className={`signal-badge ${outcomeClass(outcome)}`}>{outcome}</span>}
         </span>
@@ -45,7 +45,7 @@ export default function SignalRow({ signal, outcome, expanded, onToggle }: Signa
       </button>
       {expanded && (
         <div className="signal-row-detail">
-          <RationalePanel signal={signal} />
+          <RationalePanel signal={signal} outcome={outcome} />
         </div>
       )}
     </div>

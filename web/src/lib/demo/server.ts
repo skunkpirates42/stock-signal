@@ -4,6 +4,7 @@ import { API_BASE, READ_TIMEOUT_MS } from "@/lib/backend";
 import type { Read } from "@/lib/parse";
 import {
   isOpaqueDemoId,
+  MAX_ARTIFACT_BYTES,
   readEnvelope,
   readResearchPage,
   readSavedResultDetail,
@@ -17,6 +18,10 @@ export class DemoNotFound extends Error {
   override name = "DemoNotFound";
 }
 
+export class DemoRequestRefused extends Error {
+  override name = "DemoRequestRefused";
+}
+
 export async function demoGet<T>(path: string, readData: Read<T>): Promise<Envelope<T>> {
   const response = await fetch(`${API_BASE}/api/demo/v1${path}`, {
     cache: "no-store",
@@ -24,6 +29,7 @@ export async function demoGet<T>(path: string, readData: Read<T>): Promise<Envel
     signal: AbortSignal.timeout(READ_TIMEOUT_MS),
   });
   if (response.status === 404) throw new DemoNotFound("Demo record was not found");
+  if (response.status === 400) throw new DemoRequestRefused(`${path} responded 400`);
   if (!response.ok) throw new Error(`${path} responded ${response.status}`);
   return readEnvelope(readData)(await response.json(), path);
 }
@@ -51,8 +57,6 @@ export async function savedResultExists(resultId: string): Promise<boolean> {
     throw error;
   }
 }
-
-const MAX_ARTIFACT_BYTES = 1024 * 1024;
 
 function countMap(value: unknown): Record<string, number> | null {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return null;

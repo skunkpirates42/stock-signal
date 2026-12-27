@@ -15,6 +15,8 @@ from datetime import datetime, timedelta, timezone
 
 import pandas as pd
 
+from data import bounded_client
+
 # 5-min bars per regular session (6.5h). Used to size the lookback window.
 _BARS_PER_SESSION = 78
 
@@ -24,7 +26,7 @@ def _client():
 
     key = os.environ["ALPACA_API_KEY"]
     secret = os.environ["ALPACA_SECRET_KEY"]
-    return StockHistoricalDataClient(key, secret)
+    return bounded_client(StockHistoricalDataClient)(key, secret)
 
 
 def fetch_bars(ticker: str, n: int = 120) -> pd.DataFrame:
@@ -36,7 +38,10 @@ def fetch_bars(ticker: str, n: int = 120) -> pd.DataFrame:
     # Look back enough calendar days to cover n bars including weekends/holidays.
     sessions_needed = n / _BARS_PER_SESSION
     lookback_days = int(sessions_needed * 1.5) + 5
-    start = datetime.now(timezone.utc) - timedelta(days=lookback_days)
+    # Taken before the request: a bar still forming when Alpaca answers may be over by the time
+    # the answer arrives, because the SDK waits and retries when Alpaca is busy.
+    asked_at = datetime.now(timezone.utc)
+    start = asked_at - timedelta(days=lookback_days)
 
     request = StockBarsRequest(
         symbol_or_symbols=ticker,
@@ -59,6 +64,6 @@ def fetch_bars(ticker: str, n: int = 120) -> pd.DataFrame:
     df = df[["timestamp", "open", "high", "low", "close", "volume"]]
     from data.sessions import in_regular_hours, utc
 
-    cutoff = utc(datetime.now(timezone.utc)) - pd.Timedelta(minutes=5)
+    cutoff = utc(asked_at) - pd.Timedelta(minutes=5)
     df = df[(pd.to_datetime(df.timestamp, utc=True) <= cutoff) & df.timestamp.map(in_regular_hours)]
     return df.tail(n).reset_index(drop=True)

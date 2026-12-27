@@ -53,8 +53,15 @@ export function formatWindowDates(start: string, endExclusive: string): string {
   return `${startLabel} – ${MONTH_DAY.format(endDate)}, ${endYear}`;
 }
 
+// Comparisons keep the time text of their windows file, so one instant has several spellings.
+function instantKey(time: string): string {
+  const instant = Date.parse(time);
+  return Number.isNaN(instant) ? time : String(instant);
+}
+
 function windowKey(result: Result): string {
-  return `${result.window.name}|${result.window.start}|${result.window.end_exclusive}`;
+  const { name, start, end_exclusive } = result.window;
+  return `${name}|${instantKey(start)}|${instantKey(end_exclusive)}`;
 }
 
 function sharedValue<T>(values: T[]): T | null {

@@ -4,10 +4,12 @@ temp DB seeded with one closed + one open trade. No server/browser needed.
 
 import json
 import sqlite3
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 import config
 from dashboard.app import create_app
-from db.logger import close_trade, init_db, log_signal, log_trade_open
+from db.logger import _connect, _insert, close_trade, init_db, log_signal, log_trade_open
 from signals import llm_synthesis
 
 
@@ -340,3 +342,65 @@ def test_explain_does_not_persist_a_provider_failure(tmp_path, monkeypatch):
 def test_explain_unknown_signal_is_404(tmp_path):
     client, _, _ = _one_signal_db(tmp_path)
     assert client.post("/api/signals/9999/explain").status_code == 404
+
+
+def test_status_reports_orders_refused_today(tmp_path):
+    db = str(tmp_path / "d.db")
+    client = create_app(db_path=db).test_client()
+    midnight = datetime.now(ZoneInfo("America/New_York")).replace(
+        hour=0, minute=0, second=0, microsecond=0
+    )
+    orders = [
+        # A refused exit is sent again on every tick, so repeats must not flood the answer.
+        ("first", "AAA", "rejected", "403 account restricted", midnight),
+        ("again", "AAA", "rejected", "422 no short available", midnight + timedelta(seconds=5)),
+        ("yesterday", "BBB", "rejected", "403 old", midnight - timedelta(seconds=1)),
+        ("ended", "CCC", "canceled", None, midnight + timedelta(seconds=5)),
+    ]
+    with _connect(db) as conn:
+        for oid, ticker, state, error, at in orders:
+            stamp = at.astimezone(timezone.utc).isoformat()
+            _insert(
+                conn,
+                "orders",
+                dict(
+                    id=oid,
+                    source="live",
+                    backend="alpaca",
+                    account="a",
+                    ticker=ticker,
+                    purpose="entry",
+                    state=state,
+                    requested_qty=10,
+                    last_error=error,
+                    created_at=stamp,
+                    updated_at=stamp,
+                ),
+            )
+        for oid, reason in [("leg", "stop"), ("flatten", "session_close")]:
+            stamp = midnight.astimezone(timezone.utc).isoformat()
+            _insert(
+                conn,
+                "orders",
+                dict(
+                    id=oid,
+                    account="a",
+                    ticker="DDD",
+                    purpose="exit",
+                    state="rejected",
+                    payload_json=json.dumps({"exit_reason": reason}),
+                    updated_at=stamp,
+                ),
+            )
+    status = client.get("/api/status").json
+    assert status["unresolved_orders"] == []
+    exits = [o for o in status["refused_orders"] if o["purpose"] == "exit"]
+    # A refused protective leg must not disappear behind another refused exit.
+    assert {(o["id"], o["exit_reason"]) for o in exits} == {
+        ("leg", "stop"),
+        ("flatten", "session_close"),
+    }
+    [refused] = [o for o in status["refused_orders"] if o["purpose"] == "entry"]
+    assert refused["id"] == "again"
+    assert refused["last_error"] == "422 no short available"
+    assert refused["times"] == 2

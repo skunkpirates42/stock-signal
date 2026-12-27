@@ -5,6 +5,7 @@ papertrader.db predates these columns.
 """
 
 import sqlite3
+import threading
 
 from db.logger import close_trade, init_db, log_signal, log_trade_open, realized_pnl
 
@@ -81,6 +82,40 @@ def test_init_db_is_idempotent(tmp_path):
     init_db(db)
     init_db(db)
     assert "source" in _columns(db, "signals")
+
+
+def test_two_services_can_initialize_the_same_journal_at_once(tmp_path, monkeypatch):
+    path = str(tmp_path / "journal.db")
+    real_connect = sqlite3.connect
+    errors = []
+
+    def second_service():
+        try:
+            init_db(path)
+        except sqlite3.Error as error:
+            errors.append(error)
+
+    other = threading.Thread(target=second_service)
+
+    def connect(*args, **kwargs):
+        conn = real_connect(*args, **kwargs)
+        if threading.current_thread() is not other:
+
+            def overlap(statement):
+                # The first service has read the columns and is about to add one.
+                if statement.startswith("ALTER") and other.ident is None:
+                    other.start()
+                    other.join(timeout=0.5)
+
+            conn.set_trace_callback(overlap)
+        return conn
+
+    monkeypatch.setattr(sqlite3, "connect", connect)
+    init_db(path)
+    other.join(timeout=30)
+
+    assert not other.is_alive() and errors == []
+    assert "source" in _columns(path, "trades")
 
 
 def test_log_signal_defaults_source_to_live(tmp_path):

@@ -3,7 +3,7 @@
 Hand-built closed trades with known outcomes pin the math.
 """
 
-from analytics.metrics import compute_metrics, load_closed_trades
+from analytics.metrics import compute_metrics, equity_curve, format_report, load_closed_trades
 from db.logger import close_trade, init_db, log_trade_open
 
 
@@ -144,3 +144,77 @@ def test_load_closed_trades_filters_by_source(tmp_path):
     assert [t["ticker"] for t in live] == ["AAA"]
     assert [t["ticker"] for t in backtest] == ["BBB"]
     assert len(unfiltered) == 2
+
+
+def _seed_exit(db, ticker, pnl, exit_at, outcome):
+    trade = {
+        "ticker": ticker,
+        "direction": "LONG",
+        "entry": 100,
+        "stop": 98,
+        "target": 104,
+        "shares": 10,
+        "exit_at": exit_at,
+        "pnl": pnl,
+    }
+    trade_id = log_trade_open(trade, db_path=db)
+    if outcome != "OPEN":
+        close_trade(trade_id, {**trade, "outcome": outcome}, db_path=db)
+
+
+def test_same_day_exits_order_by_time_across_timestamp_formats(tmp_path):
+    # The local simulator journals "...T14:00", Alpaca fills are journaled as "... 15:00".
+    db = str(tmp_path / "d.db")
+    init_db(db)
+    _seed_exit(db, "AAA", -100, "2026-03-10T14:00:00+00:00", "LOSS")
+    _seed_exit(db, "BBB", 300, "2026-03-10 15:00:00.250000+00:00", "WIN")
+    _seed_exit(db, "CCC", -100, "2026-03-10T16:00:00+00:00", "LOSS")
+
+    trades = load_closed_trades(db)
+
+    assert [t["ticker"] for t in trades] == ["AAA", "BBB", "CCC"]
+    assert compute_metrics(trades, starting_capital=1_000.0)["max_drawdown"] == 100.0
+
+
+def test_date_window_keeps_open_position_with_partial_exit(tmp_path):
+    # A partial broker exit records exit_at while the position is still open.
+    db = str(tmp_path / "d.db")
+    init_db(db)
+    _seed_exit(db, "AAA", 20, "2026-03-10 15:00:00+00:00", "OPEN")
+    _seed_exit(db, "BBB", 50, "2026-03-10 15:00:00+00:00", "WIN")
+
+    for window in ({"closed_from": "2026-03-11"}, {"closed_to": "2026-03-09"}):
+        m = compute_metrics(load_closed_trades(db, **window))
+        assert (m["n_open"], m["n_closed"]) == (1, 0)
+
+
+def test_old_and_breakeven_trades_count_with_what_they_recorded():
+    # Trades from the first version have neither gross P&L nor costs, and may lack bars held.
+    old = _t("WIN", 40, bars_held=None)
+    loss = {**_t("LOSS", -21, bars_held=6), "gross_pnl": -20.0, "costs": 1.0}
+    breakeven = {**_t("BREAKEVEN", 0, bars_held=0), "gross_pnl": 1.0, "costs": 1.0}
+
+    m = compute_metrics([old, loss, breakeven], starting_capital=1_000.0)
+
+    assert (m["n_wins"], m["n_losses"], m["n_breakeven"]) == (1, 1, 1)
+    assert (m["gross_pnl"], m["costs"], m["total_pnl"]) == (21.0, 2.0, 19.0)
+    assert m["avg_bars_held"] == 3.0  # (6 + 0) / 2; the missing one is not zero
+
+
+def test_first_trades_without_a_loss_have_no_profit_factor():
+    m = compute_metrics([_t("WIN", 100)], starting_capital=10_000.0)
+
+    assert m["profit_factor"] is None  # infinity is not valid JSON for the dashboard
+    report = format_report(m)
+    assert "inf" in report and "(+1.00%)" in report
+
+
+def test_equity_curve_is_dated_by_exit_not_by_journaling(tmp_path):
+    # A replay journals old exits today.
+    db = str(tmp_path / "d.db")
+    init_db(db)
+    _seed_exit(db, "AAA", 30, "2026-03-10T14:00:00+00:00", "WIN")
+
+    point = equity_curve(load_closed_trades(db), starting_capital=1_000.0)[-1]
+
+    assert point == {"label": "2026-03-10T14:00:00", "equity": 1_030.0, "pnl": 30.0}

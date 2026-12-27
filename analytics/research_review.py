@@ -6,6 +6,7 @@ Accounting supplement only: no entry/exit policy or strategy selection changes.
 import argparse
 import hashlib
 import json
+import os
 import sqlite3
 from decimal import Decimal
 from pathlib import Path
@@ -37,6 +38,16 @@ UNCERTAINTY = {
 
 def _sha256(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def _write_whole(path, text):
+    """Leave either the whole file or none, also when the disk is full or the process is killed."""
+    partial = path.with_name(f"{path.name}.{os.getpid()}.partial")
+    try:
+        partial.write_text(text)
+        os.replace(partial, path)
+    finally:
+        partial.unlink(missing_ok=True)
 
 
 def _canonical_dataset_hash(bars):
@@ -289,8 +300,9 @@ def marked_metrics(trades, bars, start, end, capital=100000, cashflows=()):
         index = pd.to_datetime(df.timestamp, utc=True) + pd.Timedelta(minutes=5)
         prices[symbol] = pd.Series(df.close.to_numpy(dtype=float), index=index)
     marks = pd.DataFrame(prices).sort_index().ffill()
-    # Replay windows select bar starts, so the final completed mark can equal end.
-    marks = marks[(marks.index > utc(start)) & (marks.index <= utc(end))]
+    # Replay windows select bar starts, so the close of the final bar can come at or after end.
+    bar_starts = marks.index - pd.Timedelta(minutes=5)
+    marks = marks[(marks.index > utc(start)) & (bar_starts < utc(end))]
     if marks.empty:
         raise ValueError("No valuation observations in window")
     idx = marks.index
@@ -363,6 +375,75 @@ def marked_metrics(trades, bars, start, end, capital=100000, cashflows=()):
     }
 
 
+def _cashflow_ticker(flow):
+    """Return a posting's explicit ticker, or None when its evidence is insufficient."""
+    payload = flow.get("payload_json")
+    if isinstance(payload, str):
+        try:
+            payload = json.loads(payload)
+        except (TypeError, ValueError):
+            return None
+    if not isinstance(payload, dict):
+        payload = {}
+    identities = [
+        value
+        for value in (
+            flow.get("ticker"),
+            flow.get("symbol"),
+            payload.get("ticker"),
+            payload.get("symbol"),
+        )
+        if value not in (None, "")
+    ]
+    if not identities or len({str(value) for value in identities}) != 1:
+        return None
+    return str(identities[0])
+
+
+def _cashflows_by_ticker(cashflows):
+    """Group deduplicated, attributable postings without assigning unknown flows."""
+    by_ticker = {}
+    seen = set()
+    attributable = True
+    for flow in cashflows:
+        logical_key = flow.get("logical_key")
+        if logical_key is not None:
+            if logical_key in seen:
+                continue
+            seen.add(logical_key)
+        if flow.get("unavailable_reason"):
+            attributable = False
+            continue
+        ticker = _cashflow_ticker(flow)
+        if ticker is None:
+            attributable = False
+            continue
+        by_ticker.setdefault(ticker, []).append(flow)
+    return by_ticker, attributable
+
+
+def _marked_net_by_ticker(trades, bars, start, end, capital, cashflows=()):
+    """Ticker contributions using the same marks and cash-flow timeline as total equity."""
+    by_ticker = {}
+    for trade in trades:
+        by_ticker.setdefault(trade["ticker"], []).append(trade)
+    cashflows_by_ticker, attributable = _cashflows_by_ticker(cashflows)
+    if not attributable:
+        return None
+    tickers = set(by_ticker) | set(cashflows_by_ticker)
+    return {
+        ticker: marked_metrics(
+            by_ticker.get(ticker, ()),
+            bars,
+            start,
+            end,
+            capital,
+            cashflows_by_ticker.get(ticker, ()),
+        )["marked_net_pnl"]
+        for ticker in sorted(tickers)
+    }
+
+
 def paired_interval(candidate, baseline, block=5, draws=2000):
     if block != UNCERTAINTY["block_sessions"] or draws != UNCERTAINTY["draws"]:
         raise ValueError("uncertainty settings are registered and immutable")
@@ -411,6 +492,10 @@ def _subgroups(trades):
 
 def _decision(rows, protocol, min_sessions=60):
     limits = protocol.get("risk_limits") or protocol.get("acceptance", {}).get("risk_limits")
+    registration = protocol.get("regime_registration") or {}
+    if not limits and registration.get("risk_limits"):
+        limits = dict(registration["risk_limits"])
+        limits["max_drawdown"] = limits.pop("max_marked_drawdown", None)
     registered = protocol.get("acceptance", {})
     registered_min = registered.get("minimum_sessions", min_sessions)
     if min_sessions != registered_min:
@@ -418,8 +503,11 @@ def _decision(rows, protocol, min_sessions=60):
     windows = {w["name"]: w for w in protocol.get("windows", [])}
     holdout_names = {name for name, w in windows.items() if w.get("role") == "holdout"}
     holdout = [r for r in rows if r["window"] in holdout_names]
-    eligible_sets = [set(r.get("eligible_sessions", [])) for r in holdout]
-    sessions = len(set.intersection(*eligible_sets)) if eligible_sets else 0
+    # Variants of one window share its sessions; separate windows add theirs.
+    by_window = {}
+    for r in holdout:
+        by_window.setdefault(r["window"], []).append(set(r.get("eligible_sessions", [])))
+    sessions = len(set().union(*(set.intersection(*sets) for sets in by_window.values())))
     reasons = []
     required_limits = (
         "max_drawdown",
@@ -478,6 +566,7 @@ def _decision(rows, protocol, min_sessions=60):
     risk_ok = True
     for row in holdout:
         marked = row["marked"]
+        trial = f"{row['window']}/{row['variant']}"
         for key, limit in (
             ("max_marked_drawdown", limits.get("max_drawdown") if limits else None),
             ("max_gross_exposure", limits.get("max_gross_exposure") if limits else None),
@@ -492,10 +581,10 @@ def _decision(rows, protocol, min_sessions=60):
                 else row
             )
             if limit is not None and evidence.get(key) is None:
-                reasons.append(f"{key} risk evidence is missing")
+                reasons.append(f"{trial}: {key} risk evidence is missing")
                 risk_ok = False
             elif limit is not None and evidence.get(key, float("inf")) > limit:
-                reasons.append(f"{key} exceeds registered risk limit")
+                reasons.append(f"{trial}: {key} exceeds registered risk limit")
                 risk_ok = False
     incomplete = any(
         "accounting" in reason
@@ -599,7 +688,17 @@ def review(root, *, min_sessions=60):
         eligible_sessions = inventory.get("eligible", sorted(marked["marked_pnl_by_session"]))
         closed = [t for t in trades if t.get("outcome") in CLOSED]
         concentration = _subgroups(trades)["ticker"]
-        total_abs = sum(abs(float(t.get("pnl") or 0)) for t in closed)
+        marked_by_ticker = _marked_net_by_ticker(
+            trades,
+            bars,
+            row["window"]["start"],
+            row["window"]["end"],
+            manifest["settings"]["STARTING_CAPITAL"],
+            cashflows,
+        )
+        # Summed per ticker, as the shares are: over single trades, wins and losses that cancel
+        # within a ticker would make even a lone ticker look like a small part of the closed P&L.
+        total_abs = sum(abs(row["net_pnl"]) for row in concentration.values())
         coverage = artifact["accounting"]["coverage"]
         coverage_complete = (
             coverage.get("verified", 0)
@@ -634,7 +733,9 @@ def review(root, *, min_sessions=60):
                 },
                 "eligible_sessions": eligible_sessions,
                 "adverse_cost_loss": manifest.get("adverse_cost_loss"),
-                "stale_data_fraction": manifest.get("stale_data_fraction"),
+                "stale_data_fraction": manifest.get(
+                    "stale_data_fraction", row.get("diagnostics", {}).get("stale_data_fraction")
+                ),
                 "accounting_basis": basis,
                 "accounting_claim_allowed": accounting_allowed,
                 "absolute_profitability": {
@@ -669,7 +770,9 @@ def review(root, *, min_sessions=60):
                         default=0,
                     ),
                     "without_best_ticker": marked["marked_net_pnl"]
-                    - max((value["net_pnl"] for value in concentration.values()), default=0),
+                    - max(marked_by_ticker.values(), default=0)
+                    if marked_by_ticker is not None
+                    else None,
                 },
             }
         )
@@ -697,7 +800,6 @@ def review(root, *, min_sessions=60):
         "policy": {"candidate_feed_calendar": expected_policy, "all_trials_retained": True},
         "trials": results,
     }
-    output.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
     memo = [
         f"# Registered review decision: {decision['status']}",
         "",
@@ -712,7 +814,9 @@ def review(root, *, min_sessions=60):
         *[f"- {reason}" for reason in decision["reasons"]],
         "",
     ]
-    (root / "decision-memo.md").write_text("\n".join(memo))
+    # The review file marks the review as finished and blocks a repeat, so it comes last.
+    _write_whole(root / "decision-memo.md", "\n".join(memo))
+    _write_whole(output, json.dumps(report, indent=2, allow_nan=False) + "\n")
     print(f"Saved {output}")
     return report
 

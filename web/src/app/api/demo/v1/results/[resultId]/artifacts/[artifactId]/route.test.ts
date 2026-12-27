@@ -31,6 +31,20 @@ describe("saved artifact proxy", () => {
     );
   });
 
+  it("keeps the UTF-8 charset of text so a browser does not garble it", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async () =>
+          new Response("Δ/session", {
+            headers: { "Content-Type": "text/markdown; charset=utf-8", "Content-Length": "10" },
+          }),
+      ),
+    );
+    const response = await GET(new Request("http://example.test"), context());
+    expect(response.headers.get("content-type")).toBe("text/markdown; charset=utf-8");
+  });
+
   it("rejects malformed opaque IDs before contacting Flask", async () => {
     const upstream = vi.fn();
     vi.stubGlobal("fetch", upstream);

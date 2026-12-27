@@ -18,9 +18,18 @@ export default async function ResearchPage({
 }) {
   const { cursor } = await searchParams;
   if (cursor !== undefined && !isOpaqueDemoId(cursor)) notFound();
-  const { data, warnings } = await getResearchResults(cursor);
+  let page;
+  try {
+    page = await getResearchResults(cursor);
+  } catch (error) {
+    // The index was replaced since this address was opened.
+    if (error instanceof Error && error.name === "DemoNotFound") notFound();
+    throw error;
+  }
+  const { data, warnings } = page;
   const table = buildComparisonTable(data.results);
   const nextCursor = data.next_cursor && isOpaqueDemoId(data.next_cursor) ? data.next_cursor : null;
+  const partial = cursor !== undefined || nextCursor !== null;
 
   return (
     <Page>
@@ -39,17 +48,20 @@ export default async function ResearchPage({
           {warning}
         </p>
       ))}
-      {data.results.length > 0 && <ResearchComparisonTable table={table} />}
+      {data.results.length > 0 && <ResearchComparisonTable table={table} partial={partial} />}
       {data.results.length === 0 && <ScopeNote>No saved results yet.</ScopeNote>}
-      {nextCursor && (
+      {partial && (
         <nav className={researchStyles["research-pagination"]} aria-label="Research catalog pages">
           <p className="note">
-            This table compares the results on this page only. More saved results are on the next
-            page.
+            This table compares the results on this page only. More saved results are on{" "}
+            {nextCursor === null ? "earlier pages" : "the next page"}.
           </p>
-          <Button href={`/research?cursor=${encodeURIComponent(nextCursor)}`}>
-            Next saved results
-          </Button>
+          {cursor !== undefined && <Button href="/research">First saved results</Button>}
+          {nextCursor && (
+            <Button href={`/research?cursor=${encodeURIComponent(nextCursor)}`}>
+              Next saved results
+            </Button>
+          )}
         </nav>
       )}
     </Page>

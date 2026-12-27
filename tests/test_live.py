@@ -3,9 +3,17 @@ filtering, and restart reconstruction from the DB. (Signal/exit/entry math is co
 the engine/executor/tracker tests and the end-to-end backtest.)
 """
 
+import os
+import signal
 import sqlite3
+import subprocess
+import sys
 from collections import deque
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import pandas as pd
+import pytest
 
 import config
 from db.logger import close_trade, init_db, log_signal, log_trade_open
@@ -227,3 +235,192 @@ def test_live_bar_after_rest_seed_produces_a_signal(tmp_path, monkeypatch):
     logged = conn.execute("SELECT COUNT(*) FROM signals WHERE ticker = 'AAA'").fetchone()[0]
     conn.close()
     assert logged == 1
+
+
+@pytest.mark.parametrize("sent", [signal.SIGTERM, signal.SIGHUP])
+def test_terminate_signal_records_an_orderly_shutdown(tmp_path, sent):
+    # start-live.sh stops the engine with SIGTERM; closing its terminal window sends SIGHUP.
+    db = str(tmp_path / "engine.db")
+    engine = """
+import asyncio, os, signal, types
+import run_live
+run_live.configure_logging = lambda name: None
+run_live.using_alpaca = lambda: True
+run_live.market_clock = lambda: types.SimpleNamespace(
+    is_open=True, timestamp=__import__("datetime").datetime.now())
+run_live.LiveTrader.seed = lambda self: None
+class Stream:
+    def __init__(self, *args): pass
+    def run(self):
+        async def idle():
+            print("streaming", flush=True)
+            await asyncio.sleep(60)
+        try:
+            asyncio.run(idle())
+        except KeyboardInterrupt:
+            thread = run_live.worker_under_test.thread
+            thread.join(5)  # the SDK is slow to close; the worker must stop meanwhile
+            print("worker alive:", thread.is_alive(), flush=True)
+Worker = run_live.TradingWorker
+def make_worker(trader):
+    worker = run_live.worker_under_test = Worker(trader)
+    stop = worker.stop
+    def interrupted_stop():  # a second Ctrl-C, or the window closes after it
+        for again in (signal.SIGINT, signal.SIGHUP):
+            os.kill(os.getpid(), again)
+        stop()
+    worker.stop = interrupted_stop
+    return worker
+run_live.TradingWorker = make_worker
+run_live.BarStream = Stream
+run_live.main()
+"""
+    env = {
+        **os.environ,
+        "PYTHONPATH": str(Path(__file__).resolve().parents[1]),
+        "DB_PATH": db,
+        "BROKER": "local",
+    }
+    process = subprocess.Popen(
+        [sys.executable, "-c", engine],
+        env=env,
+        cwd=tmp_path,
+        stdout=subprocess.PIPE,
+        text=True,
+        preexec_fn=lambda: signal.signal(signal.SIGHUP, signal.SIG_DFL),
+    )
+    try:
+        assert any("streaming" in line for line in process.stdout)
+        process.send_signal(sent)
+        output, _ = process.communicate(timeout=20)
+        assert "worker alive: False" in output
+    finally:
+        process.kill()
+    with sqlite3.connect(db) as conn:
+        assert conn.execute("SELECT status FROM runtime_status").fetchall() == [("stopped",)]
+
+
+def test_engine_started_with_nohup_survives_its_terminal():
+    import run_live
+
+    before = {s: signal.getsignal(s) for s in (signal.SIGHUP, signal.SIGTERM)}
+    try:
+        signal.signal(signal.SIGHUP, signal.SIG_IGN)
+        run_live._handle_termination(run_live._stop_on_terminate)
+        assert signal.getsignal(signal.SIGHUP) is signal.SIG_IGN
+    finally:
+        for number, handler in before.items():
+            signal.signal(number, handler)
+
+
+def _rest_bars(monkeypatch, *bars):
+    """REST history of five-minute bars, given as (minutes after RTH, open, high, low)."""
+    import live.trader as trader_module
+
+    rows = [
+        {
+            "timestamp": RTH + timedelta(minutes=minute),
+            "open": open_,
+            "high": high,
+            "low": low,
+            "close": open_,
+            "volume": 1000,
+        }
+        for minute, open_, high, low in bars
+    ]
+    monkeypatch.setattr(trader_module, "get_bars", lambda symbol, limit: pd.DataFrame(rows))
+    return rows
+
+
+def _engine_with_open_long(tmp_path):
+    """A long at 100 (stop 98, target 104) whose entry bar, RTH, was the last one observed."""
+    db = str(tmp_path / "recovery.db")
+    trader = LiveTrader(["AAA"], db_path=db)
+    trader.pending["AAA"] = {
+        "ticker": "AAA",
+        "direction": "LONG",
+        "entry": 100.0,
+        "stop": 98.0,
+        "target": 104.0,
+        "signal_id": 1,
+        "decision_at": RTH.isoformat(),
+    }
+    trader.process_batch(
+        {"AAA": {"timestamp": RTH, "open": 100, "high": 101, "low": 99, "close": 100, "volume": 1}}
+    )
+    return db
+
+
+def _journaled_exit(db):
+    conn = sqlite3.connect(db)
+    row = conn.execute("SELECT outcome, exit_reason, exit_price, exit_at FROM trades").fetchone()
+    conn.close()
+    return row
+
+
+@pytest.mark.parametrize(
+    "bar,outcome,reason,price",
+    [
+        ((10, 100, 101, 97), "LOSS", "recovered_stop", 98),
+        ((10, 96, 97, 95), "LOSS", "recovered_stop", 96),
+        ((10, 101, 105, 100), "WIN", "recovered_target", 104),
+    ],
+)
+def test_restart_closes_at_the_first_level_touched_while_down(
+    tmp_path, monkeypatch, bar, outcome, reason, price
+):
+    db = _engine_with_open_long(tmp_path)
+    _rest_bars(monkeypatch, (0, 100, 101, 99), (5, 100, 101, 99), bar, (15, 100, 110, 90))
+
+    trader = LiveTrader(["AAA"], db_path=db)
+    trader.seed()
+
+    assert not trader.broker.has_open("AAA")
+    exit_at = (RTH + timedelta(minutes=15)).isoformat()
+    assert _journaled_exit(db) == (outcome, reason, price, exit_at)
+
+
+def test_restart_ignores_bars_that_were_already_observed(tmp_path, monkeypatch):
+    db = _engine_with_open_long(tmp_path)
+    _rest_bars(monkeypatch, (-5, 100, 110, 90), (0, 100, 110, 90), (5, 100, 101, 99))
+
+    trader = LiveTrader(["AAA"], db_path=db)
+    trader.seed()
+
+    assert trader.broker.has_open("AAA")
+    assert trader.broker.open_positions["AAA"]["observed_bars"] == 2
+
+
+def test_first_live_bar_after_a_restart_fills_the_hole_behind_it(tmp_path, monkeypatch):
+    db = _engine_with_open_long(tmp_path)
+    rows = _rest_bars(monkeypatch, (0, 100, 101, 99))
+    trader = LiveTrader(["AAA"], db_path=db)
+    trader.seed()
+
+    rows = _rest_bars(monkeypatch, (0, 100, 101, 99), (5, 100, 101, 97), (10, 100, 101, 99))
+    trader.process_batch({"AAA": {**rows[-1], "timestamp": RTH + timedelta(minutes=15)}})
+
+    held = [bar["timestamp"] for bar in trader.windows["AAA"]]
+    assert held == [RTH + timedelta(minutes=m) for m in (0, 5, 10, 15)]
+    assert _journaled_exit(db)[1:3] == ("recovered_stop", 98)
+
+
+def test_failed_hole_fetch_is_retried_on_the_next_bar(tmp_path, monkeypatch):
+    import live.trader as trader_module
+
+    _rest_bars(monkeypatch, (0, 100, 101, 99))
+    trader = LiveTrader(["AAA"], db_path=str(tmp_path / "retry.db"))
+    trader.seed()
+
+    def unavailable(symbol, limit):
+        raise ConnectionError("REST unavailable")
+
+    monkeypatch.setattr(trader_module, "get_bars", unavailable)
+    bar = {"open": 100, "high": 101, "low": 99, "close": 100, "volume": 1}
+    trader.process_batch({"AAA": {**bar, "timestamp": RTH + timedelta(minutes=10)}})
+    assert len(trader.windows["AAA"]) == 2
+
+    _rest_bars(monkeypatch, (0, 100, 101, 99), (5, 100, 101, 99))
+    trader.process_batch({"AAA": {**bar, "timestamp": RTH + timedelta(minutes=15)}})
+    held = [bar["timestamp"] for bar in trader.windows["AAA"]]
+    assert held == [RTH + timedelta(minutes=m) for m in (0, 5, 10, 15)]

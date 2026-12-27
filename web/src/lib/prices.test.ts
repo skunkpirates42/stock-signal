@@ -40,6 +40,11 @@ describe("display marks", () => {
     expect(priceIsStale(mark, new Date("2026-10-28T15:01:01Z"))).toBe(true);
     expect(priceIsStale({ ...mark, timestamp: "invalid" }, new Date())).toBe(true);
   });
+  it("accepts a trade stamped slightly ahead of a slow computer clock", () => {
+    const mark = { price: 100, timestamp: "2026-10-28T15:00:00Z" };
+    expect(priceIsStale(mark, new Date("2026-10-28T14:59:55Z"))).toBe(false);
+    expect(priceIsStale(mark, new Date("2026-10-28T14:59:54Z"))).toBe(true);
+  });
 });
 
 describe("readPositionPrices", () => {

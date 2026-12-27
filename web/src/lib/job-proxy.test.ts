@@ -36,7 +36,9 @@ describe("local run mutation proxy", () => {
       },
       body: JSON.stringify(requestBody),
     });
-    expect((await submitJob(rebound)).status).toBe(403);
+    const refused = await submitJob(rebound);
+    expect(refused.status).toBe(403);
+    expect((await refused.json()).error.code).toBe("forbidden_origin");
     expect(fetchMock).not.toHaveBeenCalled();
   });
 

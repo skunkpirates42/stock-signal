@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import JobDetail from "./JobDetail";
@@ -19,6 +19,8 @@ const unavailable = (detail: string) => ({
 const RUN_ID = "123e4567-e89b-12d3-a456-426614174000";
 
 vi.mock("./JobActions", () => ({ default: () => null }));
+
+afterEach(() => vi.useRealTimers());
 
 function renderDetail(jobDetail: Detail, warnings: string[] = []) {
   return renderToStaticMarkup(createElement(JobDetail, { detail: jobDetail, warnings }));
@@ -156,5 +158,39 @@ describe("historical job detail", () => {
     expect(text).toContain("The recorded source is unknown.");
     expect(text).toContain("Paper-only replay.");
     expect(text).not.toContain("/artifacts/");
+  });
+
+  it.each(["running", "cancel_requested"] as const)(
+    "says that a %s run waits for a worker once its heartbeat outlives the lease",
+    (state) => {
+      const active = detail(state);
+      active.status.heartbeat_at = available("2026-09-24T12:00:00.250000+00:00");
+      vi.useFakeTimers();
+
+      vi.setSystemTime("2026-09-24T12:00:30Z");
+      expect(renderDetail(active)).not.toContain("may have stopped");
+
+      vi.setSystemTime("2026-09-24T12:00:31Z");
+      const text = renderDetail(active);
+      expect(text).toContain("may have stopped");
+      expect(text).not.toContain("The worker is stopping");
+    },
+  );
+
+  it("does not doubt the worker of a run that has ended", () => {
+    const ended = detail("completed");
+    ended.status.heartbeat_at = available("2026-09-24T12:00:00+00:00");
+    expect(renderDetail(ended)).not.toContain("may have stopped");
+  });
+
+  it("links an artifact at the size limit but not one the proxy refuses", () => {
+    const finished = detail("completed");
+    finished.artifacts[0].byte_size = 1024 * 1024;
+    expect(renderDetail(finished)).toContain("/artifacts/artifact-id");
+
+    finished.artifacts[0].byte_size += 1;
+    const text = renderDetail(finished);
+    expect(text).not.toContain("/artifacts/artifact-id");
+    expect(text).toContain("Too large to open here");
   });
 });

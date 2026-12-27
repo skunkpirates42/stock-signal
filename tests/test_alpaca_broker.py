@@ -5,6 +5,8 @@ from datetime import datetime, timezone
 from types import SimpleNamespace as NS
 
 import pytest
+from alpaca.common.exceptions import APIError
+from requests import HTTPError, Response
 
 from db.logger import _connect, _insert
 from trades.alpaca_broker import AlpacaBroker
@@ -28,6 +30,8 @@ class FakeClient:
     def submit_order(self, order_data):
         if self.fail == "before":
             raise TimeoutError("request uncertain")
+        if isinstance(self.fail, Exception):
+            raise self.fail
         key = order_data.client_order_id
         self.submitted.append(key)
         assert key not in self.orders
@@ -73,6 +77,13 @@ class LegacyBroker(AlpacaBroker):
     def _intent(self, ticker, purpose, qty, payload, signal_id=None, trade_id=None):
         payload = {k: v for k, v in payload.items() if k != "execution_policy"}
         return super()._intent(ticker, purpose, qty, payload, signal_id, trade_id)
+
+
+def api_error(status, message=""):
+    """The SDK's own error for an HTTP response, as raised by its REST client."""
+    response = Response()
+    response.status_code = status
+    return APIError(message, HTTPError(response=response))
 
 
 def broker(tmp_path, client=None):
@@ -388,3 +399,103 @@ def test_open_event_fires_only_for_the_first_entry_fill(tmp_path):
     b.reconcile()
     assert b.open_positions["NVDA"]["shares"] == 100
     assert [kind for kind, _ in b.events] == ["open"]
+
+
+@pytest.mark.parametrize("status", [400, 401, 403, 404, 422, 429])
+def test_refused_entry_is_rejected_and_does_not_block_other_tickers(tmp_path, status):
+    c = FakeClient()
+    b = broker(tmp_path, c)
+    c.fail = api_error(status, "take_profit.limit_price must be > base_price")
+    assert b.open_position(LONG, 0) is None
+    c.fail = None
+    b = broker(tmp_path, c)
+    assert b.reconcile()
+    assert not b.has_open("NVDA")
+    order = b._orders()[0]
+    assert order["state"] == "rejected" and "limit_price" in order["last_error"]
+    assert c.submitted == []  # a refused order is never sent again on its own
+    assert b.open_position({**LONG, "ticker": "MSFT"}, 1)["shares"] == 100
+
+
+@pytest.mark.parametrize(
+    "status,message",
+    [(408, ""), (500, ""), (504, ""), (422, "client_order_id must be unique")],
+)
+def test_submission_without_a_definite_answer_stays_unresolved(tmp_path, status, message):
+    c = FakeClient()
+    b = broker(tmp_path, c)
+    c.fail = api_error(status, message)  # gateways often answer with an empty body
+    b.open_position(LONG, 0)
+    c.fail = None
+    assert b._orders()[0]["state"] == "unresolved" and b.has_open("NVDA")
+    # The rest of the same bar batch runs before the next reconciliation.
+    assert b.open_position({**LONG, "ticker": "MSFT"}, 0) is None
+    assert c.submitted == []
+
+
+def test_fill_times_sort_with_local_and_replay_trades(tmp_path):
+    c = FakeClient()
+    b = broker(tmp_path, c)
+    b.open_position(LONG, 0)
+    b.close_position("NVDA", 104, "WIN", 2)
+    with _connect(b.db_path) as conn:
+        trade = conn.execute("SELECT entry_at, exit_at FROM trades").fetchone()
+        # The journal orders these as text; other backends write ISO 8601 UTC.
+        day = trade["exit_at"][:10]
+        earlier, later = f"{day}T00:00:00+00:00", f"{day}T23:59:59.999999+00:00"
+        assert earlier <= trade["entry_at"] <= trade["exit_at"] <= later
+
+
+def lost_entry(tmp_path, monkeypatch):
+    """A submission that got no answer, on a broker whose clock the test sets."""
+    clock = {"minute": 0}
+    monkeypatch.setattr(
+        "trades.alpaca_broker.now", lambda: f"2026-03-10T15:{clock['minute']:02d}:00+00:00"
+    )
+    c = FakeClient()
+    b = broker(tmp_path, c)
+    c.fail = "before"
+    b.open_position(LONG, 0)
+    c.fail = None
+
+    def answer_lookups_with(status):
+        def lookup(key):
+            raise api_error(status, "order not found")
+
+        c.get_order_by_client_id = lookup
+
+    def reconcile_at(minute):
+        clock["minute"] = minute
+        return broker(tmp_path, c).reconcile()
+
+    return c, b, answer_lookups_with, reconcile_at
+
+
+def test_order_alpaca_does_not_know_for_five_minutes_is_rejected_and_never_resent(
+    tmp_path, monkeypatch
+):
+    c, b, answer_lookups_with, reconcile_at = lost_entry(tmp_path, monkeypatch)
+    answer_lookups_with(404)
+    assert not reconcile_at(1)
+    assert not reconcile_at(5)
+    assert b.has_open("NVDA")
+
+    reconcile_at(6)
+    assert reconcile_at(7)
+    order = b._orders()[0]
+    assert order["state"] == "rejected" and "did not know" in order["last_error"]
+    assert not b.has_open("NVDA")
+    assert c.submitted == []
+
+
+def test_five_minutes_count_only_uninterrupted_not_found_answers(tmp_path, monkeypatch):
+    _, b, answer_lookups_with, reconcile_at = lost_entry(tmp_path, monkeypatch)
+    answer_lookups_with(404)
+    reconcile_at(1)
+    answer_lookups_with(500)
+    reconcile_at(4)
+    answer_lookups_with(404)
+    reconcile_at(7)
+    assert b._orders()[0]["state"] == "unresolved"
+    reconcile_at(12)
+    assert b._orders()[0]["state"] == "rejected"

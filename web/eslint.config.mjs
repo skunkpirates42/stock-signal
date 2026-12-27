@@ -48,6 +48,19 @@ const eslintConfig = defineConfig([
     ignores: ["**/*.test.ts"],
     rules: { "no-restricted-syntax": ["error", ...unparsedResponseBody] },
   },
+  {
+    files: ["src/**/*.{ts,tsx}"],
+    rules: {
+      "no-restricted-imports": [
+        "error",
+        {
+          name: "next/font/google",
+          message:
+            "It downloads fonts during every build, which then fails without the network. Add the files to src/styles/fonts/ and use next/font/local.",
+        },
+      ],
+    },
+  },
   // Override default ignores of eslint-config-next.
   globalIgnores([
     // Default ignores of eslint-config-next:

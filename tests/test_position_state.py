@@ -1,6 +1,9 @@
 """Offline read-model fixtures; dashboard GETs never invoke execution."""
 
 import json
+import sqlite3
+import threading
+import time
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -224,3 +227,124 @@ def test_observation_write_failure_preserves_execution_result(tmp_path, monkeypa
     client.orders[parent + "-limit"].status = "canceled"
     assert broker.reconcile() is True
     assert not broker.has_open("NVDA")
+
+
+@pytest.mark.parametrize("state", ["suspended", "done_for_day"])
+def test_order_that_still_blocks_the_engine_stays_visible(journal, state):
+    with _connect(journal) as conn:
+        conn.execute("DELETE FROM trades")
+        conn.execute("DELETE FROM orders WHERE purpose='exit'")
+        conn.execute(
+            "UPDATE orders SET trade_id=NULL,state=?,filled_qty=0 WHERE id='parent'", (state,)
+        )
+    assert [o["state"] for o in position_state(journal)["pending_entries"]] == [state]
+    status = create_app(journal).test_client().get("/api/status").json
+    assert [o["state"] for o in status["unresolved_orders"]] == [state]
+
+
+def test_observation_written_while_the_read_waits_is_fresh(journal):
+    writer = sqlite3.connect(journal, isolation_level=None)
+    writer.execute("BEGIN EXCLUSIVE")
+    results = []
+    reader = threading.Thread(target=lambda: results.append(position_state(journal)))
+    reader.start()
+    time.sleep(0.3)
+    stamp = now()
+    writer.execute("UPDATE broker_observations SET observed_at=?", (stamp,))
+    writer.execute("UPDATE orders SET updated_at=?", (stamp,))
+    writer.execute("COMMIT")
+    writer.close()
+    reader.join(timeout=30)
+    assert results[0]["accounts"][0]["status"] == "observed"
+    assert results[0]["positions"][0]["execution"]["protection"] == "confirmed"
+
+
+def test_other_scopes_do_not_push_out_an_accounts_closed_trades_and_fills(journal):
+    with _connect(journal) as conn:
+        conn.execute(
+            "UPDATE trades SET outcome='LOSS',remaining_shares=0,exit_at='2026-01-01T15:00:00+00:00'"
+        )
+        conn.execute("UPDATE orders SET state='filled',filled_qty=10,fill_price=94 WHERE id='stop'")
+        for i in range(50):
+            for source, backend, account in [("backtest", "local", "x"), ("live", "alpaca", "b")]:
+                _insert(
+                    conn,
+                    "trades",
+                    dict(
+                        ticker="QQQ",
+                        outcome="WIN",
+                        source=source,
+                        backend=backend,
+                        account=account,
+                        exit_at="2026-01-02T15:00:00+00:00",
+                    ),
+                )
+            _insert(
+                conn,
+                "orders",
+                dict(
+                    id=f"b{i}",
+                    source="live",
+                    backend="alpaca",
+                    account="b",
+                    ticker="QQQ",
+                    purpose="exit",
+                    state="filled",
+                    filled_qty=1,
+                    payload_json="{}",
+                    updated_at="2099-01-01T00:00:00+00:00",
+                ),
+            )
+    data = position_state(journal)
+    assert [t["ticker"] for t in data["closed_trades"] if t["account"] == "a"] == ["SPY"]
+    assert [f["id"] for f in data["exit_fills"] if f["account"] == "a"] == ["stop"]
+
+
+def test_closed_trades_keep_the_latest_exits_not_the_latest_entries(journal):
+    with _connect(journal) as conn:
+        conn.execute(
+            "UPDATE trades SET outcome='LOSS',remaining_shares=0,exit_at='2026-03-10 14:00:00+00:00'"
+        )
+        for _ in range(50):
+            _insert(
+                conn,
+                "trades",
+                dict(
+                    ticker="QQQ",
+                    outcome="WIN",
+                    source="live",
+                    backend="alpaca",
+                    account="a",
+                    exit_at="2026-03-10T13:00:00+00:00",
+                ),
+            )
+    closed = position_state(journal)["closed_trades"]
+    assert len(closed) == 50
+    assert closed[0]["ticker"] == "SPY"
+
+
+def test_a_new_replay_of_older_dates_stays_in_closed_trades(journal):
+    with _connect(journal) as conn:
+        for ticker, count, day in [("QQQ", 50, "2026-06-10"), ("AAPL", 1, "2026-03-10")]:
+            for _ in range(count):
+                _insert(
+                    conn,
+                    "trades",
+                    dict(
+                        ticker=ticker,
+                        outcome="WIN",
+                        source="backtest",
+                        backend="local",
+                        account="x",
+                        exit_at=day + "T15:00:00+00:00",
+                    ),
+                )
+    assert "AAPL" in [t["ticker"] for t in position_state(journal)["closed_trades"]]
+
+
+def test_mapped_legacy_position_counts_its_original_shares(journal):
+    with _connect(journal) as conn:
+        conn.execute("UPDATE trades SET remaining_shares=NULL")
+    account = position_state(journal)["accounts"][0]
+    assert account["journal_positions"] == {"SPY": 10}
+    assert account["mismatch"] is False

@@ -18,6 +18,7 @@ const order = (id, state = "new") => ({
 const leg = (id) => ({ ...order(id), coverage: true, current: true, quantity: 10 });
 const trade = (id, backend = "alpaca", source = "live") => ({
   id,
+  signal_id: null,
   ticker: "SPY",
   direction: "LONG",
   entry: 100,
@@ -30,6 +31,9 @@ const trade = (id, backend = "alpaca", source = "live") => ({
   outcome: "OPEN",
   pnl: null,
   exit_price: null,
+  entry_bar: null,
+  exit_bar: null,
+  bars_held: null,
   closed_at: null,
   source,
   backend,
@@ -44,6 +48,7 @@ const scope = (account) => ({
   mismatch: false,
   observed_at: stamp(),
   reconciled_at: stamp(),
+  attempted_at: stamp(),
   heartbeat_at: stamp(),
   observation_status: "ok",
   worker_status: "running",
@@ -77,6 +82,9 @@ const fixture = () => ({
       stop: 95,
       target: 110,
       execution: {
+        entry: order("pending", "new"),
+        protection: "awaiting activation",
+        pending_exit: null,
         legs: {
           stop: { ...leg("held-stop"), state: "held" },
           target: { ...leg("rejected-target"), state: "rejected" },
@@ -123,7 +131,11 @@ const fixture = () => ({
         return req.respond({
           status: 200,
           contentType: "application/json",
-          body: JSON.stringify({ prices: { SPY: { price: 101, timestamp: stamp() } } }),
+          body: JSON.stringify({
+            feed: "iex",
+            checked_at: stamp(),
+            prices: { SPY: { price: 101, timestamp: stamp() } },
+          }),
         });
       if (url.pathname.startsWith("/api/") || req.method() === "POST")
         return req.respond({ status: 503, body: "fixture unavailable" });
@@ -144,6 +156,9 @@ const fixture = () => ({
         throw error;
       }
     };
+    const accountStatus = '[aria-label="Paper account status"] summary';
+    await page.waitForSelector(accountStatus);
+    await page.click(accountStatus); // orders and protection sit in this disclosure
     await contains("Protection confirmed at last observation");
     const body = await page.$eval("body", (e) => e.innerText);
     for (const label of [
@@ -215,7 +230,7 @@ const fixture = () => ({
     assert(requests >= 4);
     await page.setViewport({ width: 390, height: 844 });
     assert(
-      await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
+      await page.evaluate(() => document.body.scrollWidth <= window.innerWidth),
       "mobile horizontal overflow",
     );
     console.log(

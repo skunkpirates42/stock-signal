@@ -68,6 +68,21 @@ describe("job reads", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it("reports a cursor of a replaced job database as unknown, but no other refused read", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        Response.json(
+          { error: { code: "invalid_request", message: "cursor is not a run in this scope" } },
+          { status: 400 },
+        ),
+      ),
+    );
+
+    await expect(getJobs(RUN_ID)).rejects.toMatchObject({ name: "DemoNotFound" });
+    await expect(getJobs()).rejects.not.toMatchObject({ name: "DemoNotFound" });
+  });
+
   it("rejects upstream redirects instead of treating them as job data", async () => {
     vi.stubGlobal(
       "fetch",

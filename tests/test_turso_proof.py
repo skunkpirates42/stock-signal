@@ -2,7 +2,7 @@
 
 import pytest
 
-from experiments.turso import store
+from experiments.turso import probe, store
 from experiments.turso.probe import exercise, expire, local_factory, require_empty, uid
 
 
@@ -128,3 +128,63 @@ def test_invalid_lease_duration(tmp_path, seconds):
     with pytest.raises(ValueError):
         jobs.claim(seconds)
     assert not (tmp_path / "unused.db").exists()
+
+
+A, B = "libsql://proof-a.turso.io", "libsql://proof-b.turso.io"
+
+
+@pytest.fixture
+def remote(monkeypatch):
+    """Run the probe's remote mode; each connection is recorded and fails like a driver."""
+    connections = []
+
+    def connect(self):
+        connections.append(self.url)
+        raise RuntimeError(f"cannot reach {self.url} with {self.token}")
+
+    monkeypatch.setattr(probe.RemoteConnection, "__call__", connect)
+
+    def run(url_a, url_b, token="secret-token"):
+        for side, url in (("A", url_a), ("B", url_b)):
+            monkeypatch.setenv(f"TURSO_PROOF_{side}_URL", url)
+            monkeypatch.setenv(f"TURSO_PROOF_{side}_TOKEN", token)
+        monkeypatch.setattr("sys.argv", ["probe", "--remote"])
+        return probe.main(), connections
+
+    return run
+
+
+@pytest.mark.parametrize(
+    "url_a, url_b, token, code",
+    [
+        (A, B, "", 2),
+        (A, A + "/", "secret-token", 1),
+        (A, "libsql://proof-b.example.com", "secret-token", 1),
+        (A, "http://proof-b.turso.io", "secret-token", 1),
+    ],
+)
+def test_remote_probe_contacts_nothing_with_wrong_settings(remote, url_a, url_b, token, code):
+    assert remote(url_a, url_b, token) == (code, [])
+
+
+def test_remote_probe_failure_shows_neither_token_nor_url(remote, capsys):
+    assert remote(A, B) == (1, [A])
+    printed = "".join(capsys.readouterr())
+    assert "RuntimeError" in printed
+    assert "secret-token" not in printed and "turso.io" not in printed
+
+
+@pytest.mark.parametrize("in_use", [A, B])
+def test_remote_probe_leaves_a_database_in_use_alone(tmp_path, remote, monkeypatch, in_use):
+    databases = {A: local_factory(tmp_path / "a.db"), B: local_factory(tmp_path / "b.db")}
+    with store.transaction(databases[in_use]) as conn:
+        conn.execute("CREATE TABLE valuable_data(id INTEGER)")
+    monkeypatch.setattr(probe.RemoteConnection, "__call__", lambda self: databases[self.url]())
+
+    assert remote(A, B)[0] == 1
+
+    tables = {}
+    for url, connect in databases.items():
+        with store.transaction(connect) as conn:
+            tables[url] = conn.execute("SELECT name FROM sqlite_master").fetchall()
+    assert tables == {A: [], B: [], in_use: [("valuable_data",)]}
