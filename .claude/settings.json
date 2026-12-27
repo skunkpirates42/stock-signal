@@ -33,9 +33,6 @@
       "Bash(git symbolic-ref *)",
       "Bash(git add *)",
       "Bash(git commit -q -m ' *)"
-    ],
-    "ask": [
-      "Bash(sh hunt/ask-probe.sh)"
     ]
   },
   "hooks": {
@@ -47,17 +44,6 @@
             "type": "command",
             "command": "sh \"$CLAUDE_PROJECT_DIR/scripts/lint-edited-web-files.sh\"",
             "timeout": 120
-          }
-        ]
-      }
-    ],
-    "PermissionRequest": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "python3 \"$CLAUDE_PROJECT_DIR/hunt/refuse.py\"",
-            "timeout": 10
           }
         ]
       }

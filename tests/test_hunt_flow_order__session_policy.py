@@ -97,3 +97,63 @@ def test_paper_position_whose_session_close_was_missed_exits_when_the_market_ope
     with _connect(broker.db_path) as conn:
         order = conn.execute("SELECT payload_json FROM orders WHERE purpose='exit'").fetchall()
     assert "session_close" in {json.loads(row[0])["exit_reason"] for row in order}
+
+
+@pytest.mark.parametrize("close", ["2026-06-10T20:00Z", "2026-11-27T18:00Z"])
+@pytest.mark.parametrize("failure", ["before", "after"])
+def test_paper_flatten_allows_reconciliation_before_the_bell(tmp_path, monkeypatch, close, failure):
+    from tests.test_alpaca_broker import api_error
+
+    monkeypatch.setattr(config, "SESSION_POLICY", "flatten")
+    bell = utc(close)
+    cutoff = bell - pd.Timedelta(minutes=10)
+    clock = cutoff - pd.Timedelta(seconds=5)
+    monkeypatch.setattr("trades.alpaca_broker.now", lambda: clock.isoformat())
+    client = BracketClient()
+    broker = AlpacaBroker(client=client, db_path=str(tmp_path / "paper.db"))
+    broker.open_position(LONG, 0)
+    trader = LiveTrader(["NVDA"], broker.db_path, broker=broker)
+    trader.tick(clock)
+    assert not client.cancels
+
+    clock = cutoff
+    trader.tick(clock)
+    assert len(client.cancels) == 2
+    client.fail = failure
+    clock += pd.Timedelta(seconds=5)
+    trader.tick(clock)
+    client.fail = None
+    lost = client.requests[-1].client_order_id
+    assert len(client.requests) == 2
+
+    def lookup(key):
+        if key not in client.orders:
+            raise api_error(404, "order not found")
+        return client.orders[key]
+
+    client.get_order_by_client_id = lookup
+    for seconds in (10, 305):
+        clock = cutoff + pd.Timedelta(seconds=seconds)
+        trader.tick(clock)
+        assert len(client.requests) == 2
+    if failure == "before":
+        assert client.positions["NVDA"] == 100
+    clock = cutoff + pd.Timedelta(seconds=310)
+    trader.tick(clock)
+    assert clock < bell
+    assert len(client.requests) == (3 if failure == "before" else 2)
+    if failure == "before":
+        assert client.requests[-1].client_order_id != lost
+    assert not broker.open_positions
+    assert client.positions["NVDA"] == 0
+
+
+def test_local_flatten_still_waits_for_final_five_minutes(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "SESSION_POLICY", "flatten")
+    db = str(tmp_path / "local.db")
+    enter(db, "2026-06-10T19:40:00+00:00")
+    trader = LiveTrader(["AAA"], db)
+    trader.tick("2026-06-10T19:50Z")
+    assert not trader.broker.open_positions["AAA"]["pending_exit"]
+    trader.tick("2026-06-10T19:55Z")
+    assert trader.broker.open_positions["AAA"]["pending_exit"]["reason"] == "session_close"

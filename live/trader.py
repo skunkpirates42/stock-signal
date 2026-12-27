@@ -42,6 +42,7 @@ from trades.tracker import check_exit
 logger = logging.getLogger(__name__)
 
 BARS_PER_SESSION = 78
+FLATTEN_ENTRY_CUTOFF = pd.Timedelta(minutes=10)
 
 # An entry is executable only this long after the bar that decided it.
 MAX_ENTRY_DELAY = pd.Timedelta(minutes=5)
@@ -547,7 +548,7 @@ class LiveTrader:
                 self._finish(s, b)
         self._drain_ready(at=ts)
         if self.is_alpaca:
-            if config.SESSION_POLICY == "flatten" and flatten_due(ts):
+            if self._flatten_due(ts):
                 self.broker.request_session_flatten()
             self.broker.reconcile()
             for s, pos in list(self.broker.open_positions.items()):
@@ -594,8 +595,15 @@ class LiveTrader:
             db_path=self.db_path,
         )
 
-    @staticmethod
-    def _session_exit_due(position, at):
+    def _flatten_due(self, at):
+        if config.SESSION_POLICY != "flatten" or not in_regular_hours(at):
+            return False
+        if self.is_alpaca:
+            # Start at the entry cutoff to leave time for a lost exit to reconcile.
+            return utc(at) >= session_bounds(at)[1] - FLATTEN_ENTRY_CUTOFF
+        return flatten_due(at)
+
+    def _session_exit_due(self, position, at):
         """True shortly before the close, and all day for a position of an earlier session.
 
         That session closed without an exit: usually the engine was stopped, or the policy
@@ -604,7 +612,7 @@ class LiveTrader:
         if config.SESSION_POLICY != "flatten" or not in_regular_hours(at):
             return False
         entered = position.get("entry_at") or position.get("created_at")
-        return flatten_due(at) or bool(entered and utc(entered) < session_bounds(at)[0])
+        return self._flatten_due(at) or bool(entered and utc(entered) < session_bounds(at)[0])
 
     @staticmethod
     def _held_past_its_close(position, at):
@@ -883,9 +891,10 @@ class LiveTrader:
                 reason = "exited_this_bar"
             elif self.broker.blocked:
                 reason = "execution_unresolved"
-            elif config.SESSION_POLICY == "flatten" and decision_at >= session_bounds(ts)[
-                1
-            ] - pd.Timedelta(minutes=10):
+            elif (
+                config.SESSION_POLICY == "flatten"
+                and decision_at >= session_bounds(ts)[1] - FLATTEN_ENTRY_CUTOFF
+            ):
                 reason = "session_closing"
             if not reason and self._decision_expired(decision_at):
                 reason = "stale_decision"

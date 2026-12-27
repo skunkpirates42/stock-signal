@@ -143,11 +143,12 @@ def test_whole_watchlist_is_flat_before_the_close_within_the_request_limit(tmp_p
     for ticker in config.WATCHLIST:
         b.open_position({**LONG, "ticker": ticker}, 0)
     trader = LiveTrader(config.WATCHLIST, b.db_path, broker=b)
-    start = datetime(2026, 10, 28, 19, 53, tzinfo=timezone.utc)
-    for c.now in range(0, 7 * 60, 5):
+    start = datetime(2026, 10, 28, 19, 48, tzinfo=timezone.utc)
+    for c.now in range(0, 12 * 60, 5):
         trader.tick(start + timedelta(seconds=c.now))
         if c.now < 120:
-            assert b.blocked is None  # entries stay possible with every position protected
+            assert b.blocked is None
+            assert not c.cancels
     assert not b.open_positions and not any(c.positions.values())
 
 

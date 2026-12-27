@@ -2,15 +2,24 @@
 
 202 bugs fixed across 95 merged card branches, and the seven decisions answered on 2026-12-25 are implemented. The owner stopped the hunt on 2026-12-26. It was still finding bugs, fewer per round than at the start. Nothing was run against a real Alpaca account.
 
-## Test result
+## PR #164 closeout · 2026-12-27
 
-`sh hunt/setup.sh` and `sh hunt/test.sh` both passed on `bug-hunt`: 990 backend tests, 640 and 11 web tests, static checks, web build and ownership check. Browser tests were not part of this run; they run in CI on the pull request.
+The follow-up review addressed ten findings across five commits through `92ddfd7`.
 
-## Before merging
+- Paper execution keeps bracket protection during uncertain parent cancellation, allocates overfills using incremental fill prices and checks entry age immediately before submission.
+- The local simulator retains a deferred exit across restart while waiting for earlier bars. Outages can delay finalizing the simulated result.
+- Concurrent replay exports cannot overwrite each other. The CLI selects a replay per account. The Overview reads figures and provenance together, distinguishes literal account names from filters and preserves unknown provenance (accounting/H3).
+- Removing the best ticker now removes its attributable cash flows. The calculation is unavailable when attribution cannot be established.
 
-- Read flow-order/D5: with `SESSION_POLICY=flatten`, one lost exit request at the close can leave a position overnight without stop and target.
-- `.claude/settings.json` holds the hunt's refusal hook and the `ask-probe` rule. Remove them before merging.
-- 2 private findings are held back for the owner and are not described here.
+**Session close (flow-order/D5).** The owner chose to start Alpaca paper flattening ten minutes before the scheduled close, including early closes. Local simulation and replay retain five minutes. A lost request now has time to pass the existing five-minute reconciliation window. The engine does not resend an uncertain order. A late start or prolonged outage can still leave an unprotected position overnight. See the [execution policy](../docs/correctness-implementation.md) and [original fault simulations](ledger/flow-order.md).
+
+The hunt-only permission hooks were removed. The owner reviewed both private findings and approved separate private follow-up.
+
+## Verification
+
+At `92ddfd7`, 1,018 backend tests passed and three local-data tests skipped. The web suite passed 643 tests, 11 style checks and six Chromium smoke tests. The production build and static checks passed.
+
+The closeout passed 218 focused tests, including lost requests and lost responses on normal and shortened sessions, the local cutoff and the simulated watchlist request limit. No orders were sent to Alpaca. The final GitHub checks are linked from [PR #164](https://github.com/skunkpirates42/stock-signal/pull/164).
 
 ## Fixes, most important area first
 
@@ -277,14 +286,15 @@
 - **accounting** D2: the drawdown definition is reworded, 5a837cb.
 - **accounting** D3: the live Overview shows one account at a time, a82e0c5 and 5a837cb.
 
-## Decisions waiting for the owner
+## Follow-up decisions
+
+The 33 remaining public decisions below are separate follow-up work. Each entry retains its original area and decision ID, evidence, options and recommendation. The parked observations follow the decision list.
 
 - **broker** D3 When both legs of a bracket fill and one lookup sees both, the trade is booked with the leg that comes first in the journal, not the one that filled first. Fake account, long 100 at 100.5: the stop fills at 98, the target 30 seconds later at 104; the journal says WIN +350, reason target, and calls the stop extra. By fill time it is LOSS -250. Both sales are real, and the result of the extra shares depends on the correction by hand, which no trade records. Options: keep; or book the leg with the earlier fill time. Recommendation: the earlier fill, because it is the one that ended the position. It needs care when one leg filled partly.
 - **flow-order** D1 `/positions` warns "current protection is not confirmed" for a healthy position whenever Alpaca reports the stop as `held` beside a resting target. That is what the market-hours check in `docs/execution/issue-99-step-4.md` observed, so probably every position shows the warning, and a real gap looks the same. `docs/execution/issue-105-position-status.md` asks for this on purpose. Options: keep; or count a `held` stop as protection when the entry is filled, the target is resting and both quantities match; or show a third state, "stop held by the broker while the target rests". Recommendation: the third. It claims no more than was observed and makes the real warning visible again.
 - **flow-order** D2 The local simulator never decides an entry on the bar in which the position of that ticker closed. The Alpaca path does: a stop that fills at 10:02 lets the 10:00 bar open a new position at 10:05. Read in `live/trader.py` (`exited`), not run. Options: keep; or apply the local rule to broker exits too. Recommendation: apply it, so that paper results stay comparable with replay.
 - **flow-order** D3 After you sell a position by hand in the Alpaca dashboard, the journal keeps it open and every new entry stays blocked with "Broker/DB exposure mismatch" (run against the fake account). Nothing in this project can record such an exit; the only way out is to restore the shares by hand. Blocking follows CLAUDE.md, because the exit price is unknown. Options: keep; or add a command that records the exit from the fill that Alpaca reports for it, with that order as evidence. Recommendation: add the command.
 - **flow-order** D4 The journal does not record under which policy a position was held, so after a change from `overnight` to `flatten` the engine sells older positions at the next open-market moment. Options: keep; or store the policy with the position and sell deliberately held ones at 15:55. Recommendation: keep, because `flatten` means no position from an earlier session.
-- **flow-order** D5 One lost request at the session close leaves a position open overnight without stop and target. Fake account, `SESSION_POLICY=flatten`: at 15:55 both legs are canceled, the exit request never arrives (one timeout, or a kill just before sending), Alpaca answers "not found" to every lookup, and the exit is sent again only after the five minutes of `UNKNOWN_ORDER_GRACE`, so after the bell. `docs/correctness-implementation.md` says that an unknown request is never resubmitted. Options: keep; or send the exit again at the first "not found" under the same client order ID, which Alpaca should refuse if the first request did arrive. Recommendation: send it again, for exits only, after a check in a paper account that Alpaca refuses the repeated ID. (r4) Seen in 8 of 80 simulated session closes with 3% to 10% lost requests and kills: each timeout among the lookups starts the five minutes anew, so the second exit went out 9 to 13 minutes after the lost one, always after the bell, and the shares had no stop and target meanwhile.
 - **live** D3 When REST cannot fill a hole, the engine still decides on a window with missing bars and may enter; the status says `incomplete`. Options: keep; or journal the signal but send no entry until the hole is filled. Recommendation: no entry, because an hour without data changed the direction in 60 of 288 decisions (measured by flow-signal).
 - **market-data** D1 Should alerts skip signals the engine did not act on? Desktop alerts and `/api/alerts` fire for every LONG/SHORT, also when `skip_reason` is set, and do not say so. In a 1,000-bar synthetic replay 4,496 of 5,031 LONG/SHORT signals were skipped, 4,109 because a position was already open. Options: keep; drop skipped signals; show them with the reason. Recommendation: drop them from desktop alerts and add `skip_reason` to the feed.
 - **market-data** D2 Should replays and live seeding handle stock splits? Raw bars across a split look like a price crash, so stops, P&L and indicators would be wrong. No split is known in the saved data. Options: keep raw and refuse a range with a split; request split-adjusted bars. Recommendation: refuse, because it keeps the recorded raw basis.
@@ -324,10 +334,6 @@
 - **flow-research** saved-results/D1 waits for the owner. New evidence from the browser: with a base, an adverse and a regime comparison imported, the values in one cell follow random IDs, so the first line is the adverse one for development/baseline and the base one for holdout/baseline. Reading along one line compares different cost scenarios. Since r2 every cell lists its values in import order, so the lines match again, but nothing names the scenario; two comparisons that differ only in `SESSION_POLICY` are equally alike. Next step: the owner's answer there.
 - **run-queue** D2 holds a reproduced report that needs a decision about the documented environment of the replay process.
 - **flow-run** The default 15 minutes may be too short for the development window, the first choice of the Alpaca dataset, on a slower or busy computer; the run would then fail with "The replay exceeded its time limit", every time, and only `docs/engine-demo/README.md` names `--timeout`. Measured with the real worker on invented bars (8 symbols, 84 trading days, 3,558 trades): 11 min 24 s, so 32% more time per day would pass the limit. No run failed here, so it is not confirmed. Next step: time one such run on the owner's computer beside the live engine. If it comes close, pass `indicator_cache={}` to `run_portfolio` in `demo/replay_child.py`: 27% less CPU time and equal metrics on three of the days.
-
-## Handed over and still open
-
-- **accounting** H3 -> web-views: `FiguresBasis` does not say that trades without a recorded source may add up live trades and several replays. Input: run `backtest.py` of b58a55e twice (+1,961.01 each), open the Overview on that journal. Expected: a note like the one for replays without a run; actual: `/api/portfolios` answers source null and `/api/metrics` +3,922.02, and the component has a note only for the assumed capital (API run, component read, page not opened).
 
 ## Not checked
 
