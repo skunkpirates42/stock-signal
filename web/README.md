@@ -76,3 +76,9 @@ the same run. No worker or broker starts and no paid explanation is requested.
 Browser fixtures reject requests outside the local servers. Run all browser tests
 with `pnpm exec playwright test`; CI runs both gates after the production build.
 Failed tests retain traces in `test-results/`; CI uploads them as `playwright-traces`.
+
+After `pnpm build`, run `pnpm test:performance` separately with the fixture server
+ports free. It checks five routes against small and large datasets in about six
+minutes. The default Playwright run and CI skip these timing checks. See the
+[performance measurements](../docs/frontend/performance-evidence.md) for the
+request limits, timing budgets and recorded results.

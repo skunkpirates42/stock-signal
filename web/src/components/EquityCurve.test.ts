@@ -10,7 +10,7 @@ const points = [
   { label: "2026-10-02T15:00:00Z", equity: 10, pnl: 210.75 },
 ];
 
-describe("EquityCurve", () => {
+describe("EquityCurve and EquityDataTable", () => {
   it("summarizes negative equity consistently with the accessible data table", () => {
     const curve = renderToStaticMarkup(createElement(EquityCurve, { points }));
     const table = renderToStaticMarkup(createElement(EquityDataTable, { points }));

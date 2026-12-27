@@ -1,8 +1,30 @@
 # Frontend performance measurements
 
+## Navigation follow-up, 2026-12-27
+
+Run `pnpm build` then `pnpm test:performance` in `web/`. The production tests use local synthetic data and Chromium at 4× CPU slowdown. The same measurements ran against `main` at `0f26056` and the updated dashboard. The large fixture adds 5,000 closed trades.
+
+The test hovers over every primary navigation link, moves away, waits one second, then counts fetch and XHR requests for 31 seconds. This catches repeated prefetches during route refreshes. A separate browser check verifies that keyboard focus still prefetches Signals.
+
+| Large fixture | Requests before | Requests after | Limit | Table before (ms) | Table after (ms) |
+|---|---:|---:|---:|---:|---:|
+| `/` | 18 | 6 | 8 | 713 | 466 |
+| `/?source=all` | 18 | 6 | 8 | 713 | 474 |
+| `/positions` | 10 | 10 | 12 | — | — |
+| `/signals` | 18 | 6 | 8 | — | — |
+| `/runs/active` | 92 | 15 | 16 | — | — |
+
+The link enables prefetching while hovered, focused or touched. Ending one interaction preserves any others. Equity rows share a currency formatter. The table timer runs from clicking the disclosure until rows exist and the next animation frame fires. The test also checks that the accessible table and last row are visible. A dash means the route has no equity chart. Each timing is a single local observation and can vary with machine load.
+
+The table budgets are 150 ms for small and 650 ms for large. The existing 1,200-element limit accommodates the 1,090 elements measured on Positions before opening any table. Initial long-task blocking retains the 200 ms small and 700 ms large limits. The November measurements below used a different idle window without a navigation sweep.
+
+Raw results for the [large baseline](evidence/issue-152-performance-large-before-2026-12-27.json), [large update](evidence/issue-152-performance-large-after-2026-12-27.json) and [small update](evidence/issue-152-performance-small-after-2026-12-27.json) include route timings and request breakdowns.
+
+## Original measurements, 2026-11-08
+
 Issue #152, implemented with `claude-opus-5-5` (provider-default effort) on 2026-11-08.
 
-## How to measure
+### How to measure
 
 From `web/`, after `pnpm build`:
 
@@ -17,7 +39,7 @@ This runs `e2e/performance.spec.ts` twice against the production server, once pe
 
 For each of overview, overview with all sources, positions, signals and an active (queued) replay run, the spec records: document and script bytes (compressed transfer size), Recharts script bytes, time until the chart is visible, FCP, LCP, total blocking time from long tasks, DOM node count, and every fetch made during a 31-second idle window after load, split into route refreshes, link prefetches and API polls.
 
-## What the baseline showed
+### What the baseline showed
 
 Before (commit `46678cc`) and after, both at 4x CPU throttling:
 
@@ -38,7 +60,7 @@ Three bottlenecks showed up in the numbers:
 2. **The equity table in the DOM.** The overview rendered one table row per closed trade inside the closed "View equity data" disclosure. At 5,000 trades that's about 15,000 DOM nodes and over a second of blocking time.
 3. **Recharts on every overview load.** The chart code (about 100 KB compressed) shipped with the overview even when there was nothing to plot, which is the default live view in the small fixture.
 
-## What changed
+### What changed
 
 - Side-rail links, the page-header back link and the provenance scope links now prefetch on hover, focus or touch (`IntentPrefetchLink`, following the hover-prefetch pattern in Next's prefetching guide) instead of whenever they're visible. Navigation still gets a prefetch before nearly every click, and keyboard users get one on focus. What remains in the background is only the intended polling.
 - The equity table renders its rows the first time the disclosure opens. Exact values, the caption and the keyboard/axe checks in the accessibility suite are unchanged.
@@ -50,7 +72,7 @@ Not changed, and why:
 - **No virtualization or client cache library.** Signals and position state are bounded by the API, and once the table rows were deferred nothing else needed one.
 - **Polling intervals are the same.** Freshness behavior (15 s refreshes, 5 s position state, 3 s active run) is untouched.
 
-## Regression budgets
+### Regression budgets
 
 `e2e/performance.spec.ts` fails if any measured route goes over:
 
@@ -63,7 +85,7 @@ Not changed, and why:
 
 It also fails if a route with no chart downloads Recharts, or if background requests in the 31-second window exceed the intended polls plus two (overview 8, positions 12, signals 8, active run 16). Prefetch amplification adds at least seven requests per refresh, so the slack can't hide it. Byte budgets sit about 10–25% above the measurements. Timing budgets have more room because blocking time varies between runs.
 
-## Verification
+### Verification
 
 - Frontend unit tests (71 files, 522 tests), ESLint, style lint, typecheck, Prettier and the production build passed.
 - Full browser suite: 64 passed, including the chart keyboard/tooltip test, the exact-data disclosure with axe, reduced-motion checks and narrow layouts.
