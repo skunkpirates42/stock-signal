@@ -14,8 +14,6 @@ from datetime import datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, overload
 
-import pandas as pd
-
 import config
 from app_logging import log_event
 from data.sessions import session_bounds, utc
@@ -86,6 +84,16 @@ def _remaining_shares(trade: Mapping[str, Any]) -> int:
 
 def outcome(pnl: float) -> str:
     return "WIN" if pnl > 0 else "LOSS" if pnl < 0 else "BREAKEVEN"
+
+
+def _confirmed_fill_time(order: Any) -> datetime | None:
+    value = getattr(order, "filled_at", None)
+    if value is None:
+        return None
+    timestamp = utc(value)
+    if not math.isfinite(timestamp.timestamp()):
+        raise ValueError("Invalid broker fill timestamp")
+    return timestamp
 
 
 def _bars_held(entry_at: str, exit_at: str) -> int:
@@ -334,10 +342,8 @@ class AlpacaBroker:
     def _apply_broker_order_state(self, order_id: str, order: Any) -> None:
         state = _status(order)
         # Same text form as every other journal timestamp; they are ordered as text.
-        filled_at = getattr(order, "filled_at", None)
-        if filled_at is not None and pd.isna(utc(filled_at)):
-            raise ValueError("Invalid broker fill timestamp")
-        fill_at = utc(filled_at).isoformat() if filled_at else now()
+        filled_at = _confirmed_fill_time(order)
+        fill_at = filled_at.isoformat() if filled_at is not None else now()
         event: tuple[str, int] | None = None
         error = state if state in FAILED_ORDER_STATES else None
         with _connect(self.db_path) as conn:
@@ -748,10 +754,8 @@ class AlpacaBroker:
         position = self.open_positions.get(updates[0][0]["ticker"])
         if position is None:
             return
-        times = [getattr(order, "filled_at", None) for _, order in updates]
-        if any(at is not None and pd.isna(utc(at)) for at in times):
-            raise ValueError("Invalid broker fill timestamp")
-        if all(times) and len({utc(at) for at in times}) == len(updates):
+        times = [_confirmed_fill_time(order) for _, order in updates]
+        if None not in times and len(set(times)) == len(updates):
             updates.sort(key=lambda update: utc(update[1].filled_at))
         elif sum(new_shares) == position["remaining_shares"] and self._has_confirmed_closing_leg(
             updates
