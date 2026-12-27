@@ -18,7 +18,7 @@ from pathlib import Path
 import pandas as pd
 
 import config
-from data.sessions import calendar, flatten_due, in_regular_hours, session_bounds, utc
+from data.sessions import calendar, in_regular_hours, session_bounds, utc
 from signals.engine import generate_signal
 from signals.indicators import compute_indicators
 from signals.quality import POLICY
@@ -388,7 +388,7 @@ class ShadowRunner:
                 "INSERT OR IGNORE INTO shadow_issues VALUES (?,?,?,?)",
                 (
                     self.run_id,
-                    utc(completed_at).isoformat(),
+                    closing.isoformat(),
                     "incomplete_session",
                     _json({"session_day": day, "feed_identity": self.feed_identity}),
                 ),
@@ -524,7 +524,7 @@ class ShadowRunner:
                 self.watermark, self.current_day = ts, day
                 stale = received - (ts + pd.Timedelta(minutes=5)) > self.max_lag
                 for variant, state in self.variants.items():
-                    self._run_variant(conn, variant, state, payload, ts, stale)
+                    self._run_variant(conn, variant, state, payload, ts, received, stale)
                 # Record the current prospective session as soon as its final bucket
                 # is captured.  Its date remains excluded from its own RVOL decision.
                 if ts + pd.Timedelta(minutes=POLICY["bar_minutes"]) == session_bounds(ts)[1]:
@@ -535,7 +535,7 @@ class ShadowRunner:
             raise
         return {"processed": True, "event_sha256": digest, "stale": stale}
 
-    def _run_variant(self, conn, variant, state, bars, ts, stale):
+    def _run_variant(self, conn, variant, state, bars, ts, received, stale):
         broker, decision = state["broker"], ts + pd.Timedelta(minutes=5)
         executable = decision < session_bounds(ts)[1]
         exited = set()
@@ -547,17 +547,21 @@ class ShadowRunner:
             if not pos:
                 continue
             pos["observed_bars"] = pos.get("observed_bars", 0) + 1
-            flatten = config.SESSION_POLICY == "flatten" and flatten_due(decision)
-            if not stale and executable and (pos.get("pending_exit") or flatten):
-                reason = pos.get("pending_exit", {}).get("reason", "session_close")
-                outcome = pos.get("pending_exit", {}).get("outcome", "session_close")
+            pending = pos.get("pending_exit")
+            if pending and decision <= utc(pending["received_at"]):
+                continue
+            if not pending and config.SESSION_POLICY == "flatten":
+                entry_session_close = session_bounds(pos["entry_at"])[1]
+                if decision >= entry_session_close - pd.Timedelta(minutes=5):
+                    pending = {"reason": "session_close", "outcome": "session_close"}
+            if pending and not stale and executable:
                 trade = broker.close_position(
                     s,
                     bar["close"],
-                    outcome,
+                    pending["outcome"],
                     state["count"][s],
                     bars_held=pos["observed_bars"],
-                    exit_reason=reason,
+                    exit_reason=pending["reason"],
                     exit_at=decision.isoformat(),
                 )
                 exited.add(s)
@@ -565,8 +569,9 @@ class ShadowRunner:
                     "INSERT OR REPLACE INTO shadow_positions VALUES (?,?,?,?,?,?)",
                     (self.run_id, variant, ts.isoformat(), s, "close", _json(trade)),
                 )
-            elif not stale and check_exit(pos, bar):
-                pos["pending_exit"] = check_exit(pos, bar)
+            elif trigger := pending or check_exit(pos, bar):
+                trigger.setdefault("received_at", received.isoformat())
+                pos["pending_exit"] = trigger
         # A candidate is executable only on the next fresh completed observation in
         # its own session and within the local replay's ten-minute decision window.
         for s, bar in bars.items():

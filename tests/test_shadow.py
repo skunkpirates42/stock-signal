@@ -546,3 +546,97 @@ def test_history_stopped_with_ctrl_c_can_be_loaded_again(tmp_path):
     runner._save = save
     runner.initialize_history(history, completed_sessions=["2026-06-09"])
     assert _saved(runner) == _saved(loaded)
+
+
+@pytest.mark.parametrize("stop_received_at", ["2026-06-10T14:00Z", "2026-06-10T14:01Z"])
+def test_late_shadow_stop_survives_another_trigger_and_restart(
+    tmp_path, monkeypatch, stop_received_at
+):
+    monkeypatch.setattr(config, "WARMUP_BARS", 1)
+    path = tmp_path / "shadow.db"
+    runner = _runner(path, factory=signal)
+    for minute in (30, 35):
+        runner.process_completed_batch({"AAA": bar(f"2026-06-10T13:{minute}Z")})
+    for minute, price_range in [(40, {"low": 98}), (45, {"high": 103})]:
+        result = runner.process_completed_batch(
+            {"AAA": {**bar(f"2026-06-10T13:{minute}Z"), **price_range}},
+            received_at=stop_received_at if minute == 40 else "2026-06-10T14:01Z",
+        )
+        assert result["stale"]
+        position = runner.variants["baseline"]["broker"].open_positions["AAA"]
+        assert position["pending_exit"]["reason"] == "stop"
+    resumed = _runner(path, runner.run_id, factory=signal)
+    resumed.process_completed_batch(
+        {"AAA": bar("2026-06-10T13:55Z", close=100)}, received_at="2026-06-10T14:02Z"
+    )
+    broker = resumed.variants["baseline"]["broker"]
+    assert broker.has_open("AAA")
+    assert (
+        broker.open_positions["AAA"]["pending_exit"]["received_at"]
+        == pd.Timestamp(stop_received_at).isoformat()
+    )
+    resumed.process_completed_batch({"AAA": bar("2026-06-10T14:00Z", close=101)})
+    (trade,) = broker.closed_trades
+    assert trade["exit_reason"] == "stop"
+    assert trade["exit_price"] == 101
+    assert trade["exit_at"] == "2026-06-10T14:05:00+00:00"
+
+
+@pytest.mark.parametrize("final_batch", ["missing", "late", "last_bucket_only"])
+def test_shadow_flatten_waits_for_first_fresh_close_across_sessions(
+    tmp_path, monkeypatch, final_batch
+):
+    monkeypatch.setattr(config, "WARMUP_BARS", 1)
+    monkeypatch.setattr(config, "SESSION_POLICY", "flatten")
+    path = tmp_path / "shadow.db"
+    runner = _runner(path)
+    for minute in (30, 35):
+        runner.process_completed_batch({"AAA": bar(f"2026-06-10T13:{minute}Z")})
+    if final_batch == "late":
+        runner.process_completed_batch(
+            {"AAA": bar("2026-06-10T19:50Z")}, received_at="2026-06-10T20:07Z"
+        )
+    if final_batch == "last_bucket_only":
+        runner.process_completed_batch({"AAA": bar("2026-06-10T19:55Z")})
+    if final_batch != "missing":
+        position = runner.variants["baseline"]["broker"].open_positions["AAA"]
+        assert position["pending_exit"]["reason"] == "session_close"
+    resumed = _runner(path, runner.run_id)
+    resumed.process_completed_batch({"AAA": bar("2026-06-11T13:30Z", close=101)})
+    (trade,) = resumed.variants["baseline"]["broker"].closed_trades
+    assert trade["exit_reason"] == "session_close"
+    assert trade["exit_price"] == 101
+    assert trade["exit_at"] == "2026-06-11T13:35:00+00:00"
+
+
+def test_incomplete_shadow_session_recorded_once_across_restart(tmp_path):
+    path = tmp_path / "shadow.db"
+    runner = _runner(path)
+    for row in (session_bars("2026-06-10")[0], session_bars("2026-06-10")[-1]):
+        runner.process_completed_batch({"AAA": row})
+    resumed = _runner(path, runner.run_id)
+    resumed.process_completed_batch({"AAA": bar("2026-06-11T13:30Z")})
+    resumed.process_completed_batch({"AAA": bar("2026-06-12T13:30Z")})
+    with sqlite3.connect(path) as conn:
+        issues = conn.execute(
+            "SELECT payload_json FROM shadow_issues WHERE reason='incomplete_session' ORDER BY timestamp"
+        ).fetchall()
+    assert [json.loads(row[0])["session_day"] for row in issues] == ["2026-06-10", "2026-06-11"]
+
+
+@pytest.mark.parametrize("policy", ["flatten", "overnight"])
+def test_shadow_observes_the_entry_sessions_early_close(tmp_path, monkeypatch, policy):
+    monkeypatch.setattr(config, "WARMUP_BARS", 1)
+    monkeypatch.setattr(config, "SESSION_POLICY", policy)
+    runner = _runner(tmp_path / "shadow.db")
+    for timestamp in ["14:30", "14:35", "17:45", "17:50"]:
+        runner.process_completed_batch({"AAA": bar(f"2026-11-27T{timestamp}Z")})
+    broker = runner.variants["baseline"]["broker"]
+    if policy == "flatten":
+        (trade,) = broker.closed_trades
+        assert trade["exit_at"] == "2026-11-27T17:55:00+00:00"
+        assert trade["exit_reason"] == "session_close"
+    else:
+        runner.process_completed_batch({"AAA": bar("2026-11-30T14:30Z")})
+        assert broker.has_open("AAA")
+        assert "pending_exit" not in broker.open_positions["AAA"]
