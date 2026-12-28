@@ -106,7 +106,11 @@ def generate_signal(ticker: str, ind: dict) -> dict:
                 {"votes": {}, "values": values, "tally": tally, "invalid": invalid}, allow_nan=False
             ),
         }
-    votes = vote(ind)
+    return signal_from_votes(ticker, ind, vote(ind))
+
+
+def signal_from_votes(ticker: str, ind: dict, votes: dict) -> dict:
+    """Score six votes on validated indicators with the standard execution rules."""
     n_directional = 6  # the 6 voting indicators (volume is a modifier, not a vote)
     bull = sum(1 for v in votes.values() if v == BULL)
     bear = sum(1 for v in votes.values() if v == BEAR)
