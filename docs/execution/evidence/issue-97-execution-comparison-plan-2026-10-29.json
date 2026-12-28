@@ -1,0 +1,18 @@
+{
+  "frozen_at": "2026-10-29T15:35:05.243034+00:00",
+  "payload": {
+    "ticker": "SPY",
+    "direction": "LONG",
+    "entry": 770.53,
+    "stop": 770.23,
+    "target": 770.58,
+    "entry_bar": 0,
+    "execution_policy": "bracket_v1"
+  },
+  "qty": 1,
+  "max_exposure_seconds": 180,
+  "sample_interval_seconds": 2,
+  "observation": "through entry five-minute bucket close plus 40 seconds",
+  "comparator": "Full five-minute IEX bar; original check_exit stop-first; earliest decision at bar end. Bid at/after bar end is only a hypothetical sell proxy, never a fill.",
+  "limits": "REST samples omit events. IEX differs from paper execution feed. Historical bars do not establish original delivery latency. No profit or target-touch latency inference."
+}
