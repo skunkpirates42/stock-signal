@@ -35,6 +35,7 @@ from dashboard.prices import MarketStatus, PositionPrices
 from dashboard.replay_runs import ReplayRuns
 from dashboard.signal_search import SignalSearch, search_signals
 from db.logger import _connect, init_db, load_open_positions, scope_sql, transaction
+from db.paper_equity import paper_equity_summary
 from demo.jobs import IdempotencyConflict, InvalidPageRequest, JobStore
 from demo.read_service import (
     MAX_JSON_RESPONSE_BYTES,
@@ -241,7 +242,17 @@ def create_app(
                 if request.args.get("include_portfolios") == "1"
                 else None
             )
+            account = scope["exact_account"]
+            if account is None and scope["account"] not in ("all", "unknown"):
+                account = scope["account"]
+            observed = None
+            if scope["source"] == "live" and scope["backend"] == "alpaca" and account:
+                observed = paper_equity_summary(
+                    _db(), account, closed_from=closed_from, closed_to=closed_to
+                )
         metrics = compute_metrics(trades, start)
+        if observed is not None:
+            metrics["paper_equity"] = observed
         metrics["equity"] = equity_curve(trades, start)
         if portfolios is not None:
             metrics["portfolios"] = _describe_portfolios(portfolios, runs, trades)

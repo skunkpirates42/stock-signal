@@ -172,7 +172,7 @@ def starting_equity(
 def load_portfolios(
     db_path: str = None, source: str = None, *, backend=None, account=None, exact_account=None
 ) -> list[dict]:
-    """The accounts that hold trades: with results first, then the latest journaled.
+    """Accounts with trades first, followed by paper accounts with only equity samples.
 
     Each has its own capital, so their trades do not belong on one equity curve. Replays
     share the backend and account names of the live simulator, so the source tells them apart.
@@ -188,7 +188,20 @@ def load_portfolios(
             + " GROUP BY source, backend, account ORDER BY n_closed = 0, MAX(id) DESC",
             [*CLOSED, *params],
         ).fetchall()
-    return [dict(r) for r in rows]
+    portfolios = [dict(r) for r in rows]
+    if source in (None, "live", "all") and backend in (None, "alpaca", "all"):
+        from db.paper_equity import paper_equity_accounts
+
+        existing = {
+            p["account"] for p in portfolios if p["source"] == "live" and p["backend"] == "alpaca"
+        }
+        for name in paper_equity_accounts(db_path):
+            if name in existing or (exact_account is not None and name != exact_account):
+                continue
+            if account == "unknown" or account not in (None, "all", name):
+                continue
+            portfolios.append(dict(source="live", backend="alpaca", account=name, n_closed=0))
+    return portfolios
 
 
 def load_closed_trades(
