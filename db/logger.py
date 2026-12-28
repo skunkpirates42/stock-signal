@@ -165,6 +165,14 @@ CREATE TABLE IF NOT EXISTS runtime_status (
 CREATE TABLE IF NOT EXISTS broker_observations (
     account TEXT PRIMARY KEY, attempted_at TEXT, observed_at TEXT,
     reconciled_at TEXT, status TEXT, positions_json TEXT);
+CREATE TABLE IF NOT EXISTS paper_equity (
+    account TEXT NOT NULL, observed_at TEXT NOT NULL, equity_usd TEXT NOT NULL,
+    PRIMARY KEY(account, observed_at));
+CREATE TABLE IF NOT EXISTS paper_flow_reviews (
+    id INTEGER PRIMARY KEY, account TEXT NOT NULL, first_observed_at TEXT NOT NULL,
+    through_at TEXT NOT NULL, evidence TEXT NOT NULL, transfers_json TEXT NOT NULL,
+    recorded_at TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS paper_flow_reviews_account ON paper_flow_reviews(account, id);
 CREATE INDEX IF NOT EXISTS trades_scope ON trades(source, backend, account, outcome);
 CREATE UNIQUE INDEX IF NOT EXISTS trade_entry_order ON trades(entry_order_id)
     WHERE entry_order_id IS NOT NULL;

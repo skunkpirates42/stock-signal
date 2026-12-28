@@ -404,3 +404,45 @@ def test_status_reports_orders_refused_today(tmp_path):
     assert refused["id"] == "again"
     assert refused["last_error"] == "422 no short available"
     assert refused["times"] == 2
+
+
+def test_observed_equity_for_one_paper_account_before_its_first_trade(tmp_path):
+    from db.paper_equity import record_paper_equity
+    from trades.review_paper_flows import review_paper_flows
+
+    db = str(tmp_path / "paper.db")
+    init_db(db)
+    client = create_app(db_path=db).test_client()
+    first = "2026-10-01T12:00:00Z"
+    end = "2026-10-02T12:00:00Z"
+    record_paper_equity(db, "PA", first, 25000)
+    record_paper_equity(db, "PA", end, 24500)
+    record_paper_equity(db, "pa", end, 99999)
+    record_paper_equity(db, "all", end, 3000)
+    statement = tmp_path / "statement.csv"
+    statement.write_text("reference,effective_at,amount\n")
+    review_paper_flows(db, "PA", end, "October", statement, apply=True)
+    accounts = client.get("/api/portfolios?source=live").get_json()
+    assert {p["account"] for p in accounts} == {"PA", "pa", "all"}
+    assert client.get("/api/portfolios?source=backtest").get_json() == []
+    path = "/api/metrics?source=live&backend=alpaca&include_portfolios=1"
+    data = client.get(path + "&account=PA").get_json()
+    assert [p["account"] for p in data["portfolios"]] == ["PA"]
+    assert data["paper_equity"]["reviewed_return_pct"] == -2
+    assert data["paper_equity"]["reviewed_net_pnl"] == -500
+    assert data["starting_capital"] == config.STARTING_CAPITAL
+    assert data["n_closed"] == 0
+    filtered = client.get(path + "&account=PA&from=2026-10-02").get_json()
+    assert filtered["paper_equity"]["observations"] == 1
+    assert filtered["paper_equity"]["reviewed_net_pnl"] is None
+    literal = client.get(path + "&exact_account=all").get_json()
+    assert literal["paper_equity"]["last_equity"] == 3000
+    for url in (
+        path,
+        path + "&account=all",
+        path + "&account=unknown",
+        path + "&account=PA&to=2026-09-30",
+        "/api/metrics?source=backtest&backend=alpaca&account=PA",
+        "/api/metrics?source=live&backend=local&account=PA",
+    ):
+        assert "paper_equity" not in client.get(url).get_json()

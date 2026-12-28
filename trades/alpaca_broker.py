@@ -29,6 +29,7 @@ from db.logger import (
     save_position,
     trade_values,
 )
+from db.paper_equity import record_paper_equity
 
 logger = logging.getLogger(__name__)
 
@@ -137,6 +138,7 @@ class AlpacaBroker:
         if equity is None:
             raise ValueError("Missing account equity")
         self.capital = equity
+        self._observe_equity(acct, equity)
         self.position_pct = position_pct if position_pct is not None else config.POSITION_PCT
         self.closed_trades: list[dict[str, Any]] = []
         self.events: list[tuple[str, dict[str, Any]]] = []
@@ -1037,7 +1039,20 @@ class AlpacaBroker:
                     )
 
     def _fetch_account_equity(self) -> float:
-        return _float_or_default(self._client.get_account().equity, self.capital)
+        account = self._client.get_account()
+        equity = _float_or_default(account.equity)
+        if equity is None:
+            return self.capital
+        self._observe_equity(account, equity)
+        return equity
+
+    def _observe_equity(self, account: Any, equity: float) -> None:
+        if not getattr(account, "id", None) or str(account.id) != self.account:
+            raise ValueError("Paper account identity mismatch")
+        try:
+            record_paper_equity(self.db_path, self.account, now(), equity)
+        except sqlite3.Error:
+            logger.warning("Paper equity observation could not be saved")
 
     def alpaca_open_symbols(self) -> set[str]:
         return {p.symbol for p in self._client.get_all_positions()}
