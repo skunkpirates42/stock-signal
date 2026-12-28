@@ -1,12 +1,13 @@
 import type { Trade } from "@/lib/types";
-import { provenance } from "@/lib/execution";
+import { provenance, type ExecutionPosition } from "@/lib/execution";
+import { heartbeatState } from "@/lib/health";
 import { formatCurrency, formatPrice, formatTimestamp } from "@/lib/format";
 import { distanceToStop, distanceToTarget } from "@/lib/positions";
 import { markedPosition, priceIsStale, type PriceMark } from "@/lib/prices";
 import LevelScale from "@/components/LevelScale";
 
 export interface PositionCardProps {
-  position: Trade;
+  position: Trade & Pick<ExecutionPosition, "local_heartbeat_at">;
   stale: boolean;
   mark?: PriceMark;
   now?: Date;
@@ -47,10 +48,17 @@ export default function PositionCard({
         </dl>
       )}
 
-      <p className="micro">
+      <p className="micro account-provenance">
         {provenance(position)} · {position.source ?? "unknown source"} ·{" "}
         {position.backend ?? "unknown backend"} · {position.account ?? "unknown account"}
       </p>
+      {provenance(position) === "Local simulation" &&
+        heartbeatState(position.local_heartbeat_at ?? "", now.getTime()) === "stale" && (
+          <p className="status-attention">
+            No recent heartbeat from this account’s local engine. Stop and target monitoring is
+            unconfirmed.
+          </p>
+        )}
       <LevelScale
         stop={position.stop}
         entry={position.entry}

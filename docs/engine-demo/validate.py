@@ -30,6 +30,14 @@ def unavailable(reason="not_recorded", detail="Not recorded in the selected sour
     return {"availability": "unavailable", "value": None, "reason": reason, "detail": detail}
 
 
+def realized_metric_basis(source_name, metrics):
+    if source_name == "gross_pnl":
+        return "Closed trades before recorded costs. Legacy rows may use reported P&L."
+    if source_name == "costs":
+        return "Recorded costs on closed trades. Unmodeled costs are excluded."
+    return "Realized closed trades; " + metrics["metric_basis"]
+
+
 def recorded(source, key):
     return available(source[key]) if source.get(key) is not None else unavailable()
 
@@ -214,7 +222,6 @@ def normalize(
         "provenance": provenance,
     }
     metrics = row["metrics"]
-    realized_basis = "Realized closed trades; " + metrics["metric_basis"]
     prefix = "/comparison/" + str(row_index)
     values = {}
     for name, source_name, unit in (
@@ -225,7 +232,10 @@ def normalize(
         ("realized_max_drawdown", "max_drawdown", "USD"),
     ):
         values[name] = metric(
-            metrics.get(source_name), unit, realized_basis, prefix + "/metrics/" + source_name
+            metrics.get(source_name),
+            unit,
+            realized_metric_basis(source_name, metrics),
+            prefix + "/metrics/" + source_name,
         )
     values["censored_positions"] = metric(
         row.get("censored_positions"),
@@ -266,7 +276,7 @@ def normalize(
     by_regime = (
         available(
             {
-                "basis": realized_basis,
+                "basis": realized_metric_basis("by_regime", metrics),
                 "unit": "USD",
                 "source_pointer": prefix + "/metrics/by_regime",
                 "values": metrics["by_regime"],

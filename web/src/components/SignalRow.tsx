@@ -42,6 +42,10 @@ export default function SignalRow({ signal, outcome, expanded, onToggle }: Signa
         <span className="signal-row-timestamp num">
           {formatTimestamp(signal.bar_timestamp ?? signal.created_at)}
         </span>
+        <span className="signal-row-provenance micro account-provenance">
+          {signal.source || "unknown source"} · {signal.backend || "unknown backend"} ·{" "}
+          {signal.account ? `account ${signal.account}` : "unknown account"}
+        </span>
       </button>
       {expanded && (
         <div className="signal-row-detail">

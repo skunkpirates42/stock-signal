@@ -240,6 +240,11 @@ def position_state(db_path, at=None):
     for p in positions:
         p["provenance"] = provenance(p)
         p["execution"] = None
+        if p["provenance"] == "Local simulation":
+            runtime = runtimes.get(f"live:local:{p['account']}")
+            p["local_heartbeat_at"] = (
+                runtime["updated_at"] if runtime and runtime["status"] != "stopped" else None
+            )
         if p["provenance"] == "Alpaca paper":
             scoped_orders = [o for o in orders if o["account"] == p["account"]]
             obs = observations.get(p["account"])

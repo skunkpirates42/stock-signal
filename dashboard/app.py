@@ -392,6 +392,15 @@ def create_app(
     @app.route("/api/status")
     def api_status():
         with _connect(_db()) as conn:
+            conn.execute("BEGIN")
+            open_local_accounts = [
+                row[0]
+                for row in conn.execute(
+                    """SELECT DISTINCT account FROM trades
+                       WHERE outcome='OPEN' AND source='live' AND backend='local'
+                         AND account IS NOT NULL AND account!='' ORDER BY account"""
+                )
+            ]
             runtime = [
                 dict(r)
                 for r in conn.execute("SELECT * FROM runtime_status WHERE scope LIKE 'live:%'")
@@ -423,7 +432,11 @@ def create_app(
                 "SELECT MAX(bar_timestamp) FROM signals WHERE source='live'"
             ).fetchone()[0]
         return jsonify(
-            runtime=runtime, unresolved_orders=orders, refused_orders=refused, latest_bar=latest
+            runtime=runtime,
+            open_local_accounts=open_local_accounts,
+            unresolved_orders=orders,
+            refused_orders=refused,
+            latest_bar=latest,
         )
 
     def _demo_json(operation):

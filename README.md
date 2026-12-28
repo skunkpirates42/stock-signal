@@ -93,6 +93,10 @@ python3.12 -m venv .venv
 DB_PATH=fixture.db .venv/bin/python run_dashboard.py
 ```
 
+For your own `--dataset` files, each bar timestamp must include a UTC offset or
+`Z`, for example `2026-06-10T09:30:00-04:00`. Convert local timestamps using
+the correct exchange time zone before importing.
+
 In a second terminal:
 
 ```bash

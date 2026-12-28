@@ -203,3 +203,13 @@ it("dates alerts and signals in the reader's time, so that an old one does not l
     ),
   );
 });
+
+it("labels scopes and lists skipped signals without notifying", async () => {
+  const { notified, open, poll } = visitor();
+  await open([]);
+  await poll([{ ...signal(3, "SPY"), skip_reason: "quality_gate" }]);
+  expect(notified).toEqual([]);
+  expect(document.querySelector("#alertsFeed")?.textContent).toContain("quality_gate");
+  expect(document.body.textContent).toContain("Open positions · live only");
+  expect(document.body.textContent).toContain("Recent trades · all sources");
+});

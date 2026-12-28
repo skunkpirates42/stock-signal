@@ -141,13 +141,41 @@ class DemoReadService:
             raise DemoNotFound("Unknown result")
         return row
 
+    def _comparison_policy(self, row: sqlite3.Row, result: Dict[str, Any]) -> Dict[str, Any]:
+        try:
+            run = self._decode_record(row["run_json"])
+        except (DemoContentTooLarge, DemoNotFound):
+            return {}
+        if (
+            run.get("record_type") != "normalized_run"
+            or run.get("id") != row["run_id"]
+            or result.get("run_id") != row["run_id"]
+        ):
+            return {}
+        policy = {}
+        cost = run.get("cost_policy")
+        if isinstance(cost, dict):
+            if isinstance(cost.get("id"), str):
+                policy["cost_id"] = cost["id"]
+            for field in ("spread_bps", "slippage_bps_per_fill", "fee_per_share_per_fill"):
+                if type(cost.get(field)) in (int, float):
+                    policy[field] = cost[field]
+        session = run.get("session_policy")
+        if (
+            isinstance(session, dict)
+            and session.get("availability") == "available"
+            and isinstance(session.get("value"), str)
+        ):
+            policy["session_policy"] = session["value"]
+        return policy
+
     def list_research(
         self, *, limit: Optional[str] = None, cursor: Optional[str] = None
     ) -> Dict[str, Any]:
         page_size = self._limit(limit)
         cursor_id = self._opaque_id(cursor) if cursor is not None else None
         # Import order (rowid) keeps the results of one comparison together; IDs are random.
-        sql = """SELECT id, result_json FROM demo_artifact_results
+        sql = """SELECT id, result_json, run_id, run_json FROM demo_artifact_results
                  WHERE owner_id=?"""
         params: List[Any] = [self.owner_id]
         with self._connect() as conn:
@@ -169,6 +197,7 @@ class DemoReadService:
             [],
             ["Saved-source research catalog only; it does not authorize execution or replay."],
         )
+        policies = {}
         for row in rows:
             try:
                 record = self._decode_record(row["result_json"])
@@ -181,7 +210,12 @@ class DemoReadService:
                 )
                 continue
             results.append(record)
-        data = {"results": results, "next_cursor": rows[-1]["id"] if has_more and rows else None}
+            policies[row["id"]] = self._comparison_policy(row, record)
+        data = {
+            "results": results,
+            "policies": policies,
+            "next_cursor": rows[-1]["id"] if has_more and rows else None,
+        }
         return envelope(data, warnings)
 
     def result_detail(self, result_id: str) -> Dict[str, Any]:

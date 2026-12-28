@@ -43,6 +43,7 @@ export interface RefusedOrder extends UnresolvedOrder {
 export interface OperationalStatus {
   latest_bar: string | null;
   runtime: RuntimeRow[];
+  open_local_accounts?: string[];
   unresolved_orders: UnresolvedOrder[];
   refused_orders?: RefusedOrder[];
 }
@@ -55,6 +56,7 @@ export interface StatusSummary {
   latestBar: string | null;
   runtime: (RuntimeRow & { heartbeat: "fresh" | "stale"; replaced: boolean })[];
   unresolvedOrders: UnresolvedOrder[];
+  unmonitoredLocalAccounts: string[];
   /** Null while the API has not reported them; that does not mean none were refused. */
   refusedOrders: RefusedOrder[] | null;
 }
@@ -103,6 +105,15 @@ export function describeStatus({
     checkedAt,
     latestBar: status?.latest_bar ?? null,
     runtime,
+    unmonitoredLocalAccounts: (status?.open_local_accounts ?? []).filter(
+      (account) =>
+        !runtime.some(
+          (row) =>
+            row.scope === `live:local:${account}` &&
+            row.status !== "stopped" &&
+            row.heartbeat === "fresh",
+        ),
+    ),
     unresolvedOrders: status?.unresolved_orders ?? [],
     refusedOrders: status?.refused_orders ?? null,
   };
@@ -160,6 +171,7 @@ export const readOperationalStatus: Read<OperationalStatus> = (value, path) => {
   return {
     latest_bar: field("latest_bar", readNullable(readString)),
     runtime: field("runtime", readArrayOf(readRuntimeRow)),
+    open_local_accounts: field("open_local_accounts", readOptional(readArrayOf(readString))),
     unresolved_orders: field("unresolved_orders", readArrayOf(readUnresolvedOrder)),
     refused_orders: field("refused_orders", readOptional(readArrayOf(readRefusedOrder))),
   };

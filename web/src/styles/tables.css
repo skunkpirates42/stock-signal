@@ -168,6 +168,8 @@
 
 .research-cell-flag,
 .research-cell-note {
+  white-space: normal;
+  overflow-wrap: anywhere;
   display: block;
   margin-top: calc(var(--space) / 4);
   font-size: var(--text-label);

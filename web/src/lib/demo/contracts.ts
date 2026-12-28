@@ -3,6 +3,9 @@ import {
   readFields,
   readLiteral,
   readNullable,
+  readNumber,
+  readOptional,
+  readRecordOf,
   readString,
   type Read,
 } from "@/lib/parse";
@@ -171,13 +174,34 @@ export const readResult = readContractRecord<Result>("result");
 export const readArtifact = readContractRecord<Artifact>("artifact");
 export const readNormalizedRun = readContractRecord<NormalizedRun>("normalized_run");
 
-export const readResearchPage: Read<{ results: Result[]; next_cursor: string | null }> = (
-  value,
-  path,
-) => {
+export interface ComparisonPolicy {
+  cost_id?: string;
+  spread_bps?: number;
+  slippage_bps_per_fill?: number;
+  fee_per_share_per_fill?: number;
+  session_policy?: string;
+}
+
+const readComparisonPolicy: Read<ComparisonPolicy> = (value, path) => {
+  const field = readFields(value, path);
+  return {
+    cost_id: field("cost_id", readOptional(readString)),
+    spread_bps: field("spread_bps", readOptional(readNumber)),
+    slippage_bps_per_fill: field("slippage_bps_per_fill", readOptional(readNumber)),
+    fee_per_share_per_fill: field("fee_per_share_per_fill", readOptional(readNumber)),
+    session_policy: field("session_policy", readOptional(readString)),
+  };
+};
+
+export const readResearchPage: Read<{
+  results: Result[];
+  policies?: Record<string, ComparisonPolicy>;
+  next_cursor: string | null;
+}> = (value, path) => {
   const field = readFields(value, path);
   return {
     results: field("results", readArrayOf(readResult)),
+    policies: field("policies", readOptional(readRecordOf(readComparisonPolicy))),
     next_cursor: field("next_cursor", readNextCursor),
   };
 };

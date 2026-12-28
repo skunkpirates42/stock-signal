@@ -368,7 +368,6 @@ def build_replay_request(request: Any, *, root: Path = ROOT) -> ReplayRequest:
     strategy_version = strategy_version_for(strategy_configuration)
     first_bar = min(frame.timestamp.iloc[0] for frame in selected.values())
     last_bar = max(frame.timestamp.iloc[-1] for frame in selected.values())
-    # Without git the manifest holds the digest of an empty diff, which would read as a clean tree.
     git_was_read = manifest["revision"] != "unknown"
     git_not_read = unavailable(
         "not_recorded", "The git state was unavailable when the request was built."

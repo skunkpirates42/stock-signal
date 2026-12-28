@@ -265,3 +265,34 @@ def test_heartbeat_keeps_the_time_of_the_newest_data(tmp_path):
     assert shown() == ("no data", "2026-01-05T15:00:00+00:00")
     set_status("live:local:local", "running", data_at="2026-01-05T15:05:00+00:00", db_path=path)
     assert shown() == ("running", "2026-01-05T15:05:00+00:00")
+
+
+def test_mapping_preserves_evidence_for_each_changed_row_once(tmp_path):
+    path = str(tmp_path / "journal.db")
+    trade_id = legacy_open_trade(path)
+    init_db(path)
+    signal_id = log_signal(
+        {"ticker": "AAA", "direction": "LONG", "confidence": 0.8},
+        "2026-01-05 15:00:00+00:00",
+        path,
+        "live",
+    )
+    with _connect(path) as conn:
+        conn.execute("UPDATE trades SET signal_id=? WHERE id=?", (signal_id, trade_id))
+    items = mapping(trade_id, backend="local", account="local")
+    tag(path, items, dry_run=True)
+    with pytest.raises(ValueError):
+        tag(path, [*items, *mapping(999)], dry_run=False)
+    tag(path, items, dry_run=False)
+    tag(path, items, dry_run=False)
+    with _connect(path) as conn:
+        rows = list(conn.execute("SELECT * FROM provenance_changes ORDER BY id"))
+    assert [(row["table_name"], row["row_id"]) for row in rows] == [
+        ("trades", trade_id),
+        ("signals", signal_id),
+    ]
+    for row in rows:
+        assert row["changed_at"] and row["evidence"] == "run log"
+        assert (row["mapped_table"], row["mapped_id"]) == ("trades", trade_id)
+        assert json.loads(row["before_scope"])["account"] is None
+        assert json.loads(row["after_scope"])["account"] == "local"

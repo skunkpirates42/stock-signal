@@ -63,6 +63,10 @@ vi.mock("@/lib/demo/server", () => ({
           true,
         ),
       ],
+      policies: {
+        "base-dev": { cost_id: "base", session_policy: "overnight" },
+        "base-hold": { cost_id: "adverse", session_policy: "flatten" },
+      },
       next_cursor: NEXT_CURSOR,
     },
     warnings: [
@@ -111,6 +115,9 @@ describe("research page", () => {
     const page = await Page({ searchParams: Promise.resolve({}) });
     const text = normalizedText(page);
     expect(text).toContain("+$2,220.33");
+    expect(text).toContain("Costs: base · Session: overnight");
+    expect(text).toContain("Costs: adverse · Session: flatten");
+    expect(text).toContain("Costs: unknown · Session: unknown");
     expect(text).toContain("-$1,111.54");
     expect(text).toContain("Unavailable");
     expect(text).not.toContain("$0.00");

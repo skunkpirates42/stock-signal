@@ -90,6 +90,7 @@ class LiveTrader:
         self.processed = {}
         self.seeded = False
         self.unfilled_gaps = set()  # symbols whose window may miss bars that REST can supply
+        self.gap_through = {}
         self.fill_failed_at = {}  # monotonic time of each symbol's last failed request
         self.watermark = None
         self.worker_error = None
@@ -286,7 +287,11 @@ class LiveTrader:
         history = [bar for bar in history if bar["timestamp"] < until]
         if not self._history_covers_exit(symbol, history, until):
             return False
-        self.unfilled_gaps.discard(symbol)
+        # Sparse symbols can have no trades in a bucket. Wait for REST to reach the gap.
+        required = self.gap_through.get(symbol)
+        if required is None or any(bar["timestamp"] >= required for bar in history):
+            self.gap_through.pop(symbol, None)
+            self.unfilled_gaps.discard(symbol)
         window = self.windows[symbol]
         by_time = {bar["timestamp"]: bar for bar in history}
         by_time.update(
@@ -750,7 +755,10 @@ class LiveTrader:
             tickers=",".join(sorted(bars)),
         )
         decision_at = ts + pd.Timedelta(minutes=5)
-        self.unfilled_gaps.update(s for s in bars if self._gap_before(s, ts))
+        for symbol in bars:
+            if self._gap_before(symbol, ts):
+                self.unfilled_gaps.add(symbol)
+                self.gap_through[symbol] = self._previous_bar(ts)
         recovered = self._fill_gaps(bars, ts)
         for s, bar in sorted(bars.items()):
             self.processed[s] = ts
@@ -778,6 +786,7 @@ class LiveTrader:
                 if (
                     pending
                     and executable
+                    and s not in self.unfilled_gaps
                     and not self.broker.has_open(s)
                     and not self.broker.blocked
                 ):
@@ -804,7 +813,9 @@ class LiveTrader:
                     # Replay keeps its journal as decided; saved comparisons count these reasons.
                     set_skip_reason(
                         pending["signal_id"],
-                        self._drop_reason(pending, ts, executable),
+                        "incomplete_data"
+                        if s in self.unfilled_gaps
+                        else self._drop_reason(pending, ts, executable),
                         self.db_path,
                     )
             if pos:
@@ -896,6 +907,8 @@ class LiveTrader:
                 and decision_at >= session_bounds(ts)[1] - FLATTEN_ENTRY_CUTOFF
             ):
                 reason = "session_closing"
+            elif s in self.unfilled_gaps and not reason:
+                reason = "incomplete_data"
             if not reason and self._decision_expired(decision_at):
                 reason = "stale_decision"
             # Record gate context even when portfolio state prevents execution, so

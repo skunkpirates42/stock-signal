@@ -6,6 +6,7 @@ const REASONS: Record<string, string> = {
   position_or_order_open: "this ticker already had an open position or order",
   exited_this_bar: "a position in this ticker closed on the same bar",
   session_closed: "the session was over before an entry was possible",
+  incomplete_data: "the market data needed for entry was incomplete",
   session_closing: "the session was about to close",
   execution_unresolved: "new entries were blocked until execution state was reconciled",
   stale_decision: "the entry would have come too long after the decision",

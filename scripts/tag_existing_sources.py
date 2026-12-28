@@ -68,7 +68,26 @@ def _scope_of_linked_signal(conn, trade, scope):
     return {k: scope[k] for k in SCOPE if scope[k] and not signal[k]}
 
 
-def _apply(conn, table, row_id, changes):
+def _apply(conn, table, row_id, changes, mapping):
+    row = conn.execute(f"SELECT * FROM {table} WHERE id=?", (row_id,)).fetchone()
+    before = {key: row[key] for key in SCOPE}
+    after = {**before, **changes}
+    if before == after:
+        return
+    conn.execute(
+        """INSERT INTO provenance_changes
+           (table_name, row_id, before_scope, after_scope, evidence, mapped_table, mapped_id)
+           VALUES (?, ?, ?, ?, ?, ?, ?)""",
+        (
+            table,
+            row_id,
+            json.dumps(before),
+            json.dumps(after),
+            mapping["evidence"],
+            mapping["table"],
+            mapping["id"],
+        ),
+    )
     conn.execute(
         f"UPDATE {table} SET {','.join(k + '=?' for k in changes)} WHERE id=?",
         [*changes.values(), row_id],
@@ -81,9 +100,21 @@ def tag(db_path, mapping, dry_run=True):
     init_db(db_path)
     with sqlite3.connect(db_path) as conn:
         conn.row_factory = sqlite3.Row
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS provenance_changes (
+               id INTEGER PRIMARY KEY, changed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+               table_name TEXT NOT NULL, row_id INTEGER NOT NULL,
+               before_scope TEXT NOT NULL, after_scope TEXT NOT NULL, evidence TEXT NOT NULL,
+               mapped_table TEXT NOT NULL, mapped_id INTEGER NOT NULL)"""
+        )
         for item in mapping:
             table = item["table"]
-            if table not in ("signals", "trades") or not item.get("evidence"):
+            if (
+                table not in ("signals", "trades")
+                or not isinstance(item.get("evidence"), str)
+                or not item["evidence"].strip()
+            ):
                 raise ValueError("Each mapping needs a valid table and evidence")
             if item.get("source") not in ("live", "backtest", "poc"):
                 raise ValueError("Invalid source")
@@ -110,10 +141,10 @@ def tag(db_path, mapping, dry_run=True):
                 _check_open_position(conn, row, scope)
                 linked = _scope_of_linked_signal(conn, row, scope)
             print(table, item["id"], changes, item["evidence"])
-            _apply(conn, table, item["id"], changes)
+            _apply(conn, table, item["id"], changes, item)
             if linked:
                 print("signals", row["signal_id"], linked, f"signal of trade {item['id']}")
-                _apply(conn, "signals", row["signal_id"], linked)
+                _apply(conn, "signals", row["signal_id"], linked, item)
         if dry_run:
             conn.rollback()  # applied first, so that conflicts between items show up here too
 

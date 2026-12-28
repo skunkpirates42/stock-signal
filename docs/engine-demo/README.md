@@ -289,6 +289,9 @@ as on the other run routes.
   Python code in the child. They don't reach C extensions or subprocesses like the
   `git` calls in `backtest.manifest_for`. The environment scrub and the credential
   check are what keep keys away from those.
+- Both processes read Git identity with system and user settings disabled. If Git
+  cannot establish ownership or revision, both revision and diff are unavailable.
+  Publication requires matching revision, working diff and Python source digest.
 - **Timeout beats a pending cancel.** If a cancel is pending when the time limit
   hits, the job fails with `timeout` rather than ending as `cancelled`.
 - **One worker is a convention, not a lock.** Nothing stops a second
@@ -359,7 +362,9 @@ Consumers display values as supplied by Python and must not recalculate P&L.
 
 | Normalized value | Saved source | Basis / limitation |
 | --- | --- | --- |
-| `realized_net_pnl`, `gross_pnl`, `recorded_costs` | comparison row `metrics.total_pnl`, `gross_pnl`, `costs` | Closed trades; exact saved `metrics.metric_basis` retained |
+| `realized_net_pnl` | comparison row `metrics.total_pnl` | Closed trades with the saved `metrics.metric_basis` |
+| `gross_pnl` | `metrics.gross_pnl` | Before recorded costs. Legacy rows may use reported P&L. |
+| `recorded_costs` | `metrics.costs` | Recorded costs on closed trades. Unmodeled costs are excluded. |
 | `realized_max_drawdown` | `metrics.max_drawdown` | Realized sequence, not marked drawdown |
 | `closed_trades`, `censored_positions` | `metrics.n_closed`, row `censored_positions` | Open positions remain censored for realized results |
 | `marked_net_pnl`, `marked_max_drawdown` | matched marked-review row `marked.marked_net_pnl`, `max_marked_drawdown` | Latest completed close, entry costs deducted, no hypothetical exit cost |

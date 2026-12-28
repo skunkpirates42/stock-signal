@@ -51,6 +51,11 @@ export default function StatusLine({
             <span className={`status-heartbeat-${summary.heartbeat}`}>
               Heartbeat {summary.heartbeat}
             </span>
+            {summary.unmonitoredLocalAccounts.map((account) => (
+              <span className="status-attention" key={account}>
+                Open local positions for {account} · no recent engine heartbeat
+              </span>
+            ))}
             {summary.runtime
               .filter((row) => row.status !== "running")
               .map((row) => (

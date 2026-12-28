@@ -241,3 +241,29 @@ describe("formatWindowDates", () => {
     expect(formatWindowDates("start", "2026-07-01T00:00:00Z")).toBe("start – 2026-07-01 00:00 UTC");
   });
 });
+
+it("binds cost and session policies to their result even when entries share a cell", () => {
+  const table = buildComparisonTable(
+    [
+      result("first", "baseline", DEVELOPMENT, 2),
+      result("second", "baseline", DEVELOPMENT, 4),
+      result("legacy", "baseline", DEVELOPMENT, 1),
+    ],
+    {
+      second: { cost_id: "base", session_policy: "overnight" },
+      first: {
+        cost_id: "adverse",
+        session_policy: "flatten",
+        spread_bps: 5,
+        slippage_bps_per_fill: 1,
+        fee_per_share_per_fill: 0,
+      },
+    },
+  );
+  const [first, second, legacy] = table.rows[0].cells[0];
+  expect(first.policyLabel).toBe("Costs: adverse · Session: flatten");
+  expect(first.costRates).toContain("5 bps spread");
+  expect(second.policyLabel).toBe("Costs: base · Session: overnight");
+  expect(legacy.policyLabel).toBe("Costs: unknown · Session: unknown");
+  expect(legacy.costRates).toBeNull();
+});

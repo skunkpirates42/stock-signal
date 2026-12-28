@@ -28,6 +28,8 @@ export interface Signal {
   created_at: string;
   regime: string | null;
   source: Source | null;
+  backend?: string | null;
+  account?: string | null;
   synthesis_source: string | null;
   reasoning: string | null;
   indicators_json: string | null;
@@ -147,6 +149,8 @@ export const readSignal: Read<Signal> = (value, path) => {
     created_at: field("created_at", readString),
     regime: field("regime", readNullableString),
     source: field("source", readSource),
+    backend: field("backend", readOptional(readNullableString)),
+    account: field("account", readOptional(readNullableString)),
     synthesis_source: field("synthesis_source", readNullableString),
     reasoning: field("reasoning", readNullableString),
     indicators_json: field("indicators_json", readNullableString),

@@ -75,10 +75,19 @@ export function headlineFigures(metrics: Record<string, Metric>): HeadlineFigure
   ];
 }
 
+export function displayedMetricBasis(name: string, basis: string): string {
+  if (typeof basis !== "string" || !basis.trim()) return "Basis unavailable";
+  if (basis.startsWith("Realized closed trades; net of recorded costs")) {
+    if (name === "gross_pnl") return "Before recorded costs. Legacy rows may use reported P&L.";
+    if (name === "recorded_costs") return "Recorded costs only. Unmodeled costs are excluded.";
+  }
+  return basis;
+}
+
 function sharedBasis(metrics: Record<string, Metric>, names: string[]): string | null {
   const counts = new Map<string, number>();
   for (const name of names) {
-    const basis = metrics[name]?.basis;
+    const basis = metrics[name] && displayedMetricBasis(name, metrics[name].basis);
     if (basis) counts.set(basis, (counts.get(basis) ?? 0) + 1);
   }
   let best: string | null = null;
@@ -94,7 +103,7 @@ function metricGroup(title: string, metrics: Record<string, Metric>, names: stri
     title,
     basis,
     rows: names.map((name) => {
-      const ownBasis = metrics[name]?.basis ?? null;
+      const ownBasis = metrics[name] ? displayedMetricBasis(name, metrics[name].basis) : null;
       return {
         name,
         label: labelFromKey(name),

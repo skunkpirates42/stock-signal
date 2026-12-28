@@ -42,7 +42,11 @@ export default function ResearchComparisonTable({ table, partial }: ResearchComp
                           {" "}
                           for {table.columns[index].name} / {row.variant}
                         </span>
+                        <span className="research-cell-note">{entry.policyLabel}</span>
                       </Link>
+                      <span className="research-cell-note">
+                        {entry.costRates ?? "Cost rates unknown"}
+                      </span>
                       {entry.synthetic && (
                         <span className="research-cell-flag">Synthetic correctness</span>
                       )}

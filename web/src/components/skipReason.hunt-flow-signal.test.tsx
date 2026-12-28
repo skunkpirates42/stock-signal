@@ -92,3 +92,18 @@ describe("a LONG or SHORT signal without a trade", () => {
     expect(text).not.toMatch(/not traded|no trade is linked/i);
   });
 });
+
+it("shows the recorded source and account with the missing-data reason", () => {
+  const text = expandedText({
+    backend: "alpaca",
+    account: "paper-a",
+    skip_reason: "incomplete_data",
+  });
+  expect(text).toContain("live · alpaca · account paper-a");
+  expect(text).toContain("market data needed for entry was incomplete");
+});
+it("leaves legacy signal provenance unknown", () => {
+  expect(expandedText({ source: null, backend: null, account: null })).toContain(
+    "unknown source · unknown backend · unknown account",
+  );
+});

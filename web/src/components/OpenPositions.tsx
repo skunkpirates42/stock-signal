@@ -2,14 +2,13 @@
 
 import { usePolledResource } from "@/hooks/usePolledResource";
 import { readPositionPrices } from "@/lib/prices";
-import type { Trade } from "@/lib/types";
 import { formatTimestamp } from "@/lib/format";
 import { isStale } from "@/lib/positions";
 import { newerOf } from "@/lib/polledResource";
-import PositionCard from "@/components/PositionCard";
+import PositionCard, { type PositionCardProps } from "@/components/PositionCard";
 
 export interface OpenPositionsProps {
-  positions: Trade[];
+  positions: PositionCardProps["position"][];
   now: Date;
   /** False when the last update failed or is old, so that holdings may have changed since. */
   isCurrent?: boolean;

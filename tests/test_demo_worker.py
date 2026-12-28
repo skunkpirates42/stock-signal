@@ -208,6 +208,8 @@ def test_fixture_job_completes_offline_and_publishes_only_verified_files(store, 
     assert (status["state"], status["result_id"]["value"]) == ("completed", result["id"])
     assert status["engine_run_id"]["availability"] == "available"
     assert result["metrics"]["recorded_costs"]["observation"]["value"] > 0
+    assert "before recorded costs" in result["metrics"]["gross_pnl"]["basis"]
+    assert result["metrics"]["recorded_costs"]["basis"].startswith("Recorded costs")
     names = {artifact["kind"] for artifact in artifacts}
     assert names == {
         "manifest",
@@ -496,6 +498,9 @@ def test_partial_output_is_never_published(store, worker, tmp_path, monkeypatch,
 @pytest.mark.parametrize(
     "tamper",
     [
+        "manifest = json.loads((output / 'manifest.json').read_text())\n"
+        "manifest['working_diff_sha256'] = 'f' * 64\n"
+        "(output / 'manifest.json').write_text(json.dumps(manifest))\n",
         "manifest = json.loads((output / 'manifest.json').read_text())\n"
         "manifest['settings']['SPREAD_BPS'] = 0.0\n"
         "(output / 'manifest.json').write_text(json.dumps(manifest))\n",
