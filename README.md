@@ -156,6 +156,32 @@ and averages over sessions with valuations. With five observed sessions out of
 A single bar can count toward coverage. Paired comparisons use the eligible
 sessions shared with the baseline.
 
+### Review paper account equity
+
+Select one Alpaca paper account in Overview. Startup and reconciliation save timestamped
+USD equity from existing broker reads, including open positions. A busy journal can skip
+a sample. The first observation starts coverage. Earlier balances remain unknown.
+The closed-trade chart and drawdown still use simulated starting capital.
+
+To report account performance, check the account statement for external transfers
+after the first observation through an exact observed timestamp, inclusive. Use the
+unfiltered Overview for both timestamps. Supply a complete CSV with the header
+`reference,effective_at,amount`, a unique reference for each transfer, an offset-aware
+timestamp and signed USD (+ deposit, − withdrawal). A header alone certifies no transfers.
+Keep this file private. Preview before repeating with `--apply`.
+
+```sh
+.venv/bin/python -m trades.review_paper_flows --account "$ACCOUNT" \
+  --through "$OBSERVED_AT" --csv "$TRANSFERS" --evidence "$STATEMENT_REFERENCE"
+```
+
+Use the same DB_PATH as the engine, or pass `--db PATH`. Each review includes the
+previous period. Corrections require `--replace` and keep prior reviews. Within the
+selected UTC dates, account P&L equals the last reviewed equity less first equity,
+minus deposits plus withdrawals. A percentage requires positive starting equity
+and no transfers. Later samples remain visible while awaiting review. Leave coverage
+unreviewed if the statement is incomplete or a reset cannot be reconciled.
+
 ### Recover a manual Alpaca paper exit
 
 Use this only after one manual order closed the entire journaled position. Let the
