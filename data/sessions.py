@@ -33,6 +33,10 @@ def in_regular_hours(ts):
     return bool(pair and pair[0] <= utc(ts) < pair[1])
 
 
+def entry_cutoff(session_close, session_policy):
+    return session_close - pd.Timedelta(minutes=10 if session_policy == "flatten" else 5)
+
+
 def flatten_due(ts):
     pair = session_bounds(ts)
     return bool(pair and pair[1] - pd.Timedelta(minutes=5) <= utc(ts) < pair[1])
