@@ -16,6 +16,7 @@ from datetime import datetime, timedelta, timezone
 import pandas as pd
 
 from data import bounded_client
+from data.splits import reject_split_window
 
 # 5-min bars per regular session (6.5h). Used to size the lookback window.
 _BARS_PER_SESSION = 78
@@ -31,7 +32,7 @@ def _client():
 
 def fetch_bars(ticker: str, n: int = 120) -> pd.DataFrame:
     """Fetch the most recent ``n`` 5-minute IEX bars for ``ticker``."""
-    from alpaca.data.enums import DataFeed
+    from alpaca.data.enums import Adjustment, DataFeed
     from alpaca.data.requests import StockBarsRequest
     from alpaca.data.timeframe import TimeFrame, TimeFrameUnit
 
@@ -47,6 +48,7 @@ def fetch_bars(ticker: str, n: int = 120) -> pd.DataFrame:
         symbol_or_symbols=ticker,
         timeframe=TimeFrame(5, TimeFrameUnit.Minute),
         start=start,
+        adjustment=Adjustment.RAW,
         feed=DataFeed.IEX,  # free tier; SIP requires a paid subscription
     )
     bars = _client().get_stock_bars(request)
@@ -66,4 +68,7 @@ def fetch_bars(ticker: str, n: int = 120) -> pd.DataFrame:
 
     cutoff = utc(asked_at) - pd.Timedelta(minutes=5)
     df = df[(pd.to_datetime(df.timestamp, utc=True) <= cutoff) & df.timestamp.map(in_regular_hours)]
-    return df.tail(n).reset_index(drop=True)
+    window = df.tail(n).reset_index(drop=True)
+    if not window.empty:
+        reject_split_window(ticker, window.timestamp.min(), window.timestamp.max())
+    return window

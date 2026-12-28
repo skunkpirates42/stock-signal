@@ -19,6 +19,7 @@ import config
 from app_logging import log_event
 from data.sessions import flatten_due, in_regular_hours, session_bounds, utc
 from data.source import get_bars
+from data.splits import position_split, reject_split_window, split_between
 from db.logger import (
     _connect,
     close_trade,
@@ -199,12 +200,16 @@ class LiveTrader:
         df = get_bars(symbol, self._history_length(symbol))
         # REST timestamps carry alpaca-py's TzInfo; mixing it with live bars' stdlib UTC breaks indicators.
         records = [{**r, "timestamp": utc(r["timestamp"])} for r in df.to_dict("records")]
-        return [
+        completed = [
             r
             for r in records
             if in_regular_hours(r["timestamp"])
             and r["timestamp"] + pd.Timedelta(minutes=5) <= cutoff
         ]
+
+        if completed:
+            reject_split_window(symbol, completed[0]["timestamp"], cutoff)
+        return completed
 
     def _history_length(self, symbol):
         """Enough bars for the indicators and for every bar an open position may have missed."""
@@ -285,6 +290,8 @@ class LiveTrader:
             self._log_unfilled(symbol)
             return False
         history = [bar for bar in history if bar["timestamp"] < until]
+        if history and split_between(symbol, history[0]["timestamp"], until):
+            return False
         if not self._history_covers_exit(symbol, history, until):
             return False
         # Sparse symbols can have no trades in a bucket. Wait for REST to reach the gap.
@@ -305,6 +312,8 @@ class LiveTrader:
         """Close a local position at the first level touched by a bar the engine never saw."""
         position = self.broker.open_positions.get(symbol)
         if self.is_alpaca or self.source != "live" or not position:
+            return False
+        if bars and self._position_crosses_split(symbol, bars[-1]["timestamp"]):
             return False
         pending = position.get("pending_exit") or {}
         deferred_at = utc(pending["bar_at"]) if pending.get("bar_at") else None
@@ -710,6 +719,17 @@ class LiveTrader:
             values[sym] = self._indicators(sym, window)
         return classify(values["SPY"], values["QQQ"])
 
+    def _paper_exits_during_bar(self, start, decision_at):
+        # Reconciliation can drain the close event before this batch, even in a prior process.
+        with _connect(self.db_path) as conn:
+            exits = conn.execute(
+                """SELECT ticker, exit_at FROM trades
+                   WHERE source=? AND backend='alpaca' AND account=?
+                     AND outcome!='OPEN' AND date(exit_at)=?""",
+                (self.source, self.broker.account, start.date().isoformat()),
+            )
+            return {row["ticker"] for row in exits if start <= utc(row["exit_at"]) < decision_at}
+
     def _decision_expired(self, decision_at):
         # Local entries wait for the next bar, which applies the same limit.
         if not self.is_alpaca or self.wall_clock is None:
@@ -729,6 +749,28 @@ class LiveTrader:
             return "session_closing"
         return "entry_not_accepted"
 
+    def _position_crosses_split(self, symbol, at):
+        position = self.broker.open_positions.get(symbol)
+        if not (split := position_split(symbol, position, at)):
+            return False
+        self.broker.blocked = (
+            f"{symbol} stock split on {split}. Reconcile shares and protection explicitly"
+        )
+        return True
+
+    def _post_split_bars(self, bars, ts):
+        eligible = {}
+        for symbol, bar in bars.items():
+            window = self.windows[symbol]
+            if window and split_between(symbol, window[0]["timestamp"], ts):
+                window.clear()
+                self.incomplete.add(symbol)
+                if self.seeded:
+                    self.unfilled_gaps.add(symbol)
+            if not self._position_crosses_split(symbol, ts):
+                eligible[symbol] = bar
+        return eligible
+
     def process_batch(self, bars):
         """All bars share a start time; local open entries precede intrabar exits."""
         bars = {
@@ -747,6 +789,10 @@ class LiveTrader:
         if self.watermark is not None and ts <= self.watermark:
             return {}
         self.watermark = ts
+        if self.source == "live":
+            bars = self._post_split_bars(bars, ts)
+            if not bars:
+                return {}
         log_event(
             logger,
             "bar_batch",
@@ -878,6 +924,8 @@ class LiveTrader:
                     self._broker_events()
                     exited.add(s)
             save_position(pos, self.db_path)
+        if self.is_alpaca:
+            exited.update(self._paper_exits_during_bar(ts, decision_at))
         results = {}
         regime = self._regime(decision_at)
         for s, bar in sorted(bars.items()):
