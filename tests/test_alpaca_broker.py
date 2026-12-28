@@ -1,7 +1,7 @@
 """Fault injection against durable orders; no external orders or credentials."""
 
 import json
-from datetime import datetime, timezone
+from datetime import datetime
 from types import SimpleNamespace as NS
 
 import pytest
@@ -9,6 +9,7 @@ from alpaca.common.exceptions import APIError
 from requests import HTTPError, Response
 
 from db.logger import _connect, _insert
+from trades import alpaca_broker
 from trades.alpaca_broker import AlpacaBroker
 
 LONG = {"ticker": "NVDA", "direction": "LONG", "entry": 100.0, "stop": 98.0, "target": 104.0}
@@ -45,7 +46,7 @@ class FakeClient:
             status=self.next_state,
             filled_qty=str(qty),
             filled_avg_price=str(self.next_price) if qty else None,
-            filled_at=datetime.now(timezone.utc),
+            filled_at=datetime.fromisoformat(alpaca_broker.now()),
             symbol=order_data.symbol,
             sign=1 if order_data.side.value == "buy" else -1,
         )

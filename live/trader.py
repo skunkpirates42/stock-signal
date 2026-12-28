@@ -17,7 +17,7 @@ import pandas as pd
 
 import config
 from app_logging import log_event
-from data.sessions import flatten_due, in_regular_hours, session_bounds, utc
+from data.sessions import entry_cutoff, flatten_due, in_regular_hours, session_bounds, utc
 from data.source import get_bars
 from data.splits import position_split, reject_split_window, split_between
 from db.logger import (
@@ -43,7 +43,6 @@ from trades.tracker import check_exit
 logger = logging.getLogger(__name__)
 
 BARS_PER_SESSION = 78
-FLATTEN_ENTRY_CUTOFF = pd.Timedelta(minutes=10)
 
 # An entry is executable only this long after the bar that decided it.
 MAX_ENTRY_DELAY = pd.Timedelta(minutes=5)
@@ -614,7 +613,7 @@ class LiveTrader:
             return False
         if self.is_alpaca:
             # Start at the entry cutoff to leave time for a lost exit to reconcile.
-            return utc(at) >= session_bounds(at)[1] - FLATTEN_ENTRY_CUTOFF
+            return utc(at) >= entry_cutoff(session_bounds(at)[1], config.SESSION_POLICY)
         return flatten_due(at)
 
     def _session_exit_due(self, position, at):
@@ -730,11 +729,13 @@ class LiveTrader:
             )
             return {row["ticker"] for row in exits if start <= utc(row["exit_at"]) < decision_at}
 
-    def _decision_expired(self, decision_at):
-        # Local entries wait for the next bar, which applies the same limit.
-        if not self.is_alpaca or self.wall_clock is None:
-            return False
-        return utc(self.wall_clock()) - decision_at > MAX_ENTRY_DELAY
+    def _paper_entry_skip_reason(self, decision_at, session_close):
+        checked_at = utc(self.wall_clock()) if self.wall_clock else decision_at
+        if checked_at - decision_at > MAX_ENTRY_DELAY:
+            return "stale_decision"
+        if max(decision_at, checked_at) >= entry_cutoff(session_close, config.SESSION_POLICY):
+            return "session_closing"
+        return None
 
     def _drop_reason(self, pending, ts, executable):
         """Why a pending local entry could not open at this bar, in the words of skip_reason."""
@@ -816,7 +817,8 @@ class LiveTrader:
             self.bar_count[s] += 1
         if self.evaluation_start is not None and ts < self.evaluation_start:
             return {}
-        executable = decision_at < session_bounds(ts)[1]
+        session_close = session_bounds(ts)[1]
+        executable = decision_at < session_close
         exited = set(recovered)
         # Allocate at the open before any later intrabar exits can release capital.
         for s, bar in sorted(bars.items()):
@@ -950,15 +952,14 @@ class LiveTrader:
                 reason = "exited_this_bar"
             elif self.broker.blocked:
                 reason = "execution_unresolved"
-            elif (
-                config.SESSION_POLICY == "flatten"
-                and decision_at >= session_bounds(ts)[1] - FLATTEN_ENTRY_CUTOFF
+            elif config.SESSION_POLICY == "flatten" and decision_at >= entry_cutoff(
+                session_close, config.SESSION_POLICY
             ):
                 reason = "session_closing"
             elif s in self.unfilled_gaps and not reason:
                 reason = "incomplete_data"
-            if not reason and self._decision_expired(decision_at):
-                reason = "stale_decision"
+            if self.is_alpaca and not reason:
+                reason = self._paper_entry_skip_reason(decision_at, session_close)
             # Record gate context even when portfolio state prevents execution, so
             # rejection rates compare the same raw candidates across variants.
             if self.gate and signal["direction"] in ("LONG", "SHORT"):

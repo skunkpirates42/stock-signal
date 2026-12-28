@@ -16,7 +16,7 @@ from typing import Any, overload
 
 import config
 from app_logging import log_event
-from data.sessions import session_bounds, utc
+from data.sessions import entry_cutoff, session_bounds, utc
 from data.splits import position_split, reject_split_window
 from db.logger import (
     DbPath,
@@ -270,10 +270,17 @@ class AlpacaBroker:
         )
         if row["purpose"] == "entry":
             decided = utc(payload.get("decision_at") or row["created_at"])
-            if utc(now()) - decided > UNSENT_ENTRY_LIMIT:
+            submitted_at = utc(now())
+            if submitted_at - decided > UNSENT_ENTRY_LIMIT:
                 self._drop_unsent(
                     row, "Not sent: the entry was decided too long ago", "stale_decision"
                 )
+                return
+            session = session_bounds(decided)
+            if session and max(decided, submitted_at) >= entry_cutoff(
+                session[1], config.SESSION_POLICY
+            ):
+                self._drop_unsent(row, "Not sent: the session is closing", "session_closing")
                 return
         try:
             order = self._client.submit_order(

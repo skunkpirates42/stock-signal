@@ -11,6 +11,7 @@ from tests.test_alpaca_brackets import BracketClient
 from tests.test_alpaca_broker import LONG
 from trades.alpaca_broker import AlpacaBroker
 
+SUBMITTED = "2026-06-09T19:45:00+00:00"
 BEFORE = "2026-06-09T19:55:00+00:00"
 AFTER = "2026-06-10T13:30:00+00:00"
 BAR = {"timestamp": AFTER, "open": 10, "high": 11, "low": 9, "close": 10, "volume": 1000}
@@ -25,7 +26,7 @@ def split(monkeypatch):
 def overnight(tmp_path, monkeypatch):
     client = BracketClient()
     client.next_state = "new"
-    monkeypatch.setattr("trades.alpaca_broker.now", lambda: BEFORE)
+    monkeypatch.setattr("trades.alpaca_broker.now", lambda: SUBMITTED)
     broker = AlpacaBroker(client=client, db_path=tmp_path / "paper.db")
     broker.open_position(LONG, 0)
     parent = client.submitted[0]
@@ -103,7 +104,7 @@ def test_pre_split_bracket_first_filled_after_split_remains_unresolved(
 ):
     client = BracketClient()
     client.next_state = "new"
-    monkeypatch.setattr("trades.alpaca_broker.now", lambda: BEFORE)
+    monkeypatch.setattr("trades.alpaca_broker.now", lambda: SUBMITTED)
     broker = AlpacaBroker(client=client, db_path=tmp_path / "orders.db")
     broker.open_position(LONG, 0)
     parent = client.submitted[0]

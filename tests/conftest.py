@@ -2,6 +2,8 @@
 
 import os
 
+pytest_plugins = ["tests.paper_clock"]
+
 for name in ("ALPACA_API_KEY", "ALPACA_SECRET_KEY", "ANTHROPIC_API_KEY", "GROQ_API_KEY"):
     os.environ[name] = ""
 os.environ["BROKER"] = "local"
