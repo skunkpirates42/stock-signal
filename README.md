@@ -138,6 +138,24 @@ errors also go to the console. The event log is per process name, so run one eng
 time: two `run_live.py` processes would share `live.log` and its rotation. The optional replay worker for `/run`
 still uses the separate command above.
 
+### Paper entry cutoffs
+
+With `SESSION_POLICY=overnight`, Alpaca paper entries stop five minutes before
+the exchange close (3:55 p.m. New York time on a regular day). With `flatten`,
+entries stop and paper flattening starts ten minutes before the close. Both
+cutoffs follow early closes. The entry cutoff also applies to unsent signals
+recovered after restart. Existing orders can still fill. Local simulation and
+replay retain their delayed bar fills.
+
+### Reading per-session results
+
+`comparison.md` divides realized net P&L by all exchange sessions in the window,
+including sessions without bars. The marked review includes open-position value
+and averages over sessions with valuations. With five observed sessions out of
+17, the two divisors are 17 and five. Check coverage before comparing rates.
+A single bar can count toward coverage. Paired comparisons use the eligible
+sessions shared with the baseline.
+
 ### Recover a manual Alpaca paper exit
 
 Use this only after one manual order closed the entire journaled position. Let the

@@ -97,6 +97,22 @@ def metric(value, unit, basis, pointer, missing=None):
     }
 
 
+def marked_session_basis(marked_values, diagnostics):
+    daily = marked_values.get("marked_pnl_by_session")
+    if not isinstance(daily, dict) or not daily:
+        return "Session count unavailable in the saved review."
+    count = len(daily)
+    unit = "session" if count == 1 else "sessions"
+    basis = f"The mean uses {count} {unit} with valuations."
+    inventory = diagnostics.get("session_inventory")
+    expected = inventory.get("expected") if isinstance(inventory, dict) else None
+    if isinstance(expected, list) and expected and all(isinstance(day, str) for day in expected):
+        scheduled = set(expected)
+        missing = len(scheduled - daily.keys())
+        basis += f" Valuations are missing for {missing} of {len(scheduled)} scheduled sessions."
+    return basis
+
+
 def normalize(
     protocol,
     row,
@@ -257,7 +273,9 @@ def normalize(
         values[name] = metric(
             marked_values.get(source_name),
             unit,
-            marked_basis,
+            marked_basis + " " + marked_session_basis(marked_values, row.get("diagnostics", {}))
+            if name == "marked_net_per_session" and marked_values.get(source_name) is not None
+            else marked_basis,
             marked_pointer + "/" + str(marked_index) + "/marked/" + source_name,
             unavailable("missing_artifact", "No saved marked review value in this fixture."),
         )

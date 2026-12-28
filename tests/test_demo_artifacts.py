@@ -361,6 +361,28 @@ def test_marked_review_values_are_projected_from_both_saved_forms(tmp_path, revi
     assert metric["observation"]["value"] == -12.5
     assert metric["source_pointer"] == pointer
 
+    per_session = _projected_result(db)["metrics"]["marked_net_per_session"]
+    assert "Session count unavailable" in per_session["basis"]
+
+
+def test_saved_marked_rate_discloses_missing_sessions(tmp_path):
+    source = artifact_tree(tmp_path)
+    comparison = json.loads((source / "comparison.json").read_text())
+    diagnostics = comparison[0]["diagnostics"]
+    diagnostics["session_inventory"] = {"expected": ["2026-01-05", "2026-01-06"]}
+    _write_json(source / "comparison.json", comparison)
+    _write_json(source / "fixture/baseline/diagnostics.json", diagnostics)
+    trial = _marked_trial()
+    trial["marked"]["marked_pnl_by_session"] = {"2026-01-05": -12.5}
+    _write_json(source / "marked-review.json", [trial])
+    db = tmp_path / "demo.db"
+    ArtifactIndex(db).import_directory(source, synthetic=True)
+
+    rate = _projected_result(db)["metrics"]["marked_net_per_session"]
+    assert rate["observation"]["value"] == -12.5
+    assert "The mean uses 1 session with valuations" in rate["basis"]
+    assert "Valuations are missing for 1 of 2 scheduled sessions" in rate["basis"]
+
 
 def test_unknown_marked_review_version_is_rejected(tmp_path):
     source = artifact_tree(tmp_path)

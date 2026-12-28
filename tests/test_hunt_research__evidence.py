@@ -77,6 +77,14 @@ def test_review_counts_sessions_of_every_holdout_window(tmp_path, monkeypatch):
     assert "insufficient independent sessions (2 < 60)" in decision["reasons"]
     missing = {row["window"]: row["stale_data_fraction"] for row in report["trials"]}
     assert missing == {"dev": 0, "first": 0, "second": 0.5}
+    second = next(row for row in report["trials"] if row["window"] == "second")
+    assert second["session_coverage"] == {
+        "expected": 2,
+        "observed": 2,
+        "missing": 0,
+        "eligible": 1,
+        "paired": 1,
+    }
 
 
 def assert_reported_loss(summary, tmp_path):

@@ -293,6 +293,15 @@ def _cash_principal_equity_series(trades, marks, idx, capital):
     return cash + market_value + rounding_bridge, cost_evidence_complete
 
 
+def session_coverage(expected, observed, eligible):
+    return {
+        "expected": len(expected) if expected is not None else None,
+        "observed": len(observed),
+        "missing": len(set(expected).difference(observed)) if expected is not None else None,
+        "eligible": len(eligible),
+    }
+
+
 def marked_metrics(trades, bars, start, end, capital=100000, cashflows=()):
     prices = {}
     for symbol, rows in bars.items():
@@ -354,6 +363,8 @@ def marked_metrics(trades, bars, start, end, capital=100000, cashflows=()):
         "mean_gross_exposure_at_observations": float(exposure.mean()),
         "traded_notional": float(turnover),
         "turnover_over_starting_capital": float(turnover / capital),
+        "marked_session_count": len(daily_pnl),
+        "marked_net_per_session_basis": "sessions_with_valuations",
         "marked_net_per_session": float(daily_pnl.mean()),
         "marked_pnl_by_session": {str(k): float(v) for k, v in daily_pnl.items()},
         "accounting_equity_delta": accounting_equity_delta,
@@ -453,7 +464,7 @@ def paired_interval(candidate, baseline, block=5, draws=2000):
     delta = np.array([candidate[d] - baseline[d] for d in days])
     if len(delta) < 2 * block:
         return {
-            "mean_delta": float(delta.mean()),
+            "mean_delta": float(delta.mean()) if days else None,
             "interval": None,
             "reason": "insufficient_sessions",
         }
@@ -613,6 +624,23 @@ def _decision(rows, protocol, min_sessions=60):
     }
 
 
+def _session_table(results):
+    yield "Marked net per session uses only days with a valuation for at least one symbol."
+    yield "Missing sessions have no valuations. Paired comparisons use eligible days shared with baseline."
+    yield "Saved eligible days without valuations are excluded from pairing and listed in eligible_without_valuation."
+    yield ""
+    yield "| Window | Variant | Marked net/observed session | Observed/expected | Missing | Eligible | Paired |"
+    yield "|---|---|---:|---:|---:|---:|---:|"
+    for row in results:
+        counts = row["session_coverage"]
+        expected = counts["expected"] if counts["expected"] is not None else "unknown"
+        missing = counts["missing"] if counts["missing"] is not None else "unknown"
+        yield (
+            f"| {row['window']} | {row['variant']} | {row['marked']['marked_net_per_session']:.2f} | "
+            f"{counts['observed']}/{expected} | {missing} | {counts['eligible']} | {counts['paired']} |"
+        )
+
+
 def review(root, *, min_sessions=60):
     root = Path(root)
     comparison = json.loads((root / "comparison.json").read_text())
@@ -685,7 +713,9 @@ def review(root, *, min_sessions=60):
             cashflows,
         )
         inventory = row.get("diagnostics", {}).get("session_inventory", {})
-        eligible_sessions = inventory.get("eligible", sorted(marked["marked_pnl_by_session"]))
+        valued_sessions = set(marked["marked_pnl_by_session"])
+        recorded_eligible = set(inventory.get("eligible", valued_sessions))
+        eligible_sessions = sorted(recorded_eligible & valued_sessions)
         closed = [t for t in trades if t.get("outcome") in CLOSED]
         concentration = _subgroups(trades)["ticker"]
         marked_by_ticker = _marked_net_by_ticker(
@@ -731,6 +761,9 @@ def review(root, *, min_sessions=60):
                     **coverage,
                     "status": "complete" if coverage_complete else "incomplete",
                 },
+                "session_coverage": session_coverage(
+                    inventory.get("expected"), marked["marked_pnl_by_session"], eligible_sessions
+                ),
                 "eligible_sessions": eligible_sessions,
                 "adverse_cost_loss": manifest.get("adverse_cost_loss"),
                 "stale_data_fraction": manifest.get(
@@ -757,10 +790,9 @@ def review(root, *, min_sessions=60):
                     "accounting_unavailable": marked["accounting_unavailable_count"],
                     "journal_conflicts": artifact["journal"]["conflicts"],
                     "incomplete_sessions": inventory.get("incomplete", []),
-                    "excluded_sessions": sorted(
-                        set(marked["marked_pnl_by_session"]) - set(eligible_sessions)
-                    ),
-                    "observed_sessions": sorted(marked["marked_pnl_by_session"]),
+                    "excluded_sessions": sorted(valued_sessions - recorded_eligible),
+                    "eligible_without_valuation": sorted(recorded_eligible - valued_sessions),
+                    "observed_sessions": sorted(valued_sessions),
                 },
                 "removal": {
                     "basis": basis,
@@ -783,6 +815,7 @@ def review(root, *, min_sessions=60):
             r for r in results if r["window"] == row["window"] and r["variant"] == "baseline"
         )
         sessions = sorted(set(row["eligible_sessions"]) & set(baseline["eligible_sessions"]))
+        row["session_coverage"]["paired"] = len(sessions)
         row["paired_session_comparison"] = paired_interval(
             {day: row["marked"]["marked_pnl_by_session"][day] for day in sessions},
             {day: baseline["marked"]["marked_pnl_by_session"][day] for day in sessions},
@@ -809,6 +842,8 @@ def review(root, *, min_sessions=60):
         "positive net expectancy and a paired interval wholly above zero are required to keep.",
         "A negative net expectancy with a paired interval wholly below zero is a reject. "
         "Unset risk limits, incomplete accounting, or insufficient sessions produce inconclusive.",
+        "",
+        *_session_table(results),
         "",
         "Reasons:",
         *[f"- {reason}" for reason in decision["reasons"]],

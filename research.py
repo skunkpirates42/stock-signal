@@ -10,7 +10,7 @@ import pandas as pd
 
 import config
 from analytics.metrics import CLOSED, compute_metrics
-from analytics.research_review import review
+from analytics.research_review import review, session_coverage
 from backtest import (
     check_replayable,
     export_result,
@@ -152,19 +152,27 @@ def diagnostics(result, db, w):
             for name, check in detail["checks"].items():
                 checks[name + ":" + check["reason"]] += 1
     closed = [t for t in result["trades"] if t["outcome"] in CLOSED]
-    daily = dict.fromkeys(window_sessions(w), 0.0)
+    expected = window_sessions(w)
+    daily = dict.fromkeys(expected, 0.0)
     for t in closed:
         day = str(utc(t["exit_at"]).tz_convert("America/New_York").date())
         daily[day] = daily.get(day, 0.0) + t["pnl"]
     total = sum(daily.values())
     tickers = result["metrics"]["by_ticker"]
-    expected = window_sessions(w)
+    earliest_excluded_start = utc(w["start"]) - pd.Timedelta(minutes=5)
+    end = utc(w["end"])
     observed_by_symbol = {
-        symbol: {str(utc(r["timestamp"]).tz_convert("America/New_York").date()) for r in rows}
+        symbol: {
+            str(start.tz_convert("America/New_York").date())
+            for r in rows
+            if earliest_excluded_start < (start := utc(r["timestamp"])) < end
+        }
         for symbol, rows in result["dataset"].items()
     }
     observed = sorted(set.intersection(*observed_by_symbol.values())) if observed_by_symbol else []
     incomplete = sorted(set(expected) - set(observed))
+    eligible = sorted(set(expected) - set(incomplete))
+    covered = set(expected).intersection(set().union(*observed_by_symbol.values()))
     return {
         "sessions": len(daily),
         "closed_net_pnl_by_exit_session": daily,
@@ -172,8 +180,10 @@ def diagnostics(result, db, w):
             "expected": expected,
             "observed": observed,
             "incomplete": incomplete,
-            "eligible": sorted(set(expected) - set(incomplete)),
+            "eligible": eligible,
         },
+        "session_coverage": session_coverage(expected, covered, eligible),
+        "net_pnl_per_session_basis": "all_exchange_sessions",
         "net_pnl_per_session": total / len(daily) if daily else None,
         "net_pnl_without_best_session": total - max(daily.values(), default=0),
         "net_pnl_without_best_ticker": total - max((b["pnl"] for b in tickers.values()), default=0),
@@ -200,7 +210,7 @@ def diagnostics(result, db, w):
         "adverse_cost_loss": None,
         "adverse_cost_loss_status": "not_supplied; run a separately registered adverse-cost artifact",
         "stale_data_fraction": (len(incomplete) / len(expected) if expected else None),
-        "stale_data_status": "fraction of expected exchange sessions with no observed bars",
+        "stale_data_status": "fraction of expected exchange sessions missing bars for at least one symbol",
         "limitations": [
             "P&L and drawdown are realized-only; open positions are censored, not marked to market.",
             "Window portfolios start flat; history before start only warms features.",
@@ -412,8 +422,8 @@ def run_comparison(
         "",
         f"Feed: {feed}. Costs: {protocol['costs']}.",
         "",
-        "| Window | Variant | Closed | Net P&L | Net/session | Opportunity loss | Δ/session vs baseline | Realized drawdown | Open |",
-        "|---|---|---:|---:|---:|---:|---:|---:|---:|",
+        "| Window | Variant | Closed | Realized net P&L | Realized net/exchange session | Observed/expected | Missing | Eligible | Opportunity loss | Δ/exchange session vs baseline | Realized drawdown | Open |",
+        "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
     baselines = {
         r["window"]["name"]: r["diagnostics"]["net_pnl_per_session"]
@@ -422,14 +432,20 @@ def run_comparison(
     }
     for r in summary:
         m, d = r["metrics"], r["diagnostics"]
+        counts = d["session_coverage"]
         loss = d["opportunity_loss"]["rejected_candidates"]
         lines.append(
             f"| {r['window']['name']} | {r['variant']} | {m['n_closed']} | {m['total_pnl']:.2f} | "
-            f"{d['net_pnl_per_session']:.2f} | {loss} | {d['net_pnl_per_session'] - baselines[r['window']['name']]:.2f} | "
+            f"{d['net_pnl_per_session']:.2f} | {counts['observed']}/{counts['expected']} | "
+            f"{counts['missing']} | {counts['eligible']} | {loss} | "
+            f"{d['net_pnl_per_session'] - baselines[r['window']['name']]:.2f} | "
             f"{m['max_drawdown']:.2f} | {r['censored_positions']} |"
         )
     lines += [
         "",
+        "Realized net per exchange session includes every session in the window, even days without bars.",
+        "Observed sessions have bars for any symbol. Missing sessions have none. "
+        "Eligible sessions have bars for every symbol. Partial days can count.",
         "Synthetic fixtures establish correctness only. Missing or rejected context is recorded in diagnostics.json.",
         "Realized results omit open-position value and risk. Inspect coverage, censoring and per-session/ticker/side breakdowns.",
         "Costs are declared scenarios, not measured spreads. Run adverse costs in a separate output directory.",
