@@ -87,7 +87,22 @@ export interface EquityPoint {
   pnl: number;
 }
 
+export interface PaperEquity {
+  first_observed_at: string;
+  last_observed_at: string;
+  first_equity: number;
+  last_equity: number;
+  observations: number;
+  reviewed_end_at: string | null;
+  reviewed_end_equity: number | null;
+  reviewed_net_pnl: number | null;
+  reviewed_return_pct: number | null;
+  deposits: number | null;
+  withdrawals: number | null;
+}
+
 export interface Metrics {
+  paper_equity?: PaperEquity;
   metric_basis?: string;
   gross_pnl?: number;
   costs?: number;
@@ -230,9 +245,27 @@ const readEquityPoint: Read<EquityPoint> = (value, path) => {
   };
 };
 
+const readPaperEquity: Read<PaperEquity> = (value, path) => {
+  const field = readFields(value, path);
+  return {
+    first_observed_at: field("first_observed_at", readString),
+    last_observed_at: field("last_observed_at", readString),
+    first_equity: field("first_equity", readNumber),
+    last_equity: field("last_equity", readNumber),
+    observations: field("observations", readNumber),
+    reviewed_end_at: field("reviewed_end_at", readNullableString),
+    reviewed_end_equity: field("reviewed_end_equity", readNullableNumber),
+    reviewed_net_pnl: field("reviewed_net_pnl", readNullableNumber),
+    reviewed_return_pct: field("reviewed_return_pct", readNullableNumber),
+    deposits: field("deposits", readNullableNumber),
+    withdrawals: field("withdrawals", readNullableNumber),
+  };
+};
+
 export const readMetrics: Read<Metrics> = (value, path) => {
   const field = readFields(value, path);
   return {
+    paper_equity: field("paper_equity", readOptional(readPaperEquity)),
     metric_basis: field("metric_basis", readOptional(readString)),
     gross_pnl: field("gross_pnl", readOptional(readNumber)),
     costs: field("costs", readOptional(readNumber)),

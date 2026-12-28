@@ -297,7 +297,13 @@ class ArtifactIndex:
                 )
 
     def import_directory(
-        self, directory: Path | str, *, owner_id: str = "local", synthetic: bool = False
+        self,
+        directory: Path | str,
+        *,
+        owner_id: str = "local",
+        synthetic: bool = False,
+        market_dataset: Path | None = None,
+        reviewed_retrospective_sha256: str | None = None,
     ) -> ImportReport:
         """Validate and index a frozen directory without modifying its contents.
 
@@ -309,13 +315,14 @@ class ArtifactIndex:
         if not isinstance(synthetic, bool):
             raise ArtifactImportError("synthetic must be an explicit boolean label")
         root = Path(os.path.abspath(str(directory)))
-        try:
-            candidate = self._collect(root, synthetic)
-        except ArtifactImportError:
-            raise
-        except (AttributeError, IndexError, KeyError, TypeError, UnicodeError, ValueError) as exc:
-            raise ArtifactImportError("Malformed source artifact") from exc
+        if (market_dataset is None) != (reviewed_retrospective_sha256 is None):
+            raise ArtifactImportError(
+                "Market imports require a dataset and reviewed comparison digest"
+            )
+        candidate = self._collect(root, synthetic, market_dataset)
         manifest_digest = candidate["source_manifest_sha256"]
+        if market_dataset is not None and reviewed_retrospective_sha256 != manifest_digest:
+            raise ArtifactImportError("Comparison does not match the reviewed retrospective digest")
 
         with self._connect() as conn:
             prior_source = conn.execute(
@@ -443,13 +450,31 @@ class ArtifactIndex:
             imported["source_manifest_sha256"],
         )
 
-    def _collect(self, root: Path, synthetic: bool) -> Dict[str, Any]:
-        with _open_root(root) as root_fd:
-            snapshot = _SourceSnapshot(root_fd)
-            return self._collect_snapshot(root, snapshot, synthetic)
+    @classmethod
+    def _collect(
+        cls, root: Path, synthetic: bool, market_dataset: Path | None = None
+    ) -> Dict[str, Any]:
+        try:
+            with _open_root(root) as root_fd:
+                return cls._collect_snapshot(
+                    root, _SourceSnapshot(root_fd), synthetic, market_dataset
+                )
+        except ArtifactImportError:
+            raise
+        except (
+            AttributeError,
+            IndexError,
+            KeyError,
+            TypeError,
+            UnicodeError,
+            ValueError,
+            OverflowError,
+        ) as exc:
+            raise ArtifactImportError("Malformed source artifact") from exc
 
+    @classmethod
     def _collect_snapshot(
-        self, root: Path, snapshot: _SourceSnapshot, synthetic: bool
+        cls, root: Path, snapshot: _SourceSnapshot, synthetic: bool, market_dataset: Path | None
     ) -> Dict[str, Any]:
         protocol_item = snapshot.json("protocol.json", required=True)
         comparison_item = snapshot.json("comparison.json", required=True)
@@ -501,7 +526,7 @@ class ArtifactIndex:
             raise ArtifactImportError(
                 "marked-review.json must be an array or a schema 2 review report"
             )
-        marked_by_key = self._marked_rows(marked)
+        marked_by_key = cls._marked_rows(marked)
         rows = []
         for index, row in enumerate(comparison):
             if not isinstance(row, dict) or not isinstance(row.get("window"), dict):
@@ -539,8 +564,8 @@ class ArtifactIndex:
                 raise ArtifactImportError(
                     "Comparison values do not match per-run artifacts: %s/%s" % key
                 )
-            self._verify_dataset_identity(protocol, manifest)
-            self._verify_manifest_settings(protocol, manifest)
+            cls._verify_dataset_identity(protocol, manifest)
+            cls._verify_manifest_settings(protocol, manifest)
             for filename, (kind, mime_type) in RUN_ARTIFACTS.items():
                 relative = "/".join((window, variant, filename))
                 item = snapshot.file(
@@ -575,9 +600,13 @@ class ArtifactIndex:
                 }
             )
 
-        provenance_evidence = self._verify_provenance(
-            root.name, protocol_digest, protocol, rows, synthetic
+        provenance_evidence = cls._verify_provenance(
+            root.name, protocol_digest, protocol, rows, synthetic, market_dataset is not None
         )
+        if market_dataset is not None:
+            from .retrospective import verify_comparison
+
+            verify_comparison(market_dataset, protocol, rows, parsed, marked_by_key)
         # The parsed values, hashes and projected records all come from this snapshot.
         # Reopening every indexed path through the same no-follow traversal detects any
         # replacement before SQLite receives an immutable index entry.
@@ -615,8 +644,14 @@ class ArtifactIndex:
             "protocol_sha256": _sha256(protocol_bytes),
             "rows": rows,
             "marked_pointer": marked_pointer,
-            # A synthetic directory name is arbitrary, so only a reviewed name is public.
-            "scenario": None if synthetic else root.name,
+            "scenario": (
+                "retrospective-" + protocol_digest[:12]
+                if market_dataset is not None
+                else None
+                if synthetic
+                else root.name
+            ),
+            "operator_review": market_dataset is not None,
             "files": files,
             "source_manifest_sha256": _sha256(fingerprint),
             "projection_sha256": projection_sha256,
@@ -687,11 +722,16 @@ class ArtifactIndex:
         protocol: Dict[str, Any],
         rows: List[Dict[str, Any]],
         synthetic: bool,
+        operator_review: bool,
     ) -> Dict[str, str]:
         for source in rows:
             manifest = source["manifest"]
             if manifest.get("source") != "backtest" or manifest.get("backend") != "local":
                 raise ArtifactImportError("Saved artifact provenance must be backtest/local")
+        if operator_review:
+            if synthetic or protocol.get("synthetic") is not False:
+                raise ArtifactImportError("Market review requires explicit non-synthetic evidence")
+            return {"mode": "retrospective", "source": "operator-reviewed"}
         if synthetic:
             if protocol.get("synthetic") is not True:
                 raise ArtifactImportError(
@@ -738,11 +778,17 @@ class ArtifactIndex:
                 marked_index,
                 candidate["marked_pointer"],
             )
-            if synthetic:
+            if synthetic or candidate["operator_review"]:
+                evidence = (
+                    "protocol.synthetic=true"
+                    if synthetic
+                    else "Operator approved retrospective comparison SHA-256 "
+                    + candidate["source_manifest_sha256"]
+                )
                 for envelope in records:
                     provenance = envelope["data"].get("provenance")
                     if provenance is not None:
-                        provenance["label_evidence"] = ["protocol.synthetic=true"]
+                        provenance["label_evidence"] = [evidence]
             for envelope in records:
                 data = envelope["data"]
                 if data["record_type"] == "dataset":

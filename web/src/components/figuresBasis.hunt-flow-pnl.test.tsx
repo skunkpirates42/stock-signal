@@ -138,3 +138,30 @@ describe("what the Overview says about its figures", () => {
     expect(await open({}, { source: "all" })).toMatch(/assume/);
   });
 });
+
+it("distinguishes reviewed account performance from later observations", async () => {
+  portfolios = [ALPACA];
+  const paper_equity = {
+    first_observed_at: "2026-10-01T12:00:00Z",
+    last_observed_at: "2026-10-03T12:00:00Z",
+    first_equity: 25000,
+    last_equity: 26000,
+    observations: 3,
+    reviewed_end_at: "2026-10-02T12:00:00Z",
+    reviewed_end_equity: 24500,
+    reviewed_net_pnl: -500,
+    reviewed_return_pct: -2,
+    deposits: 0,
+    withdrawals: 0,
+  };
+  const text = await open({ paper_equity });
+  expect(text).toContain("Latest $26,000.00");
+  expect(text).toContain("-$500.00 (-2.0%)");
+  expect(text).toContain("Later observations await review");
+  cleanup();
+  const pending = await open({
+    paper_equity: { ...paper_equity, reviewed_net_pnl: null, reviewed_return_pct: null },
+  });
+  expect(pending).toContain("review of deposits and withdrawals");
+  expect(pending).not.toContain("-$500.00");
+});

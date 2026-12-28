@@ -348,12 +348,36 @@ def test_heartbeat_keeps_the_lease_alive(store, clock):
     )
 
 
-def test_expired_lease_is_refused_before_recovery_runs(store, clock, tmp_path):
+def test_late_heartbeat_resumes_the_original_attempt_after_sleep(store, clock):
     job_id, _ = store.submit("local", run_request())
     claimed = store.claim_next(lease_seconds=LEASE)
+    for _ in range(2):
+        clock.advance(LEASE + 1)
+        assert store.heartbeat(job_id, claimed.lease_token, lease_seconds=LEASE) == "running"
+        assert store.recover_expired_leases() == {}
+    assert status_of(store, job_id)["attempt"]["value"] == 1
+    clock.advance(LEASE + 1)
+    assert store.recover_expired_leases() == {job_id: "queued"}
+    replacement = store.claim_next(lease_seconds=LEASE)
+    with pytest.raises(LeaseLost):
+        store.heartbeat(job_id, claimed.lease_token, lease_seconds=LEASE)
+    assert store.heartbeat(job_id, replacement.lease_token, lease_seconds=LEASE) == "running"
+
+
+def test_sleep_cannot_revive_a_pending_cancellation(store, clock):
+    job_id, _ = store.submit("local", run_request())
+    claimed = store.claim_next(lease_seconds=LEASE)
+    store.request_cancel("local", job_id)
     clock.advance(LEASE + 1)
     with pytest.raises(LeaseLost):
         store.heartbeat(job_id, claimed.lease_token, lease_seconds=LEASE)
+    assert store.recover_expired_leases() == {job_id: "cancelled"}
+
+
+def test_expired_lease_cannot_fail_before_recovery_or_complete_after(store, clock, tmp_path):
+    job_id, _ = store.submit("local", run_request())
+    claimed = store.claim_next(lease_seconds=LEASE)
+    clock.advance(LEASE + 1)
     with pytest.raises(LeaseLost):
         store.fail(job_id, claimed.lease_token, code="execution_failed")
     assert store.recover_expired_leases() == {job_id: "queued"}

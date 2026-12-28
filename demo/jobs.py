@@ -473,7 +473,9 @@ class JobStore:
         lease_seconds = _lease_duration(lease_seconds)
         with self._transaction() as conn:
             heartbeat_at, now = self._now()
-            row = self._leased_row(conn, job_id, lease_token, now)
+            row = self._leased_row(conn, job_id, lease_token, None)
+            if row["state"] != "running" and row["lease_expires_at"] < now:
+                raise LeaseLost("Cannot renew a cancelled job")
             conn.execute(
                 "UPDATE demo_jobs SET heartbeat_at=?, lease_expires_at=?, phase=COALESCE(?, phase) WHERE id=?",
                 (heartbeat_at, now + lease_seconds, phase, job_id),

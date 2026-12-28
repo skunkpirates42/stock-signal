@@ -33,10 +33,34 @@ file hashes and A1 projection, while retaining raw JSON metadata (including unkn
 source fields) internally. It does not claim to verify raw dataset bytes when those
 bytes are intentionally excluded. Re-importing unchanged evidence for the same owner
 is idempotent; changed evidence, path traversal and symlinked files fail closed.
-The retrospective A1 projection is restricted to the two reviewed v2 protocol hashes;
-synthetic imports require matching explicit source evidence and label. Artifact
+Automatic retrospective imports remain restricted to the two reviewed v2 protocol hashes.
+Synthetic imports require matching explicit source evidence and label. Artifact
 resolution accepts an opaque indexed UUID and returns reverified bytes, not a
 source path. A3 owns browser endpoints and any response-size policy.
+
+### Review a new market comparison
+
+Use a current comparison with a schema 2 marked review, the original raw Alpaca
+five-minute IEX or SIP dataset and its adjacent `bars.meta.json`. Preview locally.
+
+```sh
+.venv/bin/python -m demo.import_research "$COMPARISON" --dataset "$DATA/bars.json"
+```
+
+Check the actual files, provider evidence, review, trial list, costs and windows.
+The command checks consistency with the supplied files and selected bar hashes.
+It cannot independently authenticate the provider or reproduce the analysis.
+If you approve retrospective display, use the preview's `source_manifest_sha256`.
+
+```sh
+.venv/bin/python -m demo.import_research "$COMPARISON" --dataset "$DATA/bars.json" \
+  --approve-retrospective "$DIGEST"
+```
+
+Use the dashboard's `DEMO_ARTIFACT_DB_PATH` and `DEMO_OPERATOR_OWNER_ID` settings.
+The command indexes the reviewed snapshot for that owner and records the digest.
+Keep the source directory in place. Raw bars and journals stay outside the index.
+This review grants no prospective status or permission to activate a strategy.
 
 `stock-signal` is the fixed strategy template key, an intentional exception to UUID
 entity IDs. Window names, variant labels and cost policy IDs are descriptive keys,
@@ -125,8 +149,10 @@ The worker side (B3) claims the oldest queued run with a lease token and sends
 heartbeats with a coarse phase before the lease runs out. It then calls `complete`,
 `fail` or `confirm_cancelled`. Every call needs the current lease token. A lease is
 still valid at the exact instant it expires, and recovery takes it only after that.
-`heartbeat`, `fail` and `confirm_cancelled` refuse an expired lease straight away,
-even before recovery runs. `complete` still accepts an expired lease while the token
+After sleep, a late heartbeat renews a running attempt if its token still matches.
+Recovery and renewal take the same write lock. If recovery wins or cancellation
+is pending, the expired worker cannot renew. Sleep does not extend the run timeout.
+`fail` and `confirm_cancelled` still refuse expired leases. `complete` still accepts an expired lease while the token
 matches, because a matching token proves recovery hasn't run. That way a result
 published just after the lease lapsed is recorded, not replayed. If a result was
 published before the cancel took effect, completion wins.
@@ -152,8 +178,8 @@ multi-host queue.
   The job reuses it, so the status and run records always point at each other.
 - **Lease token, not worker ID.** Each claim gets a fresh random token. A worker that
   restarts under the same name can't act on an attempt it no longer owns. A late
-  heartbeat can't revive an expired lease, but a late `complete` can still record a
-  result while the token matches.
+  heartbeat can renew a running attempt while the token matches. A late `complete`
+  can still record a published result with that token.
 - **One retry after a lost worker.** No result is public until `complete` records it,
   so rerunning an unfinished attempt is safe. The status fields for starting, phase
   and heartbeat are cleared for the new attempt, while `attempt` keeps counting.
@@ -250,7 +276,7 @@ as on the other run routes.
 
 - **Results live in the job database, not the A2 index.** The A2 importer takes a
   whole research directory (protocol, comparison and runs), mints its own run IDs, and
-  only labels two reviewed scenarios as retrospective. A job already has its run
+  requires review for new retrospective scenarios. A job already has its run
   record and ID, so its result sits next to it. A3's `/results` routes still list only
   imported research.
 - **Result rows commit with `complete`.** A result is visible only once the job is
