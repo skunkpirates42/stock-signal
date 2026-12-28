@@ -20,6 +20,7 @@ import pandas as pd
 import config
 from backtest import manifest_for, normalize_bars
 from data.sessions import utc
+from data.splits import SplitHistoryError, reject_split_window
 from db.logger import ACCOUNTING_VERSION
 
 from .availability import available, unavailable
@@ -299,6 +300,10 @@ def _select_window(
                 "insufficient_warmup",
                 f"Window needs {config.WARMUP_BARS} warmup bars per symbol before its start",
             )
+        try:
+            reject_split_window(symbol, warmup.timestamp.iloc[0], evaluation.timestamp.iloc[-1])
+        except SplitHistoryError as exc:
+            raise ReplayRequestRejected("stock_split", str(exc)) from exc
         selected[symbol] = pd.concat([warmup, evaluation]).reset_index(drop=True)
     return selected
 

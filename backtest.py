@@ -16,6 +16,7 @@ import config
 from analytics.metrics import compute_metrics, equity_curve, format_report
 from data.sessions import in_regular_hours, session_bounds, utc
 from data.source import active_source_name, get_bars
+from data.splits import SplitHistoryError, reject_split_window
 from db.logger import (
     ACCOUNTING_VERSION,
     _connect,
@@ -101,6 +102,7 @@ def check_replayable(bars):
                 f"{symbol} has no regular-hours bars (earliest timestamp read as {first}); "
                 "timestamps must be ISO 8601"
             )
+        reject_split_window(symbol, times.iloc[0], times.iloc[-1])
         if (times != times.dt.floor("5min")).any():
             raise ValueError(f"{symbol} does not hold five-minute bars")
         if len(times) > 1:
@@ -365,6 +367,9 @@ def run_portfolio(
     """
     db_path = db_path or config.BACKTEST_DB_PATH
     bars = {s: normalize_bars(df) for s, df in bars.items()}
+    for symbol, frame in bars.items():
+        if not frame.empty:
+            reject_split_window(symbol, frame.timestamp.iloc[0], frame.timestamp.iloc[-1])
     if accounting_mode not in {"causal_capital_rerun", "fixed_trade_restatement"}:
         raise ValueError("unsupported accounting mode")
     manifest = manifest_for(bars, feed, gate_name)
@@ -684,7 +689,10 @@ def main():
         meta = Path(args.dataset).with_suffix(".meta.json")
         feed = json.loads(meta.read_text())["feed"] if meta.exists() else "saved:unknown provenance"
     else:
-        bars = {s: get_bars(s, config.BACKTEST_BARS) for s in config.WATCHLIST}
+        try:
+            bars = {s: get_bars(s, config.BACKTEST_BARS) for s in config.WATCHLIST}
+        except SplitHistoryError as exc:
+            parser.error(str(exc))
         feed = active_source_name()
     try:
         Path(args.output).mkdir(parents=True, exist_ok=True)

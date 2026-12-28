@@ -138,6 +138,47 @@ errors also go to the console. The event log is per process name, so run one eng
 time: two `run_live.py` processes would share `live.log` and its rotation. The optional replay worker for `/run`
 still uses the separate command above.
 
+### Recover a manual Alpaca paper exit
+
+Use this only after one manual order closed the entire journaled position. Let the
+worker reconcile automated orders first, then stop it. Confirm the configured
+`DB_PATH` and paper account. Use the journal trade ID and Alpaca's closing order UUID.
+
+```bash
+.venv/bin/python -m trades.manual_recovery --trade-id 123 --order-id "$ORDER_UUID"
+```
+
+The default preview rolls back the journal transaction. Compare the account, symbol,
+direction, shares, price and time with your paper account. Repeat the same command
+with `--apply` to record the broker order and close the trade together. Restart the
+worker and confirm reconciliation. Neither mode submits or cancels broker orders.
+
+Recovery refuses ambiguous evidence, including partial sales, overlapping fills,
+open orders, unverified bracket cancellations, a remaining broker position, known
+split crossings and a symbol history of 500 or more orders. Leave the block in
+place and review the broker records if verification fails.
+
+A paper exit prevents another entry in that ticker during the same five-minute bar,
+including after restart. The guard uses the journaled exit time, which falls back
+to the observation time when the broker omits the fill timestamp.
+
+### Raw prices and stock splits
+
+Replay windows, including warmup, and live seed history must stay on one side of
+each known split. Live indicators start fresh across the boundary. Before using
+a symbol or date range, check [the split register](data/splits.py). It contains
+six historical dates for AAPL, AMZN, NVDA and TSLA. Add confirmed events with an
+issuer or exchange source and the first New York trading date on the new share
+basis. There is no automatic corporate actions feed. The standalone shadow
+experiment has its own frozen pipeline and does not apply this guard.
+
+A position spanning a registered split requires explicit review. Check the paper
+account's shares, open orders and protective levels before resuming. Resting orders
+can still execute at the broker. The engine leaves them in place and avoids booking
+a raw-price gain or loss across the split. Even for an unlisted split, an overnight
+quantity mismatch stops automated exits for that symbol. Other matched positions
+can still flatten.
+
 Tests and checks:
 
 ```bash

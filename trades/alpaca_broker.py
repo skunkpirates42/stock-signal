@@ -17,6 +17,7 @@ from typing import Any, overload
 import config
 from app_logging import log_event
 from data.sessions import session_bounds, utc
+from data.splits import position_split, reject_split_window
 from db.logger import (
     DbPath,
     _connect,
@@ -455,6 +456,8 @@ class AlpacaBroker:
         price: float,
         fill_at: str,
     ) -> int:
+        intent_at = payload.get("decision_at") or row["created_at"]
+        reject_split_window(row["ticker"], utc(intent_at), utc(fill_at))
         if row["trade_id"] is None:
             position = {
                 **payload,
@@ -505,6 +508,8 @@ class AlpacaBroker:
         confirmed_time: bool,
     ) -> bool:
         trade = dict(conn.execute("SELECT * FROM trades WHERE id=?", (row["trade_id"],)).fetchone())
+        if position_split(trade["ticker"], trade, fill_at):
+            raise ValueError("Exit crosses a known stock split. Reconcile the fill explicitly")
         reason = payload.get("exit_reason")
         # A late lookup of a partial fill can predate the exit already on record.
         if (
@@ -662,6 +667,8 @@ class AlpacaBroker:
                 entry["applied_qty"] > 0 or entry["state"] not in TERMINAL_ORDER_STATES
             ):
                 continue
+            if self._requires_split_review(row["ticker"]):
+                continue
             if not row["broker_id"]:
                 self.blocked = self.blocked or "Flatten entry identity awaiting reconciliation"
                 continue
@@ -693,6 +700,9 @@ class AlpacaBroker:
             self._block_on_exposure_mismatch(observed)
             orders = self._orders()
             self._block_on_unsettled_orders(orders)
+            for ticker in self.open_positions:
+                if self._requires_split_review(ticker):
+                    break
             self.safe_to_flatten = self.blocked is None
             self._block_on_incomplete_bracket_protection(orders)
             self.capital = self._fetch_account_equity()
@@ -800,11 +810,17 @@ class AlpacaBroker:
             )
             return {}
 
-    def _confirm_exposure(self, ticker: str) -> bool:
-        """Settle one ticker, then say whether the account holds the shares its exit needs.
+    def _requires_split_review(self, ticker: str) -> bool:
+        position = self.open_positions.get(ticker)
+        split = position_split(ticker, position, now())
+        if not split:
+            return False
+        self.blocked = (
+            f"{ticker} stock split on {split}. Reconcile shares and protection explicitly"
+        )
+        return True
 
-        Shares beyond the journal, bought by hand, are left alone and do not stop the exit.
-        """
+    def _confirm_exposure(self, ticker: str) -> bool:
         self._sync_orders(self._orders(ticker))
         try:
             held = self._fetch_broker_positions().get(ticker, 0)
@@ -814,7 +830,17 @@ class AlpacaBroker:
         position = self.open_positions.get(ticker)
         if position is None:
             return False
+        if self._requires_split_review(ticker):
+            return False
         needed = self._signed_shares(position)
+        entry_at = position.get("entry_at")
+        if held != needed and (
+            not entry_at
+            or utc(entry_at).tz_convert("America/New_York").date()
+            != utc(now()).tz_convert("America/New_York").date()
+        ):
+            self.blocked = f"{ticker} overnight exposure mismatch. Reconcile shares before exit"
+            return False
         return held >= needed if needed > 0 else held <= needed
 
     @staticmethod
@@ -1111,6 +1137,8 @@ class AlpacaBroker:
         bars_held: int | None = None,
         exit_reason: str | None = None,
     ) -> dict[str, Any] | None:
+        if self._requires_split_review(ticker):
+            return None
         bracket = self.has_bracket(ticker)
         # OHLC is never an instruction to duplicate a resting protective leg.
         triggered = (exit_reason or outcome.lower()) in ("stop", "target")
